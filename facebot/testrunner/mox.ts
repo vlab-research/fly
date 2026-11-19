@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM } from './seed-db';
+import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM, WA_TURN } from './seed-db';
 import { Conversation } from './conversation';
 
 // translate-typeform has no TypeScript types
@@ -266,6 +266,109 @@ export function makeWhatsAppReply(field: Field, userId: string, idx: number, tim
       button_reply: { id: qr.payload || String(idx), title: qr.title || '' },
     },
   }, phoneNumberId);
+}
+
+// --- Turn.io webhook builders ---
+// Turn delivers the on-premise WhatsApp shape: top-level contacts[], messages[]
+// and statuses[], with no entry/changes envelope and no metadata, so the account
+// is only in the URL (POST /turn/{account_id}). Message items are the same as a
+// Cloud API value.messages[] item. Samples: https://whatsapp.turn.io/docs/api/webhooks.md
+//
+// Each builder returns { source: 'turn', accountId, body }; sender.ts signs and
+// posts `body`. Use postTurnWebhook directly to send a bad or missing signature.
+
+export interface TurnWebhook {
+  source: 'turn';
+  accountId: string;
+  body: any;
+}
+
+function turnMessage(userId: string, message: any, accountId = WA_TURN): TurnWebhook {
+  return {
+    source: 'turn',
+    accountId,
+    body: {
+      contacts: [{ profile: { name: 'Tester' }, wa_id: userId }],
+      messages: [{ from: userId, id: uuidv4(), ...message }],
+    },
+  };
+}
+
+// Turn sends timestamps as seconds, in a string.
+const turnTs = (time: number): string => String(Math.floor(time / 1000));
+
+export function makeTurnText(userId: string, text: string, time = Date.now(), accountId = WA_TURN): TurnWebhook {
+  return turnMessage(userId, { timestamp: turnTs(time), type: 'text', text: { body: text } }, accountId);
+}
+
+// First message of a click-to-WhatsApp ad. Turn does not document `referral`;
+// this assumes it forwards the on-premise one unchanged (turn-integration.md §2.2).
+export function makeTurnReferral(userId: string, formId: string, time = Date.now(), accountId = WA_TURN): TurnWebhook {
+  return turnMessage(userId, {
+    timestamp: turnTs(time),
+    type: 'text',
+    text: { body: `start ${formId}` },
+    referral: {
+      source_url: 'https://fb.me/test',
+      source_id: '120200000000000000',
+      source_type: 'ad',
+      headline: 'Take our survey',
+      body: 'Tap to start',
+      ref: `form.${formId}`,
+    },
+  }, accountId);
+}
+
+function choice(field: Field, idx: number, builder: string): QuickReply {
+  if (!field.quick_replies || !field.quick_replies[idx]) {
+    throw new Error(`${builder}: field has no quick_reply at index ${idx}`);
+  }
+  return field.quick_replies[idx];
+}
+
+// The reply title must be the choice LABEL: the machine validates choice
+// answers against labels (see makeWhatsAppReply).
+export function makeTurnButtonReply(field: Field, userId: string, idx: number, time = Date.now(), accountId = WA_TURN): TurnWebhook {
+  const qr = choice(field, idx, 'makeTurnButtonReply');
+  return turnMessage(userId, {
+    timestamp: turnTs(time),
+    type: 'interactive',
+    interactive: { type: 'button_reply', button_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
+  }, accountId);
+}
+
+export function makeTurnListReply(field: Field, userId: string, idx: number, time = Date.now(), accountId = WA_TURN): TurnWebhook {
+  const qr = choice(field, idx, 'makeTurnListReply');
+  return turnMessage(userId, {
+    timestamp: turnTs(time),
+    type: 'interactive',
+    interactive: { type: 'list_reply', list_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
+  }, accountId);
+}
+
+export interface TurnError {
+  code: number;
+  title: string;
+  details?: string;
+  href?: string;
+}
+
+// A status item as Turn sends it: the recipient is ONLY at message.recipient_id,
+// never at the top-level recipient_id the Cloud API uses.
+export function makeTurnStatus(
+  userId: string,
+  status: 'sent' | 'delivered' | 'read' | 'failed',
+  opts: { messageId?: string; errors?: TurnError[]; time?: number } = {},
+  accountId = WA_TURN,
+): TurnWebhook {
+  const item: any = {
+    id: opts.messageId || uuidv4(),
+    status,
+    timestamp: turnTs(opts.time ?? Date.now()),
+    message: { recipient_id: userId },
+  };
+  if (opts.errors) item.errors = opts.errors;
+  return { source: 'turn', accountId, body: { statuses: [item] } };
 }
 
 // --- Conversation-aware convenience builders ---

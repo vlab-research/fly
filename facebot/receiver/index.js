@@ -53,6 +53,147 @@ app.post('/accounts/reset', express.json(), async (req, res) => {
   res.json({ reset: true });
 });
 
+// --- Turn.io (planning/turn-integration.md §2.4) ---------------------------
+//
+// Turn's send API is POST /v1/messages with no number in the path: the account
+// is identified only by its Bearer token, resolved through tokenRegistry like
+// /me/messages. Turn sends join the same per-user FIFO as Meta sends, tagged
+// provider:'turn', so a test can tell which API a send went through.
+//
+// Faults are queued per token, optionally narrowed to one recipient so tests
+// running at the same time cannot consume each other's faults. A faulted send
+// is answered immediately and never reaches the polling queue.
+const turnFaults = []
+const turnFaultsServed = []
+
+const bearerToken = (req) => {
+  const match = (req.get('Authorization') || '').match(/^Bearer\s+(.+)$/)
+  return match ? match[1] : null
+}
+
+const takeTurnFault = (token, to) => {
+  const idx = turnFaults.findIndex(f => f.token === token && (!f.to || f.to === to))
+  if (idx === -1) return null
+  const fault = turnFaults[idx]
+  fault.remaining -= 1
+  if (fault.remaining === 0) turnFaults.splice(idx, 1)
+  return fault
+}
+
+// Body: {token, to?, count?, kind: 'rate_limit', retryAfter?}
+//    or {token, to?, count?, kind: 'errors', status?, errors: [{code, title, details}]}
+app.post('/turn/faults', express.json(), async (req, res) => {
+  const body = req.body || {}
+  const count = body.count === undefined ? 1 : Number(body.count)
+  if (!body.token || !['rate_limit', 'errors'].includes(body.kind) || !(count > 0)) {
+    return res.status(400).json({ error: 'Need token, kind in {rate_limit, errors}, and count > 0' })
+  }
+  if (body.kind === 'errors' && !Array.isArray(body.errors)) {
+    return res.status(400).json({ error: 'kind=errors needs an errors[] array' })
+  }
+  turnFaults.push({
+    token: body.token,
+    to: body.to || null,
+    kind: body.kind,
+    remaining: count,
+    retryAfter: body.retryAfter === undefined ? 1 : body.retryAfter,
+    status: body.status || (body.kind === 'rate_limit' ? 429 : 400),
+    errors: body.errors,
+  })
+  res.json({ queued: count })
+});
+
+app.get('/turn/faults', express.json(), async (req, res) => {
+  res.json({ pending: turnFaults, served: turnFaultsServed })
+});
+
+app.post('/turn/faults/reset', express.json(), async (req, res) => {
+  turnFaults.length = 0
+  turnFaultsServed.length = 0
+  res.json({ reset: true })
+});
+
+// Registered ahead of /:phoneNumberId/messages, which would otherwise match it
+// with phoneNumberId="v1".
+app.post('/v1/messages', express.json(), async (req, res) => {
+  const data = req.body
+  const token = bearerToken(req)
+  const rec = data && data.to
+
+  if (!token) {
+    return res.status(401).json({ errors: [{ code: 401, title: 'Missing bearer token' }] })
+  }
+  if (!rec) {
+    console.error('NO TURN RECIPIENT: ', data)
+    return res.status(400).json({ errors: [{ code: 400, title: 'Missing to' }] })
+  }
+
+  const fault = takeTurnFault(token, rec)
+  if (fault) {
+    turnFaultsServed.push({
+      token, to: rec, kind: fault.kind, status: fault.status, timestamp: new Date().toISOString()
+    })
+    if (fault.kind === 'rate_limit') {
+      res.set('Retry-After', String(fault.retryAfter))
+      return res.status(fault.status).json({ errors: [{ code: 429, title: 'Too Many Requests' }] })
+    }
+    return res.status(fault.status).json({ errors: fault.errors })
+  }
+
+  let sent
+
+  // Tests ack with flowMaster's {res: 'success'}, which becomes Turn's success
+  // body. Anything else is an error body, returned with a 4xx as Turn does
+  // (Graph instead answers errors with a 200).
+  const cb = (response) => {
+    if (sent) return
+    sent = true
+    if (response && response.res === 'success') {
+      return res.json({ messages: [{ id: shortid.generate() }] })
+    }
+    res.status(400).json(response)
+  }
+
+  setTimeout(() => {
+    if (sent) return
+    console.error('Timed out (turn) in response to: ', util.inspect(data, null, 6))
+    sent = true
+    res.status(400).json({ errors: [{ code: 99999, title: 'Facebot has no answer to give.' }] })
+  }, 10000)
+
+  const account = tokenRegistry[token]
+  const entry = {
+    data,
+    cb,
+    accountId: account ? account.accountId : null,
+    platform: 'whatsapp',
+    provider: 'turn',
+    token,
+  }
+
+  if (!messages[rec]) {
+    messages[rec] = [entry]
+  } else {
+    messages[rec].push(entry)
+  }
+});
+
+// Turn media upload; answers in the on-premise shape {media: [{id}]}.
+app.post('/v1/media', express.json(), async (req, res) => {
+  const mediaId = numericId()
+  const token = bearerToken(req)
+  const account = token ? tokenRegistry[token] : null
+  uploads.push({
+    endpoint: '/v1/media',
+    provider: 'turn',
+    accountId: account ? account.accountId : null,
+    timestamp: new Date().toISOString(),
+    id: mediaId,
+    body: req.body
+  })
+  res.json({ media: [{ id: mediaId }] })
+});
+
 app.get('/:id', (req, res) => res.send(getUser(req.params.id)))
 
 app.post('/me/messages', express.json(), async (req, res) => {
@@ -98,7 +239,7 @@ app.post('/me/messages', express.json(), async (req, res) => {
     }
   }
 
-  const entry = { data, cb, accountId, platform, token };
+  const entry = { data, cb, accountId, platform, provider: 'meta', token };
 
   if (!messages[rec]) {
     messages[rec] = [entry]
@@ -137,7 +278,7 @@ app.post('/:phoneNumberId/messages', express.json(), async (req, res) => {
   const accountId = req.params.phoneNumberId;
   const platform = 'whatsapp';
 
-  const entry = { data, cb, accountId, platform, token: null };
+  const entry = { data, cb, accountId, platform, provider: 'meta', token: null };
 
   if (!messages[rec]) {
     messages[rec] = [entry]
@@ -207,12 +348,12 @@ app.get('/sent/:accountId/:userId', express.json(), async (req, res) => {
   }
 
   const entry = msgs.splice(matchIdx, 1)[0];
-  const { data, cb, accountId, platform, token: bearerToken } = entry;
+  const { data, cb, accountId, platform, provider, token: authToken } = entry;
 
   const token = shortid.generate();
   callbacks[token] = cb;
 
-  const json = { data, token, accountId, platform };
+  const json = { data, token, accountId, platform, provider, authToken };
   res.json(json);
 });
 
@@ -229,12 +370,12 @@ app.get('/sent/:id', express.json(), async (req, res) => {
   }
 
   const entry = msgs.shift();
-  const { data, cb, accountId, platform } = entry;
+  const { data, cb, accountId, platform, provider, token: authToken } = entry;
 
   const token = shortid.generate()
   callbacks[token] = cb
 
-  const json = { data, token, accountId, platform }
+  const json = { data, token, accountId, platform, provider, authToken }
   res.json(json)
 });
 

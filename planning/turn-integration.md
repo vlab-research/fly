@@ -137,10 +137,10 @@ Never touch another workstream's files; if you need a contract change, write it 
 
 | id | state | notes |
 |---|---|---|
-| A | not started | |
-| B | not started | |
-| C | not started | |
-| D | not started | |
+| A | done — reviewed and committed | `POST /turn/{account_id}`: `TURN_WEBHOOK_SECRETS` parsed in `Config`, base64 HMAC verified constant-time (`signature::verify_turn`), pure translation in `hermes/src/turn.rs`; Turn and `/whatsapp` produce byte-identical records for the same items. README updated. |
+| B | done — reviewed and committed | `GetAccount` (token+provider, one cached query); Turn send via `POST {TURN_BASE_URL}/v1/messages`; errors → `PlatformError` with Meta code; 429 retriable honouring `Retry-After`; per-number pacer; Meta media ids refused loudly. `go test -race ./...` green. |
+| C | done — reviewed and committed | facebot `POST /v1/messages` (token-resolved, `provider:'turn'`), `/turn/faults` (429 / `errors[]`), `POST /v1/media`; `WA_TURN` seeded, `TURN_WEBHOOK_SECRETS` / `TURN_BASE_URL` / `TURN_RATE_PER_MINUTE=6000` in `stack.ts`; signed Turn sender + fixtures; six e2e tests. `tsc` clean; full `npm run test:tc` 67/67 passing (all six Turn tests against hermes 495d664c + B's working tree). |
+| D | done | helm values (staging+prod) and hermes-turn secret template committed, not applied; documentation/turn-whatsapp.md + testing.md + secrets.md; full suite 67/67 on the final tree |
 
 ## 5. Open items waiting on the World Bank / Turn
 
@@ -157,3 +157,58 @@ Never touch another workstream's files; if you need a contract change, write it 
 - 2026-11-19: Turn numbers stay platform `whatsapp`; provider lives on the account.
 - 2026-11-19: Webhook secrets in hermes env (`TURN_WEBHOOK_SECRETS`), not the DB.
 - 2026-11-19: Media pre-upload for Turn deferred; must fail loud.
+- 2026-11-19 (B): **Send body** — Turn's messages.md examples carry no
+  `messaging_product`, so the Turn body drops it (settles the [ASSUMPTION] in 2.3).
+  `recipient_type: "individual"` is kept: Turn shows it on text and media
+  examples (omits it on interactive ones, which are illustrative, not strict JSON).
+  Headers are only `Authorization: Bearer` and `Content-Type: application/json`.
+  **No change for the facebot mock (C)**: it receives `{recipient_type,to,type,<body>}`
+  and must return `{"messages":[{"id":"..."}]}`.
+- 2026-11-19 (B): **Error shape is still open.** Turn's errors.md gives no body
+  example, only "Turn acts as a forwarding service to Meta" and to look codes up
+  in Meta's table. The worker accepts both Graph `{"error":{code,message}}` and
+  on-prem `{"errors":[{code,title,details}]}` (code as number or numeric string),
+  and falls back to the HTTP status. The mock (C) may return either.
+- 2026-11-19 (B): **429.** Turn documents `Retry-After` in integer seconds
+  (plus `X-Ratelimit-Bucket/Limit/Remaining/Reset`), and that it may hold a
+  request open until quota frees before returning 429. The worker treats 429 as
+  always retriable, carries `Retry-After` on `PlatformError.RetryAfter`, and the
+  retry loop waits `max(backoff, Retry-After)`, bounded by `MAX_RETRY_ELAPSED`
+  (not by `MAX_BACKOFF_MS`). A 429 with no Meta code in the body is reported as
+  **130429** so an exhausted retry lands on a code in `DEAN_FB_CODES`; tests (C,
+  2.5 #5) asserting a code after exhaustion should expect 130429.
+- 2026-11-19 (B): **Pacing** is even spacing (one send per 60/`TURN_RATE_PER_MINUTE` s
+  per number, no burst), in-process, per replica. Retries are paced too.
+  `TURN_RATE_PER_MINUTE <= 0` is a startup error. **For e2e (C/D):** set
+  `TURN_RATE_PER_MINUTE` high in the testrunner stack (e.g. 6000) or tests will
+  wait ~1 s per send per number.
+- 2026-11-19 (B): **Media.** Turn's media.md requires an uploaded Turn media `id`
+  for media messages; `link` is documented only for interactive headers and
+  template parameters. Production has `MEDIA_HANDLE_USE=true`, so a Turn account
+  would be handed a **Meta** handle whenever one exists for its account id. The
+  Turn path now refuses any media id (`ErrTurnMediaHandle`, plain error → ERROR,
+  no request sent). Media **by link** is passed through as an open
+  [ASSUMPTION] (on-prem API accepted `link`); confirm on a live number.
+- 2026-11-19 (B): Unknown `details.provider` values are an error
+  (`ErrUnknownProvider`, → ERROR), not silently Meta.
+- 2026-11-19 (C): **How the mock tags a Turn send.** `POST /v1/messages` resolves the
+  account from the Bearer token via facebot's existing `/accounts` registry (the
+  testrunner registers `WA_TURN -> tok-wa-turn` with the other tokens) and queues the
+  send on the shared per-user FIFO with `provider: 'turn'`. Every `GET /sent/...`
+  entry now also carries `provider` (`meta`|`turn`) and `authToken` (the Bearer
+  presented). A test ack of `{res:'success'}` becomes `{"messages":[{"id":...}]}`;
+  any other ack body is returned with HTTP 400, since Turn reports errors with a 4xx.
+- 2026-11-19 (C): **Fault injection** is `POST /turn/faults` `{token, to?, count?, kind:
+  'rate_limit'|'errors', retryAfter?, status?, errors?}`; a 429 carries `Retry-After`
+  (default 1 s) and an `errors[]` body with code 429. Faults can be narrowed to one
+  recipient (`to`) so concurrent tests cannot steal each other's. `GET /turn/faults`
+  shows what was served.
+- 2026-11-19 (C): `POST /v1/media` answers in the on-premise shape `{"media":[{"id":...}]}`
+  [ASSUMPTION; Turn's media.md to be checked when media is in scope].
+- 2026-11-19 (C): The seeded Turn row uses `details.token` (not `access_token`), per §2.1.
+  `WA_TURN = '108760574464144'`. Test webhooks send `X-Turn-Hook-Subscription: whatsapp`,
+  timestamps as seconds strings, and the CTWA `referral` in the on-prem field set
+  (`source_url, source_id, source_type, headline, body, ref`) — `ref` is the only field
+  replybot reads. Test 3 also asserts a validly signed non-`whatsapp` subscription is 200
+  with no state.
+- 2026-11-19 (lead review of B): a paced Turn send holds a Burrow pool worker while it sleeps, so a deep Turn backlog can delay Meta sends that share the pool (`NUM_WORKERS`). Accepted for now, since the Turn number is the live one. Revisit with a per-provider pool or a non-blocking delay before sending at scale on both providers.

@@ -32,6 +32,16 @@ export const PAGE_B = '811223344556677';
 export const WA_A = '106540352242922';
 export const WA_B = '107650463353033';
 
+// A WhatsApp number connected through Turn.io rather than Meta's Cloud API
+// (planning/turn-integration.md §2.1). Still platform 'whatsapp'; only its
+// credentials row says provider 'turn'. Owned by researcher A, alongside WA_A,
+// so one researcher holding a Meta number and a Turn number is covered.
+export const WA_TURN = '108760574464144';
+
+// Turn signs webhooks with a per-webhook HMAC secret, which hermes reads from
+// TURN_WEBHOOK_SECRETS (stack.ts) rather than from the database.
+export const TURN_WEBHOOK_SECRET = 'turn-test-hmac-secret';
+
 // Keep WHATSAPP_PHONE_NUMBER_ID as an alias of WA_A — mox.ts:3 imports by that name.
 export const WHATSAPP_PHONE_NUMBER_ID = WA_A;
 
@@ -41,6 +51,7 @@ export const ACCOUNT_TOKENS: Record<string, string> = {
   [PAGE_B]: 'tok-page-b',
   [WA_A]: 'tok-wa-a',
   [WA_B]: 'tok-wa-b',
+  [WA_TURN]: 'tok-wa-turn',
 };
 
 // Maps from account id to which researcher owns it.
@@ -49,6 +60,7 @@ export const ACCOUNT_OWNER: Record<string, 'A' | 'B'> = {
   [PAGE_B]: 'B',
   [WA_A]: 'A',
   [WA_B]: 'B',
+  [WA_TURN]: 'A',
 };
 
 // Maps from account id to platform.
@@ -57,6 +69,12 @@ export const ACCOUNT_PLATFORM: Record<string, 'messenger' | 'whatsapp'> = {
   [PAGE_B]: 'messenger',
   [WA_A]: 'whatsapp',
   [WA_B]: 'whatsapp',
+  [WA_TURN]: 'whatsapp',
+};
+
+// Which API message-worker sends through for an account. Absent => 'meta'.
+export const ACCOUNT_PROVIDER: Record<string, 'meta' | 'turn'> = {
+  [WA_TURN]: 'turn',
 };
 
 async function getUserIds(pool: Pool): Promise<{ userIdA: string; userIdB: string }> {
@@ -80,7 +98,7 @@ async function pages(pool: Pool, userid: string, pageid: string, token: string):
   await pool.query(query, [userid, 'facebook_page', pageid, JSON.stringify({token, id: pageid, name: `Test Page ${pageid}` })]);
 }
 
-async function whatsapp(pool: Pool, userid: string, phoneNumberId: string, token: string): Promise<void> {
+async function whatsapp(pool: Pool, userid: string, phoneNumberId: string, token: string, extra: Record<string, string> = {}): Promise<void> {
   // First-class WhatsApp credential: entity='whatsapp_business' with
   // key = phone_number_id (credentials.key holds the platform account id;
   // uniqueness across platforms enforced by the unique_messaging_account
@@ -88,7 +106,7 @@ async function whatsapp(pool: Pool, userid: string, phoneNumberId: string, token
   // Consumers resolve it via (entity, key) when platform is known, or
   // key + entity IN (...) otherwise.
   const query = `INSERT INTO credentials(userid, entity, key, details) VALUES($1, $2, $3, $4) ON CONFLICT DO NOTHING`;
-  await pool.query(query, [userid, 'whatsapp_business', phoneNumberId, JSON.stringify({token, id: phoneNumberId, name: `Test WhatsApp ${phoneNumberId}`})]);
+  await pool.query(query, [userid, 'whatsapp_business', phoneNumberId, JSON.stringify({token, id: phoneNumberId, name: `Test WhatsApp ${phoneNumberId}`, ...extra})]);
 }
 
 // --- Media handle fixture (planning/media-abstraction.md §5, §10 section 4) ---
@@ -221,6 +239,7 @@ export async function seed(chatbase: Chatbase): Promise<void> {
   // Researcher A: all accounts, media, reloadly
   await pages(pool, userIdA, PAGE_A, ACCOUNT_TOKENS[PAGE_A]);
   await whatsapp(pool, userIdA, WA_A, ACCOUNT_TOKENS[WA_A]);
+  await whatsapp(pool, userIdA, WA_TURN, ACCOUNT_TOKENS[WA_TURN], { provider: 'turn' });
   await reloadly(pool, userIdA);
   await media(pool, userIdA);
 

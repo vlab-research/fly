@@ -59,6 +59,15 @@ the page. Tests drive two simultaneous conversations for one participant across 
 and assert they never observe each other's state. See
 `planning/conversation-identity-test-plan.md`.
 
+**Turn.io provider**: a fifth messaging account, `WA_TURN`, is a WhatsApp number
+with `details.provider='turn'`. Tests post Turn-shaped, HMAC-signed webhooks to
+hermes `/turn/{account_id}`, and facebot mocks Turn's `/v1/messages` (sends are
+tagged `provider: 'turn'` with the Bearer token used) plus a fault-injection route
+(`POST /turn/faults`) for 429s and error bodies. The `Turn WhatsApp provider`
+block covers referral start, a full survey, signature/unknown-account rejection,
+failed statuses, 429 retry, and isolation from a Meta number. See
+`documentation/turn-whatsapp.md`.
+
 **Test coverage gaps**:
 - **Exporter not covered**: The exporter service (database-polling CSV export) is not integrated into the testcontainers stack. See `planning/exporter-integration-test-plan.md` for the proposal.
 - **Message-Worker CI gap**: Changes to `message-worker/**` do not trigger the integration test suite (path filters in `.github/workflows/testcontainers-integration.yml` omit it, even though the service is built and started in the stack).

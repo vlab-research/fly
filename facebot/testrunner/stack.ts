@@ -10,6 +10,7 @@ import {
   Network,
   Wait,
 } from 'testcontainers';
+import { WA_TURN, TURN_WEBHOOK_SECRET } from './seed-db';
 
 interface KubeEnv {
   name: string;
@@ -472,6 +473,12 @@ export async function startStack(): Promise<Stack> {
     INITIAL_BACKOFF_MS: '50',
     MAX_BACKOFF_MS: '200',
     MAX_RETRY_ELAPSED: '2s',
+    // Turn-connected accounts (credentials.details.provider = 'turn') send to
+    // facebot's POST /v1/messages instead of /{phone_number_id}/messages.
+    TURN_BASE_URL: 'http://facebot:3000',
+    // The per-account limiter is not under test here; at the production default
+    // of 60/min it would only add latency to the Turn flows.
+    TURN_RATE_PER_MINUTE: '6000',
   };
 
   const messageWorker = await new GenericContainer(messageWorkerImageName)
@@ -489,6 +496,9 @@ export async function startStack(): Promise<Stack> {
   );
   botserverEnv.PORT = '80';
   botserverEnv.KAFKA_BROKERS = 'redpanda:9092';
+  // POST /turn/{account_id} has no unsigned mode: an account without a secret
+  // here is answered 404.
+  botserverEnv.TURN_WEBHOOK_SECRETS = JSON.stringify({ [WA_TURN]: TURN_WEBHOOK_SECRET });
 
   // Merge in test env for secrets
   const botserverEnvWithSecrets = { ...testEnv, ...botserverEnv };

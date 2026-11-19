@@ -1,0 +1,81 @@
+{
+  "id": "turnSurvey",
+  "title": "Turn provider: text, button and list answers",
+  "settings": {
+    "language": "en",
+    "is_public": true
+  },
+  "thankyou_screens": [
+    {
+      "id": "DefaultTyScreen",
+      "ref": "default_tys",
+      "title": "Done! Your information was sent perfectly.",
+      "properties": {
+        "show_button": false,
+        "share_icons": false
+      }
+    }
+  ],
+  "fields": [
+    {
+      "id": "turnName0001",
+      "title": "What is your name?",
+      "ref": "turn_name",
+      "properties": {},
+      "validations": {
+        "required": false
+      },
+      "type": "short_text"
+    },
+    {
+      "id": "turnPill0002",
+      "title": "Pick a pill:",
+      "ref": "turn_pill",
+      "properties": {
+        "randomize": false,
+        "allow_multiple_selection": false,
+        "allow_other_choice": false,
+        "vertical_alignment": true,
+        "choices": [
+          { "id": "turnPillRed1", "ref": "turn_pill_red", "label": "red pill" },
+          { "id": "turnPillBlu2", "ref": "turn_pill_blue", "label": "blue pill" }
+        ]
+      },
+      "validations": {
+        "required": false
+      },
+      "type": "multiple_choice"
+    },
+    {
+      "id": "turnSeas0003",
+      "title": "Which season do you like best?",
+      "ref": "turn_season",
+      "properties": {
+        "randomize": false,
+        "allow_multiple_selection": false,
+        "allow_other_choice": false,
+        "vertical_alignment": true,
+        "choices": [
+          { "id": "turnSeasSpr1", "ref": "turn_season_spring", "label": "Spring" },
+          { "id": "turnSeasSum2", "ref": "turn_season_summer", "label": "Summer" },
+          { "id": "turnSeasAut3", "ref": "turn_season_autumn", "label": "Autumn" },
+          { "id": "turnSeasWin4", "ref": "turn_season_winter", "label": "Winter" }
+        ]
+      },
+      "validations": {
+        "required": false
+      },
+      "type": "multiple_choice"
+    },
+    {
+      "id": "DefaultTyScreen",
+      "ref": "default_tys",
+      "title": "Done! Your information was sent perfectly.",
+      "properties": {
+        "show_button": false,
+        "share_icons": false
+      },
+      "type": "thankyou_screen"
+    }
+  ]
+}

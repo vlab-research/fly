@@ -207,6 +207,7 @@ block's failures to move around.)
 | `Timeouts` | serial |
 | `Phone normalization via e164 transform` | serial |
 | `WhatsApp E2E` | **parallel** |
+| `Turn WhatsApp provider` | serial |
 | `Conversation identity: (platform, account_id, user_id)` | serial |
 
 `mocha.parallel` blocks run their `it`s concurrently, so **failures inside them are
@@ -224,6 +225,27 @@ would make failures unattributable. Blocks themselves always run in file order โ
 `describe`/`parallel` blocks never overlap each other, only the tests inside one
 `parallel` block overlap. Don't assume tests elsewhere in the suite run concurrently
 with each other.
+
+### Turn.io provider tests
+
+`describe('Turn WhatsApp provider')` covers a WhatsApp number connected through Turn.io
+(`planning/turn-integration.md` ยง2.5). `WA_TURN` is seeded with
+`credentials.details.provider = 'turn'` and token `tok-wa-turn`; `stack.ts` gives hermes
+`TURN_WEBHOOK_SECRETS={"<WA_TURN>": TURN_WEBHOOK_SECRET}` and message-worker
+`TURN_BASE_URL=http://facebot:3000`.
+
+- **Inbound:** `mox.ts` `makeTurn*` builders return `{source: 'turn', accountId, body}` in Turn's
+  on-premise shape (top-level `contacts[]`/`messages[]`/`statuses[]`; a status's recipient only
+  at `message.recipient_id`). `sendMessage` signs `body` and posts it to `/turn/{accountId}`,
+  throwing on any non-200. For signature and routing tests call `postTurnWebhook(accountId,
+  body, {signature, secret, subscription})` from `sender.ts`, which returns the status instead.
+  The body is serialized once and those bytes are both signed and sent.
+- **Outbound:** poll with `receiveSentEnvelope(onWaTurn(userId))` and assert
+  `provider === 'turn'` and `authToken`. Fault injection (429, `errors[]`) is described in
+  `facebot/README.md`.
+
+Run only these tests: `npm run build && npx mocha --colors dist/test.tc.js --exit -g "Turn WhatsApp provider"`.
+The root `before` still boots the whole stack.
 
 ### Adding Test Forms
 
@@ -276,7 +298,7 @@ keyed it by user id alone, which meant one participant messaging two of a resear
 accounts shared a single state blob. See `planning/conversation-identity.md` for the bug and
 `planning/conversation-identity-test-plan.md` for what the suite proves about it.
 
-**The fixture seeds two researchers and four messaging accounts** (`seed-db.ts`):
+**The fixture seeds two researchers and five messaging accounts** (`seed-db.ts`):
 
 | Constant | Value | Platform | Owner |
 |---|---|---|---|
@@ -284,6 +306,7 @@ accounts shared a single state blob. See `planning/conversation-identity.md` for
 | `WA_A` | `106540352242922` | whatsapp | researcher A |
 | `PAGE_B` | `811223344556677` | messenger | researcher B (`test2@test.com`) |
 | `WA_B` | `107650463353033` | whatsapp | researcher B |
+| `WA_TURN` | `108760574464144` | whatsapp, provider `turn` | researcher A |
 
 Researcher A's two ids are **unchanged** from the original single-account fixture, because the
 media fixture (`media_handle` rows) and ~40 existing tests hardcode them. `ACCOUNT_TOKENS`,
