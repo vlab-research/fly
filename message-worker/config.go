@@ -41,6 +41,11 @@ type Config struct {
 	FacebookGraphURL string // For Messenger/Instagram (e.g., "https://graph.facebook.com/v18.0" or "http://gbv-facebot")
 	WhatsAppGraphURL string // WhatsApp Cloud API base (e.g., "https://graph.facebook.com/v18.0" or a mock)
 
+	// Turn.io, for WhatsApp accounts whose credentials carry provider "turn".
+	// TurnRatePerMinute paces each Turn number, per replica; see pacer.go.
+	TurnBaseURL       string
+	TurnRatePerMinute int
+
 	// Legacy config (kept for backwards compatibility but not used)
 	MessengerURL    string
 	MessengerAPIKey string
@@ -100,6 +105,10 @@ func LoadConfigFromEnv() (*Config, error) {
 		// WhatsApp Cloud API URL (defaults to the Graph API; overridden to a mock in tests)
 		WhatsAppGraphURL: getEnvOrDefault("WHATSAPP_GRAPH_URL", "https://graph.facebook.com/v18.0"),
 
+		// Turn's documented default limit is 60 calls/min per number.
+		TurnBaseURL:       getEnvOrDefault("TURN_BASE_URL", DefaultTurnBaseURL),
+		TurnRatePerMinute: getEnvAsInt("TURN_RATE_PER_MINUTE", 60),
+
 		// Legacy config (kept for backwards compatibility)
 		MessengerURL:    os.Getenv("MESSENGER_URL"),
 		MessengerAPIKey: os.Getenv("MESSENGER_API_KEY"),
@@ -126,6 +135,11 @@ func LoadConfigFromEnv() (*Config, error) {
 
 	if err := requireEnv(); err != nil {
 		return nil, err
+	}
+
+	if config.TurnRatePerMinute <= 0 {
+		return nil, fmt.Errorf("TURN_RATE_PER_MINUTE must be a positive integer, got %q",
+			os.Getenv("TURN_RATE_PER_MINUTE"))
 	}
 
 	return config, nil

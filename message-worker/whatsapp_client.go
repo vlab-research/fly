@@ -12,14 +12,18 @@ import (
 	"github.com/vlab-research/fly/message-worker/types"
 )
 
-// WhatsAppClient sends messages via the WhatsApp Cloud API. It mirrors
-// MessengerClient: a configurable baseURL (pointed at a mock in tests), a
-// TokenStore for the per-phone-number access token, and a 30s HTTP client.
+// WhatsAppClient sends messages via the WhatsApp Cloud API, or via Turn.io for
+// accounts whose provider is Turn. It mirrors MessengerClient: a configurable
+// baseURL (pointed at a mock in tests), a TokenStore for the per-phone-number
+// access token and provider, and a 30s HTTP client.
 type WhatsAppClient struct {
 	baseURL    string
 	tokenStore TokenStore
 	httpClient *http.Client
 	retryCodes map[int]bool
+
+	turnBaseURL string
+	turnPacer   *Pacer
 }
 
 func NewWhatsAppClient(baseURL string, tokenStore TokenStore) *WhatsAppClient {
@@ -39,6 +43,14 @@ func (c *WhatsAppClient) WithRetryCodes(codes []int) *WhatsAppClient {
 		set[code] = true
 	}
 	c.retryCodes = set
+	return c
+}
+
+// WithTurn enables sends for Turn.io accounts: baseURL is Turn's API root and
+// ratePerMinute paces each Turn number. Without it a Turn account's send fails.
+func (c *WhatsAppClient) WithTurn(baseURL string, ratePerMinute int) *WhatsAppClient {
+	c.turnBaseURL = baseURL
+	c.turnPacer = NewPacer(ratePerMinute)
 	return c
 }
 
@@ -70,7 +82,7 @@ type WhatsAppSendResponse struct {
 }
 
 func (c *WhatsAppClient) SendMessage(ctx context.Context, platformAccountID, userID string, message interface{}, platformContext json.RawMessage) (*SendMessageResponse, error) {
-	token, err := c.tokenStore.GetToken(ctx, string(types.PlatformWhatsApp), platformAccountID)
+	account, err := c.tokenStore.GetAccount(ctx, string(types.PlatformWhatsApp), platformAccountID)
 	if err != nil {
 		// NOT a *PlatformError. A token lookup failure never reached the
 		// platform, so classifying it as one is wrong twice over: reportError
@@ -91,6 +103,11 @@ func (c *WhatsAppClient) SendMessage(ctx context.Context, platformAccountID, use
 	if !ok {
 		return nil, fmt.Errorf("whatsapp client expected types.WhatsAppMessage, got %T", message)
 	}
+
+	if account.Provider == ProviderTurn {
+		return c.sendTurn(ctx, platformAccountID, account.Token, userID, waMsg)
+	}
+	token := account.Token
 
 	req := WhatsAppSendRequest{
 		MessagingProduct: "whatsapp",
@@ -165,6 +182,60 @@ func (c *WhatsAppClient) parseHTTPError(statusCode int, body []byte) *PlatformEr
 		Message:    string(body),
 		Retriable:  isRetriableHTTPStatus(statusCode),
 	}
+}
+
+// sendTurn sends through Turn's POST /v1/messages. Turn identifies the sending
+// number by the token, so the account id is used only to pace.
+//
+// Errors that are not *PlatformError (no Turn URL configured, a Meta media id)
+// are our own misconfiguration rather than the participant's: reportError tags
+// them STATE_ACTIONS, so the conversation goes to ERROR, not BLOCKED.
+func (c *WhatsAppClient) sendTurn(ctx context.Context, platformAccountID, token, userID string, msg types.WhatsAppMessage) (*SendMessageResponse, error) {
+	if c.turnBaseURL == "" || c.turnPacer == nil {
+		return nil, fmt.Errorf("account %s uses provider turn but the Turn client is not configured (TURN_BASE_URL)", platformAccountID)
+	}
+
+	data, err := buildTurnSendBody(userID, msg)
+	if err != nil {
+		return nil, fmt.Errorf("account %s: %w", platformAccountID, err)
+	}
+
+	if err := c.turnPacer.Wait(ctx, platformAccountID); err != nil {
+		return nil, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", turnMessagesURL(c.turnBaseURL), bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, &PlatformError{
+			StatusCode: 0,
+			Message:    fmt.Sprintf("HTTP request failed: %v", err),
+			Retriable:  true,
+		}
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return nil, classifyTurnError(resp.StatusCode, retryAfter, body, c.isRetriable)
+	}
+
+	messageID, err := parseTurnSuccess(body, c.isRetriable)
+	if err != nil {
+		return nil, err
+	}
+	return &SendMessageResponse{MessageID: messageID, Success: true}, nil
 }
 
 // PassThreadControl is a no-op for WhatsApp: the Cloud API has no thread-control

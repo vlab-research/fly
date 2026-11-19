@@ -118,11 +118,14 @@ func main() {
 
 	// Create WhatsApp client (real Cloud API HTTP client)
 	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore).
-		WithRetryCodes(config.WhatsAppRetryCodes)
+		WithRetryCodes(config.WhatsAppRetryCodes).
+		WithTurn(config.TurnBaseURL, config.TurnRatePerMinute)
 	clients[types.PlatformWhatsApp] = whatsappClient
 	logger.Info("registered WhatsApp client",
 		zap.String("url", config.WhatsAppGraphURL),
-		zap.Ints("retry_codes", config.WhatsAppRetryCodes))
+		zap.Ints("retry_codes", config.WhatsAppRetryCodes),
+		zap.String("turn_base_url", config.TurnBaseURL),
+		zap.Int("turn_rate_per_minute", config.TurnRatePerMinute))
 
 	// Create stub clients for platforms not yet implemented
 	clients[types.PlatformInstagram] = messageworker.NewInstagramClient()

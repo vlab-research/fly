@@ -567,6 +567,70 @@ Tokens are cached per `platform + ":" + accountID` with a TTL (`PostgresTokenSto
 `StaticTokenStore` serves a fixed token for tests/facebot mock. See
 `documentation/platform-abstraction.md` ("Account ID Routing").
 
+`TokenStore.GetAccount` returns the token **and** the account's provider
+(`credentials.details->>'provider'`) from the same row, query and cache entry;
+`GetToken` is a thin wrapper over it. `ParseProvider` maps absent/`"meta"` to
+`ProviderMeta` and `"turn"` to `ProviderTurn`; any other value is an error
+(`ErrUnknownProvider`), which — like a missing token — is a plain error, so the
+conversation goes to `ERROR` (dean retries) rather than `BLOCKED`.
+`StaticTokenStore.WithProvider` sets the provider in tests.
+
+## Turn.io provider (WhatsApp)
+
+A Turn-connected number is still platform `whatsapp`; the provider is a property
+of the account. Design and contracts: `planning/turn-integration.md` §2.3.
+`WhatsAppClient.SendMessage` branches on the account's provider **after** the
+token lookup and type check; the Meta Cloud API path is unchanged.
+
+| | Meta (default) | Turn (`details.provider = "turn"`) |
+|---|---|---|
+| URL | `POST {WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `POST {TURN_BASE_URL}/v1/messages` (number implied by the token) |
+| Auth | `Bearer <access_token>` | `Bearer <access_token>` (Turn API token) |
+| Body | `messaging_product`, `recipient_type`, `to`, type body | same, **without** `messaging_product` |
+| Success | `{"messages":[{"id"}]}` | same |
+| Error body | Graph `{"error":{code,message}}` | Graph `{"error":{}}` or on-prem `{"errors":[{code,title,details}]}` |
+
+Pure helpers live in `turn.go` (`turnMessagesURL`, `buildTurnSendBody`,
+`classifyTurnError`, `parseTurnSuccess`, `parseRetryAfter`); `sendTurn` in
+`whatsapp_client.go` is the IO shell.
+
+**Errors.** A Turn error becomes a `*PlatformError` carrying the **Meta** error
+code from the body, so `reportError` (FB → BLOCKED), `WHATSAPP_RETRY_CODES` and
+dean's `DEAN_FB_CODES` treat it exactly like the same code from the Cloud API. A
+body with no code falls back to the HTTP status, as the Meta path does.
+
+**429.** Turn's own per-number limit. Always retriable. The `Retry-After`
+header (seconds, or an HTTP-date) is carried on `PlatformError.RetryAfter`, and
+`RetryWithBackoff` waits `max(backoff, RetryAfter)` before the next attempt —
+not capped by `MAX_BACKOFF_MS`, but still bounded by `MAX_RETRY_ELAPSED` (a
+Retry-After that would overrun the budget ends the retries instead). Meta
+errors never set `RetryAfter`, so Meta retry timing is unchanged. A 429 whose
+body carries no code is reported as `130429` (Cloud API throughput limit): if
+retries are exhausted the conversation lands on a code dean's blocked sweep
+already retries, instead of a bare `429` it does not know.
+
+**Pacing.** `pacer.go`: each Turn number is limited to `TURN_RATE_PER_MINUTE`
+sends (default 60, Turn's documented default), spaced evenly with no burst — a
+burst-then-refill bucket could put twice the limit into one fixed window, and
+Turn does not say whether its window is fixed or sliding. In-retry attempts are
+paced too. **The limit is per replica**: N replicas can send N × the rate for
+one number. A paced send parks its burrow worker; at 60/min a busy number will
+back the pool up quickly, which is why the rate must be raised with Turn before
+any real study (planning §5).
+
+**Media.** Two cases, decided before any request is made:
+- *By media id* — refused with `ErrTurnMediaHandle`, a plain error (→ `ERROR`,
+  not `BLOCKED`). Our ids come from `media_handle`, which holds **Meta** Cloud
+  API ids; Turn cannot resolve them. With `MEDIA_HANDLE_USE=true` (production)
+  a Turn account gets an id whenever the dashboard fan-out has written a handle
+  under its account id. Turn media upload (`POST /v1/media`) is not implemented.
+- *By link* — passed through. Turn documents `link` only for interactive
+  headers and template parameters, not for plain media messages; this is an
+  open assumption until tested against a live number.
+
+**Not configured.** A Turn account on a client without `WithTurn` fails with a
+plain error naming `TURN_BASE_URL`; `main.go` always wires it.
+
 ## Media handle layer
 
 See `planning/media-abstraction.md` for the full design (§8.3 resolution rules, §13 failure
@@ -731,6 +795,8 @@ during `make dev`). Message-worker reads from `commands`; replybot publishes to
 | `DATABASE_URL` | `postgresql://chatroach@db-cockroachdb-public:26257/chatroach?sslmode=disable` | Token lookup |
 | `BOTSERVER_URL` | `http://fly-botserver` | Error reporting via `/synthetic` |
 | `FACEBOOK_GRAPH_URL` | `http://gbv-facebot` | Points to facebot mock in dev |
+| `TURN_BASE_URL` | unset (= `https://whatsapp.turn.io`) | Turn.io API root for `provider: turn` WhatsApp accounts; point at facebot in tests |
+| `TURN_RATE_PER_MINUTE` | unset (= `60`) | Sends per minute per Turn number, **per replica**. Must be > 0 (startup error otherwise) |
 | `NUM_WORKERS` | `10` | Reduced from production default of 100 |
 
 ## Dependencies

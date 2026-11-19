@@ -97,10 +97,12 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 			break
 		}
 
+		wait := nextWait(backoff, retryAfterOf(err))
+
 		// Stop if the next sleep would exceed the time budget. Checked before
 		// sleeping rather than after, so the budget is a ceiling on total time
 		// rather than something we discover we have overshot.
-		if config.MaxElapsed > 0 && time.Since(started)+backoff > config.MaxElapsed {
+		if config.MaxElapsed > 0 && time.Since(started)+wait > config.MaxElapsed {
 			break
 		}
 
@@ -108,7 +110,7 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 		select {
 		case <-ctx.Done():
 			return attempt, ctx.Err()
-		case <-time.After(backoff):
+		case <-time.After(wait):
 			// Double the backoff for next attempt, but cap at MaxBackoff
 			backoff *= 2
 			if backoff > config.MaxBackoff {
@@ -118,4 +120,15 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 	}
 
 	return attempts, lastErr
+}
+
+// nextWait is how long to sleep before the next attempt: the backoff ladder's
+// delay, or the platform's Retry-After when that is longer, since retrying
+// before it is spent only earns another rejection. Retry-After does not move
+// the ladder, and it is not capped by MaxBackoff; MaxElapsed still bounds it.
+func nextWait(backoff, retryAfter time.Duration) time.Duration {
+	if retryAfter > backoff {
+		return retryAfter
+	}
+	return backoff
 }
