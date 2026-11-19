@@ -720,6 +720,16 @@ hermes:
         secretKeyRef:
           name: gbv-bot-envs
           key: FACEBOOK_APP_SECRET
+    # Per-number HMAC secrets for Turn.io webhooks (POST /turn/{account_id}),
+    # a JSON object {"<account_id>": "<secret>"}. Source: hermes/.env-turn-<env>
+    # applied as the hermes-turn secret. Optional so hermes still starts before
+    # any Turn number exists; without it every /turn request returns 404.
+    - name: TURN_WEBHOOK_SECRETS
+      valueFrom:
+        secretKeyRef:
+          name: hermes-turn
+          key: TURN_WEBHOOK_SECRETS
+          optional: true
     # WHATSAPP_VERIFY_TOKEN comes from the gbv-bot-envs secret via envFrom
     # (same pattern as VERIFY_TOKEN). Until the key is added to the secret,
     # GET /whatsapp verification returns 401.
@@ -954,6 +964,14 @@ message-worker:
     # different code spaces, and whatsapp_client.go used to borrow this list,
     # which is why no WhatsApp rate limit was ever retried.
     value: "1200,551"
+  # Turn.io sends, for whatsapp_business accounts with details.provider=turn.
+  # TURN_RATE_PER_MINUTE paces each Turn number per replica; Turn's default
+  # API limit is 60 calls/min per number, so raise this only after Turn raises
+  # ours. See planning/turn-integration.md.
+  - name: TURN_BASE_URL
+    value: "https://whatsapp.turn.io"
+  - name: TURN_RATE_PER_MINUTE
+    value: "60"
   - name: WHATSAPP_RETRY_CODES
     # Cloud API error codes retried in the worker. Comma-separated; empty
     # disables in-worker code retries entirely.

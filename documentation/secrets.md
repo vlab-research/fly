@@ -30,6 +30,8 @@ Env files sit next to the app they configure, suffixed by environment:
 | `media-proxy/.env-media-production` | `media-proxy` | `vprod` |
 | `media-proxy/.env-media-staging` | `media-proxy` | `vstag` |
 | `devops/backup/.env-media-mirror` | `minio-media-mirror` | `minio` |
+| `hermes/.env-turn-staging` | `hermes-turn` | `vstag` |
+| `hermes/.env-turn-production` | `hermes-turn` | `vprod` |
 
 Each app's `.gitignore` ignores `.env` and `.env-*`, with `!.env-example`
 re-included. **`.env-example` is the committed template** — it carries every key
