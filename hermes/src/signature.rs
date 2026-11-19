@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -27,9 +28,48 @@ pub fn sign_sha256(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
 }
 
+/// Verifies Turn's X-Turn-Hook-Signature: base64(HMAC-SHA256(raw body, secret)).
+/// The digest comparison is constant-time (`Mac::verify_slice`).
+pub fn verify_turn(secret: &str, signature_header: &str, body: &[u8]) -> bool {
+    let expected = match BASE64.decode(signature_header.trim()) {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(body);
+    mac.verify_slice(&expected).is_ok()
+}
+
+/// Produces the X-Turn-Hook-Signature header value for a body.
+/// Counterpart of verify_turn; used by tests to sign Turn payloads.
+pub fn sign_turn(secret: &str, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(body);
+    BASE64.encode(mac.finalize().into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Example vector from https://whatsapp.turn.io/docs/api/webhooks.md
+    const TURN_DOC_SIG: &str = "PzqzmGtlarsXrz6xRD7WwI74//n+qDkVkJ0bQhrsib4=";
+
+    #[test]
+    fn turn_doc_example_signature_verifies() {
+        assert!(verify_turn("secret", TURN_DOC_SIG, br#"{"foo":"bar"}"#));
+        assert_eq!(sign_turn("secret", br#"{"foo":"bar"}"#), TURN_DOC_SIG);
+    }
+
+    #[test]
+    fn turn_signature_rejects_wrong_secret_body_or_encoding() {
+        assert!(!verify_turn("other", TURN_DOC_SIG, br#"{"foo":"bar"}"#));
+        assert!(!verify_turn("secret", TURN_DOC_SIG, br#"{"foo":"baz"}"#));
+        assert!(!verify_turn("secret", "not base64!!", br#"{"foo":"bar"}"#));
+        assert!(!verify_turn("secret", "", br#"{"foo":"bar"}"#));
+    }
 
     #[test]
     fn valid_signature_passes() {

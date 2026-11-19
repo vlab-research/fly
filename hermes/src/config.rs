@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 pub struct Config {
     pub event_topic: String,
     pub verify_token: String,
@@ -13,6 +15,9 @@ pub struct Config {
     /// When true, /synthetic rejects requests missing user, account_id, or platform with 400.
     /// When false (default), missing account_id/platform are accepted with warning log.
     pub synthetic_require_conversation: bool,
+    /// Turn webhook HMAC secrets keyed by account_id (TURN_WEBHOOK_SECRETS).
+    /// Empty means every POST /turn/{account_id} is 404.
+    pub turn_webhook_secrets: HashMap<String, String>,
 }
 
 impl Config {
@@ -45,6 +50,59 @@ impl Config {
             fb_app_secret: std::env::var("FB_APP_SECRET").ok(),
             whatsapp_verify_token: std::env::var("WHATSAPP_VERIFY_TOKEN").ok(),
             synthetic_require_conversation,
+            turn_webhook_secrets: parse_turn_webhook_secrets(
+                std::env::var("TURN_WEBHOOK_SECRETS").ok().as_deref(),
+            )?,
         })
+    }
+}
+
+/// Parses TURN_WEBHOOK_SECRETS, a JSON object `{"<account_id>": "<hmac_secret>"}`.
+/// Unset or blank is an empty map. Anything else that is not an object of
+/// non-empty strings is an error, so a typo stops startup instead of 404ing
+/// every Turn webhook (which makes Turn stop retrying).
+pub fn parse_turn_webhook_secrets(raw: Option<&str>) -> Result<HashMap<String, String>, String> {
+    let raw = match raw.map(str::trim) {
+        None | Some("") => return Ok(HashMap::new()),
+        Some(r) => r,
+    };
+    let secrets: HashMap<String, String> = serde_json::from_str(raw).map_err(|e| {
+        format!("TURN_WEBHOOK_SECRETS must be a JSON object of account_id -> secret strings: {}", e)
+    })?;
+    if let Some((account, _)) = secrets.iter().find(|(k, v)| k.is_empty() || v.is_empty()) {
+        return Err(format!(
+            "TURN_WEBHOOK_SECRETS has an empty account_id or secret (account_id {:?})",
+            account
+        ));
+    }
+    Ok(secrets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unset_or_blank_is_empty() {
+        assert!(parse_turn_webhook_secrets(None).unwrap().is_empty());
+        assert!(parse_turn_webhook_secrets(Some("  ")).unwrap().is_empty());
+        assert!(parse_turn_webhook_secrets(Some("{}")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_object_of_strings() {
+        let m = parse_turn_webhook_secrets(Some(r#"{"111": "s1", "222": "s2"}"#)).unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["111"], "s1");
+        assert_eq!(m["222"], "s2");
+    }
+
+    #[test]
+    fn malformed_is_an_error() {
+        assert!(parse_turn_webhook_secrets(Some("not json")).is_err());
+        assert!(parse_turn_webhook_secrets(Some(r#"["s1"]"#)).is_err());
+        assert!(parse_turn_webhook_secrets(Some(r#"{"111": 5}"#)).is_err());
+        assert!(parse_turn_webhook_secrets(Some(r#"{"111": ""}"#)).is_err());
+        assert!(parse_turn_webhook_secrets(Some(r#"{"": "s"}"#)).is_err());
     }
 }

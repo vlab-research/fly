@@ -3,7 +3,7 @@ use hermes::{
     config::Config,
     handlers::{build_router, AppState},
     producer::EventProducer,
-    signature::sign_sha256,
+    signature::{sign_sha256, sign_turn},
 };
 use http_body_util::BodyExt;
 use serde_json::json;
@@ -49,6 +49,7 @@ fn make_config() -> Config {
         fb_app_secret: None,
         whatsapp_verify_token: Some("test-wa-token".into()),
         synthetic_require_conversation: false,
+        turn_webhook_secrets: Default::default(),
     }
 }
 
@@ -854,4 +855,220 @@ async fn whatsapp_produces_account_id_from_phone_number_id_and_platform() {
     assert_eq!(event["platform"], "whatsapp");
     assert_eq!(event["account_id"], "PHONE_ID_ACCT");
     assert_eq!(event["phone_number_id"], "PHONE_ID_ACCT");
+}
+
+// --- Turn.io webhooks (POST /turn/{account_id}) ---
+
+const TURN_ACCOUNT: &str = "TURN_ACCOUNT_1";
+const TURN_SECRET: &str = "turn-hmac-secret";
+
+fn make_turn_config() -> Config {
+    Config {
+        turn_webhook_secrets: [(TURN_ACCOUNT.to_string(), TURN_SECRET.to_string())].into(),
+        ..make_config()
+    }
+}
+
+fn turn_items() -> (serde_json::Value, serde_json::Value) {
+    let messages = json!([
+        {
+            "from": "27123456789",
+            "id": "wamid.t1",
+            "timestamp": "1640995200",
+            "type": "text",
+            "text": { "body": "hi" },
+            "referral": { "source_type": "ad", "source_id": "120200000000001", "ref": "form.short1" }
+        },
+        {
+            "from": "27123456789",
+            "id": "wamid.t2",
+            "timestamp": "1640995201",
+            "type": "interactive",
+            "interactive": { "type": "button_reply", "button_reply": { "id": "yes", "title": "Yes" } }
+        }
+    ]);
+    let statuses = json!([{
+        "id": "wamid.out",
+        "status": "failed",
+        "timestamp": "1640995202",
+        "recipient_id": "27123456789",
+        "errors": [{ "code": 131026, "title": "Message undeliverable" }]
+    }]);
+    (messages, statuses)
+}
+
+fn turn_post(
+    account_id: &str,
+    body: &serde_json::Value,
+    signature: Option<String>,
+    subscription: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(format!("/turn/{}", account_id))
+        .header("content-type", "application/json");
+    if let Some(sig) = signature {
+        builder = builder.header("x-turn-hook-signature", sig);
+    }
+    if let Some(sub) = subscription {
+        builder = builder.header("x-turn-hook-subscription", sub);
+    }
+    builder.body(Body::from(body.to_string())).unwrap()
+}
+
+fn signed_turn_post(account_id: &str, body: &serde_json::Value, subscription: Option<&str>) -> Request<Body> {
+    let sig = sign_turn(TURN_SECRET, body.to_string().as_bytes());
+    turn_post(account_id, body, Some(sig), subscription)
+}
+
+#[tokio::test]
+async fn turn_valid_signature_produces_same_events_as_whatsapp() {
+    let (messages, statuses) = turn_items();
+    let turn_body = json!({
+        "contacts": [{ "profile": { "name": "Tester" }, "wa_id": "27123456789" }],
+        "messages": messages,
+        "statuses": statuses
+    });
+    let cloud_body = json!({
+        "entry": [{
+            "id": "WABA_ID",
+            "changes": [{
+                "field": "messages",
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": { "display_phone_number": "1555", "phone_number_id": TURN_ACCOUNT },
+                    "contacts": [{ "profile": { "name": "Tester" }, "wa_id": "27123456789" }],
+                    "messages": messages,
+                    "statuses": statuses
+                }
+            }]
+        }]
+    });
+
+    let turn_producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(turn_producer.clone(), make_turn_config())
+        .oneshot(signed_turn_post(TURN_ACCOUNT, &turn_body, Some("whatsapp")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let cloud_producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(cloud_producer.clone(), make_turn_config())
+        .oneshot(json_post("/whatsapp", cloud_body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let turn_calls = turn_producer.get_calls();
+    assert_eq!(turn_calls.len(), 3);
+    assert_eq!(turn_calls, cloud_producer.get_calls());
+
+    let first: serde_json::Value = serde_json::from_slice(&turn_calls[0].2).unwrap();
+    assert_eq!(first["account_id"], TURN_ACCOUNT);
+    assert_eq!(first["phone_number_id"], TURN_ACCOUNT);
+    assert_eq!(first["platform"], "whatsapp");
+    assert_eq!(first["source"], "whatsapp");
+}
+
+#[tokio::test]
+async fn turn_absent_subscription_header_is_processed() {
+    let (messages, _) = turn_items();
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(producer.clone(), make_turn_config())
+        .oneshot(signed_turn_post(TURN_ACCOUNT, &json!({ "messages": messages }), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(producer.get_calls().len(), 2);
+}
+
+#[tokio::test]
+async fn turn_status_with_nested_recipient_is_keyed_on_it() {
+    let body = json!({
+        "statuses": [{
+            "id": "wamid.out", "status": "delivered", "timestamp": "1640995200",
+            "message": { "recipient_id": "27123456789" }
+        }]
+    });
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(producer.clone(), make_turn_config())
+        .oneshot(signed_turn_post(TURN_ACCOUNT, &body, Some("whatsapp")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let calls = producer.get_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "27123456789");
+    let event: serde_json::Value = serde_json::from_slice(&calls[0].2).unwrap();
+    assert_eq!(event["recipient_id"], "27123456789");
+}
+
+#[tokio::test]
+async fn turn_bad_signature_is_401_and_produces_nothing() {
+    let (messages, _) = turn_items();
+    let body = json!({ "messages": messages });
+    let wrong = sign_turn("wrong-secret", body.to_string().as_bytes());
+
+    for signature in [Some(wrong), Some("garbage".to_string()), None] {
+        let producer = Arc::new(MockProducer::new());
+        let resp = make_app_with_config(producer.clone(), make_turn_config())
+            .oneshot(turn_post(TURN_ACCOUNT, &body, signature.clone(), Some("whatsapp")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "signature {:?}", signature);
+        assert_eq!(producer.get_calls().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn turn_unsigned_post_is_401_even_without_meta_secret() {
+    // FB_APP_SECRET unset puts /whatsapp in unsigned dev mode; /turn has none.
+    let (messages, _) = turn_items();
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(producer.clone(), make_turn_config())
+        .oneshot(turn_post(TURN_ACCOUNT, &json!({ "messages": messages }), None, None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(producer.get_calls().len(), 0);
+}
+
+#[tokio::test]
+async fn turn_unknown_account_is_404() {
+    let (messages, _) = turn_items();
+    let body = json!({ "messages": messages });
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app_with_config(producer.clone(), make_turn_config())
+        .oneshot(signed_turn_post("SOME_OTHER_ACCOUNT", &body, Some("whatsapp")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(producer.get_calls().len(), 0);
+}
+
+#[tokio::test]
+async fn turn_with_no_secrets_configured_is_404() {
+    let (messages, _) = turn_items();
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app(producer.clone())
+        .oneshot(signed_turn_post(TURN_ACCOUNT, &json!({ "messages": messages }), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(producer.get_calls().len(), 0);
+}
+
+#[tokio::test]
+async fn turn_non_whatsapp_subscription_is_200_and_dropped() {
+    let (messages, _) = turn_items();
+    let body = json!({ "messages": messages });
+    for subscription in ["turn", "journey_outbound", "channel"] {
+        let producer = Arc::new(MockProducer::new());
+        let resp = make_app_with_config(producer.clone(), make_turn_config())
+            .oneshot(signed_turn_post(TURN_ACCOUNT, &body, Some(subscription)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "subscription {}", subscription);
+        assert_eq!(producer.get_calls().len(), 0);
+    }
 }

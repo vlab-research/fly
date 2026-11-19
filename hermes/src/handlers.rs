@@ -1,6 +1,6 @@
 use axum::{
-    body::Body,
-    extract::{Query, Request, State},
+    body::{Body, Bytes},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -18,8 +18,9 @@ use crate::event::{
     synthetic_platform, synthetic_user, validate_synthetic_request,
 };
 use crate::producer::EventProducer;
-use crate::signature::verify_sha256;
+use crate::signature::{verify_sha256, verify_turn};
 use crate::templates::handle_template_status_update;
+use crate::turn::{is_whatsapp_subscription, turn_events};
 
 /// Must match main.rs's RequestBodyLimitLayer so the middleware's body
 /// buffering can never be the effective request-size limit.
@@ -81,6 +82,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/webhooks", post(handle_webhook).layer(signed.clone()))
         .route("/whatsapp", get(verify_token_whatsapp))
         .route("/whatsapp", post(handle_whatsapp).layer(signed))
+        .route("/turn/:account_id", post(handle_turn))
         .route("/synthetic", post(handle_synthetic))
         .route("/health", get(health))
         .with_state(state)
@@ -196,6 +198,67 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
     }
 
     Ok(())
+}
+
+/// Handles Turn.io webhooks (POST /turn/{account_id}). Turn does not carry the
+/// number in the payload, so the account comes from the URL, and each account
+/// has its own HMAC secret (TURN_WEBHOOK_SECRETS). Status codes matter to Turn:
+/// any 4xx cancels its retries, so only a request we will never accept gets one.
+pub async fn handle_turn(
+    State(state): State<AppState>,
+    Path(account_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let secret = match state.config.turn_webhook_secrets.get(&account_id) {
+        Some(s) => s,
+        None => {
+            error!("[ERR] turn webhook for unconfigured account_id {}", account_id);
+            return StatusCode::NOT_FOUND;
+        }
+    };
+
+    let signed = headers
+        .get("x-turn-hook-signature")
+        .and_then(|v| v.to_str().ok())
+        .map(|sig| verify_turn(secret, sig, &body))
+        .unwrap_or(false);
+    if !signed {
+        error!("[ERR] turn webhook signature verification failed for account_id {}", account_id);
+        return StatusCode::UNAUTHORIZED;
+    }
+
+    let subscription = headers
+        .get("x-turn-hook-subscription")
+        .map(|v| v.to_str().unwrap_or("<non-ascii>"));
+    if !is_whatsapp_subscription(subscription) {
+        warn!(
+            "[DROP] turn webhook subscription {:?} for account_id {}",
+            subscription, account_id
+        );
+        return StatusCode::OK;
+    }
+
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            error!("[ERR] turn webhook body is not JSON for account_id {}: {}", account_id, e);
+            return StatusCode::BAD_REQUEST;
+        }
+    };
+
+    let events = turn_events(&payload, &account_id);
+    if events.is_empty() {
+        warn!("[DROP] turn webhook with no messages/statuses for account_id {}: {}", account_id, payload);
+    }
+    for event in events {
+        match event {
+            Ok((user, bytes)) => state.producer.produce(&state.config.event_topic, user, bytes),
+            Err(e) => error!("[ERR] stamp_whatsapp_event (turn, account_id {}): {}", account_id, e),
+        }
+    }
+
+    StatusCode::OK
 }
 
 /// Returns 200 once Kafka producer is ready, 503 before.

@@ -21,6 +21,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `/webhooks` | POST | Messenger webhook ingestion (signature verified when FB_APP_SECRET set) |
 | `/whatsapp` | GET | WhatsApp webhook verification (separate WHATSAPP_VERIFY_TOKEN) |
 | `/whatsapp` | POST | WhatsApp webhook ingestion (signature verified when FB_APP_SECRET set) |
+| `/turn/{account_id}` | POST | Turn.io WhatsApp webhook ingestion (always signature verified, per-account secret) |
 | `/synthetic` | POST | Pre-normalized UniversalEvent injection (internal, no signature check) |
 | `/health` | GET | Readiness probe — 200 when Kafka producer ready, 503 otherwise |
 
@@ -31,6 +32,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `VERIFY_TOKEN` | Yes | — | Messenger webhook token (hub.verify_token must match) |
 | `WHATSAPP_VERIFY_TOKEN` | No | — | WhatsApp webhook token (separate from Messenger). If absent, /whatsapp verification always fails. |
 | `FB_APP_SECRET` | No | — | Meta app secret for payload signature verification (X-Hub-Signature-256, HMAC-SHA256). Applied to both `/webhooks` and `/whatsapp` POST. If unset, signature checks are bypassed (local dev, testrunner). |
+| `TURN_WEBHOOK_SECRETS` | No | `{}` | JSON object `{"<account_id>": "<turn hmac_secret>"}`. Parsed at startup; malformed JSON, a non-object, or an empty key/secret exits the process. Unset means every `POST /turn/...` is 404. See *Turn.io Webhooks*. |
 | `KAFKA_BROKERS` | Yes | — | Comma-separated Kafka broker addresses (e.g., `kafka:9092` in dev, `broker1:9092,broker2:9092` in prod) |
 | `BOTSERVER_EVENT_TOPIC` | No | `events` | Kafka topic for publishing events. Alias: `VLAB_EVENT_TOPIC`. |
 | `SYNTHETIC_REQUIRE_CONVERSATION` | No | `false` | When `true`/`1`, `POST /synthetic` returns 400 if `account_id` or `platform` is missing. Off means accept-and-log. See *The conversation triple*. Declared explicitly in `devops/values/{production,staging}.yaml` so flipping it is a committed-file edit, not a live mutation. |
@@ -71,6 +73,55 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 4. **Extract phone_number_id:** From `metadata.phone_number_id` in the change value.
 5. **Stamp:** `source: 'whatsapp'`, `phone_number_id`, a normalized ms `timestamp` (WhatsApp sends seconds, as a string), `platform: 'whatsapp'`, and `account_id` = `phone_number_id`.
 6. **Publish:** One message per item to the Kafka topic, keyed by the **user id** — `from` on a message, `recipient_id` on a status, so both partition to the same participant.
+
+### Turn.io Webhooks (`/turn/{account_id}`)
+
+A WhatsApp number connected through Turn.io (a Meta BSP) is still platform
+`whatsapp`; Turn is a property of the account, not of the conversation. Hermes
+makes a Turn delivery indistinguishable from a Cloud API one, so replybot and
+everything after it is unchanged. Plan and contracts: `planning/turn-integration.md` §2.2.
+
+Why it differs from `/whatsapp`:
+
+- **Payload is the on-premise WhatsApp shape**: top-level `contacts[]`,
+  `messages[]`, `statuses[]`, with no `entry[].changes[].value` envelope and no
+  `metadata.phone_number_id`. The account therefore comes from the **URL path**,
+  one webhook URL per Turn number.
+- **Signature is Turn's, per number**: `X-Turn-Hook-Signature` =
+  base64(HMAC-SHA256(raw body, that webhook's `hmac_secret`)). It is not
+  `X-Hub-Signature-256`, and it is not our Meta app secret. Hermes has no DB,
+  so the secrets come from `TURN_WEBHOOK_SECRETS`.
+- **No unsigned dev mode.** `/whatsapp` skips verification when
+  `FB_APP_SECRET` is unset; `/turn` never does. Tests and the testrunner
+  configure a secret instead.
+
+Flow (`handle_turn` in `handlers.rs`; the pure translation is `src/turn.rs`):
+
+| Step | Outcome |
+|---|---|
+| No secret configured for `account_id` | **404** |
+| `X-Turn-Hook-Signature` missing, not base64, or wrong | **401**, nothing produced |
+| `X-Turn-Hook-Subscription` is not `whatsapp` (absent counts as `whatsapp`) | **200**, `[DROP]` log, nothing produced |
+| Body is not JSON | **400** |
+| Otherwise | one event per `messages[]` item, then per `statuses[]` item; **200** |
+
+Each item goes through the same `stamp_whatsapp_event` as `/whatsapp`, with
+`phone_number_id = account_id`. Message items are already Cloud-shaped and pass
+through untouched (including `interactive`, `context` and `referral`). A status
+item whose recipient is only at `message.recipient_id` gets it copied to the
+top-level `recipient_id` (the nested `message` object is left in place), because
+the Kafka key and every consumer read the top-level field. For the same items,
+`/turn/X` and a `/whatsapp` payload with `phone_number_id = X` produce byte-identical
+Kafka records; `tests/handlers.rs` asserts that.
+
+Status codes are chosen for Turn's retry policy: any 4xx cancels Turn's retries,
+and 5xx/network errors get only ~5 retries over ~6 minutes before the message is
+dropped. So 404/401/400 are reserved for requests that will never succeed, and
+per-item stamping errors are logged and still answered 200 (as on `/whatsapp`).
+Turn may deliver duplicates; downstream is idempotent on message id, so hermes
+keeps no dedupe state.
+
+`contacts[]` is ignored, as it is on `/whatsapp`.
 
 ### Synthetic Events (`/synthetic`)
 
@@ -120,6 +171,7 @@ identifying the conversation it belongs to:
 |---|---|---|
 | Messenger | `sender.id` if `message.is_echo` else `recipient.id` | `"messenger"` |
 | WhatsApp | `phone_number_id` (from `entry.changes[].value.metadata`) | `"whatsapp"` |
+| WhatsApp via Turn | `{account_id}` from the `/turn/{account_id}` path (also stamped as `phone_number_id`) | `"whatsapp"` |
 | Synthetic | POSTed `account_id`, else `page` (deprecated) | POSTed `platform` |
 
 A field is stamped **only when it derives to a non-empty string** — never `null`, never
@@ -300,6 +352,8 @@ Partitioning ensures all events for a user route to the same partition, so downs
 | 401 on GET /webhooks | `VERIFY_TOKEN` env var doesn't match Meta's configured token. Check Facebook App Dashboard → Settings → Basic → Verify Token. |
 | 401 on GET /whatsapp | `WHATSAPP_VERIFY_TOKEN` not set or doesn't match Meta's token. |
 | 401 on POST /webhooks or /whatsapp | Signature verification failed. Check `FB_APP_SECRET` matches Meta app secret, and X-Hub-Signature-256 header is present. |
+| 404 on POST /turn/{id} | `{id}` is not a key in `TURN_WEBHOOK_SECRETS` (or the variable is unset). Turn stops retrying on 4xx. |
+| 401 on POST /turn/{id} | `X-Turn-Hook-Signature` missing or computed with a different secret than the one configured for `{id}`. |
 | Connection refused to Kafka | `KAFKA_BROKERS` misconfigured or Kafka not running. Check `kafka:9092` resolves and is listening. |
 | Health check returns 503 | Kafka producer not yet connected. Check logs and broker connectivity. |
 | Events not appearing in Kafka | Webhook URL not reachable by Meta (if public); check Meta webhook logs in app dashboard. Use `/synthetic` for local testing without Meta setup. |
