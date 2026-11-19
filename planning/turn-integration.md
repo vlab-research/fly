@@ -152,6 +152,25 @@ Never touch another workstream's files; if you need a contract change, write it 
 - Whether Turn's `/graph/<ver>/<phone_number_id>/messages` accepts Cloud API sends
   (would make 2.3 a config-only change).
 
+## 5a. Media through Turn — proposed design, NOT agreed
+
+**Review with Nandan before building.** He wants to rethink this; the sketch
+below is only a starting point.
+
+Turn caches media the same way we do: upload once to `POST /v1/media`, then send
+by the returned id. Turn keeps files permanently, so its ids do not expire,
+unlike Meta's 30-day handles.
+
+The sketch keeps our handle cache and swaps the uploader per provider:
+- The pre-upload fan-out (dashboard-server) checks the sending number's
+  `details.provider`. For `turn` it uploads to Turn's `/v1/media` and stores
+  Turn's id, instead of uploading to Meta's `/{phone_number_id}/media`.
+- The send path is unchanged: the worker reads the cached id for that number.
+  `ErrTurnMediaHandle` in message-worker would go away once Turn ids are cached.
+- Turn entries would need no expiry refresh.
+- Unverified: that `media_handle` is keyed per sending account. If it is keyed
+  per platform, the cache key has to change first.
+
 ## 6. Decisions log
 
 - 2026-11-19: Turn numbers stay platform `whatsapp`; provider lives on the account.
