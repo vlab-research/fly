@@ -1,4 +1,5 @@
 import csv
+import gzip
 import itertools
 import json
 import os
@@ -17,6 +18,8 @@ from .log import log
 
 # Users per batch for responses and chat_log exports. Peak memory grows with
 # this, not with the survey; see "Memory" in exporter/README.md.
+# Level 6 is zlib's default trade-off; 9 is markedly slower on multi-GB files for a few percent.
+EXPORT_GZIP_LEVEL = 6
 EXPORT_USER_BATCH_SIZE = int(os.getenv("EXPORT_USER_BATCH_SIZE", "500"))
 
 
@@ -444,6 +447,17 @@ def csv_frame(df):
     return df.with_columns(columns)
 
 
+def open_export_file(mode):
+    """
+    Opens a temp file that gzips whatever is written to it, so the CSV never
+    exists uncompressed on disk. Close it before uploading: closing writes the
+    gzip trailer. The caller removes it (its path is `.name`).
+    """
+    fd, path = tempfile.mkstemp(suffix=".csv.gz")
+    os.close(fd)
+    return gzip.open(path, mode, compresslevel=EXPORT_GZIP_LEVEL, newline="" if "t" in mode else None)
+
+
 def append_csv(fh, df, header):
     """
     Appends df's rows to an open (binary) export CSV whose columns are
@@ -491,7 +505,7 @@ def export_data(cnf, export_id, user, survey, options: ExportOptions,
     question_refs = set(get_question_refs(cnf, user, survey, as_of=as_of))
 
     set_export_status(cnf, export_id, status="Writing")
-    tmp = tempfile.NamedTemporaryFile(mode="wb", suffix=".csv", delete=False)
+    tmp = open_export_file("wb")
     try:
         header = None
         n_responses = n_rows = 0
@@ -732,9 +746,7 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options):
     rows = _iter_messages(_batched_message_rows(), allowed_types, include_raw, stats)
 
     set_export_status(cnf, export_id, status="Writing")
-    tmp = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".csv", delete=False, newline=""
-    )
+    tmp = open_export_file("wt")
     try:
         writer = csv.DictWriter(tmp, fieldnames=columns)
         writer.writeheader()
@@ -792,9 +804,7 @@ def export_chat_log(cnf, export_id, user, survey, chat_log_options, batch_size=N
         log.warning(f"no chat log data found for survey: {survey}")
 
     set_export_status(cnf, export_id, status="Writing")
-    tmp = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".csv", delete=False, newline=""
-    )
+    tmp = open_export_file("wt")
     try:
         # "\n" line endings, as pandas' to_csv writes them.
         writer = csv.writer(tmp, lineterminator="\n")

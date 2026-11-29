@@ -28,7 +28,7 @@ describe('exports.keys', () => {
     const bobKey = `exports/${ownerPrefix(BOB)}/default.csv`;
 
     it('accepts a link under the caller\'s own prefix, for every artifact type', () => {
-      ['default.csv', 'default_chat_log.csv', 'default_full_messages_20251001T000000Z_to_open.csv']
+      ['default.csv.gz', 'default_chat_log.csv.gz', 'default_full_messages_20251001T000000Z_to_open.csv.gz']
         .forEach(name => expect(isOwnedExportLink(ALICE, link(`exports/${ownerPrefix(ALICE)}/${name}`))).to.equal(true));
     });
 

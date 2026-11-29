@@ -1,5 +1,6 @@
 from unittest.mock import patch, MagicMock, call
 
+import gzip
 import os
 import pytest
 
@@ -114,7 +115,7 @@ def _backend():
     backend.uploaded = None
 
     def save_file(path):
-        with open(path, newline="") as f:
+        with gzip.open(path, "rt", newline="") as f:
             backend.uploaded = f.read()
 
     backend.save_file.side_effect = save_file
@@ -139,7 +140,7 @@ class TestExportChatLog:
 
         # Verify storage backend path
         mock_backend_factory.assert_called_once_with(
-            file_path="exports/f02f61d33aac1c8d/survey1_chat_log.csv"
+            file_path="exports/f02f61d33aac1c8d/survey1_chat_log.csv.gz"
         )
 
         # Verify status progressed through stages and ended Finished
