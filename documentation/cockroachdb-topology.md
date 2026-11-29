@@ -85,24 +85,28 @@ before the next. With `terminationGracePeriodSeconds: 300` plus rejoin and
 catch-up per pod, budget tens of minutes. Run it outside a traffic peak.
 
 No manual `kubectl delete pod` is needed: each pod is rescheduled by the
-controller under the new hard constraint as it comes back. The four GKE nodes
-were replaced by a pool upgrade around 2026-09-20, and on 2026-10-01 the pods
-happened to land on four distinct nodes:
+controller under the new hard constraint as it comes back.
 
-| Pod | Node (2026-10-01) |
+Under soft anti-affinity, every node pool replacement re-rolls the placement.
+After the pool upgrade around 2026-09-20 the pods happened to land on four
+distinct nodes. After the replacement around 2026-10-26 they did not:
+
+| Pod | Node (2026-11-14) |
 |---|---|
-| `gbv-cockroachdb-0` | `3x0x` |
-| `gbv-cockroachdb-1` | `wl4c` |
-| `gbv-cockroachdb-2` | `39gm` |
-| `gbv-cockroachdb-3` | `4v3q` |
+| `gbv-cockroachdb-0` | `3v1u` |
+| `gbv-cockroachdb-1` | `3v1u` ← same node |
+| `gbv-cockroachdb-2` | `xr06` |
+| `gbv-cockroachdb-3` | `ypi6` |
+| *(none)* | `353a` |
 
-That placement is luck, not configuration: the live StatefulSet still renders
-`preferredDuringScheduling...`, and the next node replacement can stack two
-pods again. With the placement already spread, the rollout moves nothing. Each
-pod comes back on the node it left, because that is the only node without a
-CockroachDB pod. **Re-check placement immediately before applying.** If two
-pods share a node at that moment, the rollout moves the higher-ordinal one onto
-the empty node.
+**Re-check placement immediately before applying.** If the pods are already
+spread, the rollout moves nothing: each pod comes back on the node it left,
+because that is the only node without a CockroachDB pod. If two pods share a
+node, the lower ordinal of the pair stays put and the higher one moves. When
+the higher one's turn comes, the empty node is the only one the hard constraint
+allows. Pods restarted earlier in the rollout may also move, onto any node
+with no CockroachDB pod. Check that every candidate node has ~8 GiB of
+unrequested memory, or the moving pod stays `Pending`.
 
 The restart is safe at RF3: only one pod is down at a time, so every range keeps
 at least 2 of 3 replicas and quorum throughout. The PDB (`budget.maxUnavailable:

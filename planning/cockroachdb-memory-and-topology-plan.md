@@ -11,9 +11,10 @@ on all four pods, migration 19 and the `SELECT content` change both shipped
 through the conversation-identity work, and migration 30 pinned `messages` to
 64 MiB ranges at the table level.
 
-**Part 0 is staged on `feature/cockroachdb-optimization` and not applied.** The
-four pods currently sit on four distinct nodes, but only by chance after a node
-pool replacement; the live anti-affinity is still `soft`. The runbook is
+**Part 0 is staged on `feature/cockroachdb-optimization` and not applied.** On
+2026-11-14 the risk was live again: after a node pool replacement,
+`gbv-cockroachdb-0` and `-1` shared node `3v1u`. The live anti-affinity is
+still `soft`. The runbook is
 [`documentation/cockroachdb-topology.md`](../documentation/cockroachdb-topology.md).
 
 **New here?** The entry point for all CockroachDB size/cost/memory work is
@@ -49,7 +50,7 @@ it's the measured ground truth and maps out these documents. This plan carries t
 | 1 | `SELECT content` in the replay read | none | ✅ Shipped, replybot v0.0.221 |
 | 2 | Migration 19 (drop `messages_userid_idx`) | 0 | ✅ Applied 2026-08-25 |
 | 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | Applied on staging, **pending on production** |
-| 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 2b, plus a decision on migration 30 | Not started — see Part 2 |
+| 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 0, 2b | Written as migration 35 (512 MiB for both, superseding migration 30 for `messages`), branch `feature/crdb-range-size`. Not applied |
 | 4 | Tier 1b `states` index cleanup | independent | Not authored; migration numbers 20/21 are taken, use the next free number |
 | 5 | Re-measure RSS; set `cache` from evidence | 3, 4 | — |
 | 6 | Operator → v25.4 → value separation | 5 | Re-verify the support dates and value separation before scheduling |
@@ -250,10 +251,17 @@ tick load. **Measure the index work in replicas, not gigabytes.**
 > averaging 34.8 KB and reaching 351 KB make 512 MiB ranges a memory spike for
 > single-range operations) was measured on **staging**. Production `messages`
 > rows average ~1–1.5 KB with a max of ~36 KB (`planning/conversation-identity.md`),
-> so that concern is much weaker there. Raising the range size on production
-> needs an explicit decision to supersede migration 30 for `messages` (a new
-> migration, probably with a middle value such as 256 MiB), not just a change to
-> `RANGE default`. Today's figures: 19,768 ranges, ~15,000 replicas per node.
+> so that concern is much weaker there. Today's figures: 19,768 ranges, ~15,000
+> replicas per node.
+>
+> **Decision (2026-11-29): migration 35 sets `messages` to 512 MiB, the same as
+> `RANGE default`, rather than a middle value.** Range size bounds bytes, not
+> rows, so a 512 MiB range is the same size whatever the row width. Migration
+> 30's own header already withdrew the claim that range size broke index
+> backfills (the cause was `bulkio.index_backfill.batch_size`). And `messages`
+> is where most of the replica reduction comes from. The table zone is updated
+> with `USING`, so its `gc.ttlseconds = 90000` survives. Migration 35 was tested
+> on a local v24.1.28 node and can be re-run safely.
 
 ## Evidence
 
