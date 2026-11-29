@@ -16,10 +16,12 @@ from .keys import chat_log_key, full_messages_key, responses_key
 from .log import log
 
 
+# Level 6 is zlib's default trade-off; 9 is markedly slower on multi-GB files
+# for a few percent.
+EXPORT_GZIP_LEVEL = 6
+
 # Users per batch for responses and chat_log exports. Peak memory grows with
 # this, not with the survey; see "Memory" in exporter/README.md.
-# Level 6 is zlib's default trade-off; 9 is markedly slower on multi-GB files for a few percent.
-EXPORT_GZIP_LEVEL = 6
 EXPORT_USER_BATCH_SIZE = int(os.getenv("EXPORT_USER_BATCH_SIZE", "500"))
 
 

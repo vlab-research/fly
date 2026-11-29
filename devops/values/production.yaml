@@ -197,7 +197,9 @@ versionFormcentral: &vformcentral v0.0.14-wa
 # v0.7.2: export objects are keyed under exports/<owner-hash>/ so researchers who
 #   share a survey name no longer overwrite each other (PR #185, VIR-23). Ship
 #   BEFORE dashboard v0.0.81, which refuses links outside the caller's prefix.
-versionExporter: &vexporter v0.7.3
+# v0.8.0: exports are uploaded gzip-compressed as .csv.gz (application/gzip)
+#   and the MinIO lifecycle rule expires them after 1 day, not 3.
+versionExporter: &vexporter v0.8.0
 # v0.2.3 -> v0.2.5: carries e2bdfae8 "fix(scribble,exodus): stop discarding a
 # second account's rows" -- multi-account specific, so it only manifests once a
 # participant exists on two accounts. Part of the same rollout stack.
