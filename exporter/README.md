@@ -44,9 +44,12 @@ The exporter supports three export sources, each with its own handler:
 
 Both exports fetch the survey's userids once, sorted, then query and write
 `EXPORT_USER_BATCH_SIZE` users at a time, appending to a temp CSV that is
-uploaded with `save_file()` at the end. `full_messages` does the same with its
+uploaded with `save_file()` at the end. The temp file is gzip-written as it
+goes (`open_export_file()`, level 6), so it holds the compressed CSV, not the
+whole plain-text one, and the object is `application/gzip` with no
+`Content-Encoding`. `full_messages` does the same with its
 own batch size of 500. Memory therefore depends on the batch size, not the
-survey; the temp file on the pod's disk holds the whole CSV.
+survey; the temp file on the pod's disk holds the whole (compressed) export.
 
 A responses batch is Polars from end to end: the query's rows go straight
 into a `pl.DataFrame` (`RESPONSE_SCHEMA`), run through the vlab-prepro
@@ -235,12 +238,12 @@ against broken DB setup), not just if they fail.
 
 ## Object Keys
 
-Every artifact is written to `exports/<sha256(email)[:16]>/<survey_name><artifact>.csv`
+Every artifact is written to `exports/<sha256(email)[:16]>/<survey_name><artifact>.csv.gz`
 (`exporter/keys.py`, pure). The owner prefix exists because `survey_name` is
 unique per researcher, not globally. Without it, researchers who share a survey
 name overwrite each other's exports and disclose respondent data through
 still-valid presigned links (VIR-23). Keys must stay under `exports/` or the
-3-day lifecycle rule stops expiring them. The dashboard-server recomputes the
+1-day lifecycle rule stops expiring them. The dashboard-server recomputes the
 same prefix to refuse links that are not the caller's, so changing the digest
 means changing `dashboard-server/api/exports/exports.keys.js` in step. Full
 rationale: `documentation/exports-storage.md` § "Object keys are scoped by

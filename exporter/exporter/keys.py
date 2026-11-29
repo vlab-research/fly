@@ -4,6 +4,8 @@
 an opaque digest of the owner's email. The email itself stays out of the key
 because keys surface in presigned URLs, bucket listings and logs.
 
+Exports are stored gzip-compressed, hence the .csv.gz suffix.
+
 Every key must start with EXPORTS_PREFIX: the bucket's expiry rule
 (storage.S3StorageBackend._ensure_lifecycle) matches on it, and a key outside
 it is never cleaned up.
@@ -25,7 +27,7 @@ def owner_prefix(user: str) -> str:
 
 
 def export_key(user: str, survey: str, artifact: str = "") -> str:
-    return f"{EXPORTS_PREFIX}{owner_prefix(user)}/{survey}{artifact}.csv"
+    return f"{EXPORTS_PREFIX}{owner_prefix(user)}/{survey}{artifact}.csv.gz"
 
 
 def responses_key(user: str, survey: str) -> str:

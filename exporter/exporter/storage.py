@@ -15,6 +15,10 @@ from pydantic import BaseSettings, Field, ValidationError, validator
 
 from .log import log
 
+# Exports are gzip files, served as such: no Content-Encoding header, so every
+# client receives the .gz bytes rather than some of them decompressing it.
+EXPORT_CONTENT_TYPE = "application/gzip"
+
 
 def get_storage_backend(file_path, **kwargs):
     """
@@ -56,7 +60,9 @@ class GoogleStorageBackend(BaseStorageBackend):
     def save_file(self, path: str):
         client = storage.Client()
         bucket = client.get_bucket(self.bucket_name)
-        bucket.blob(self.file_path).upload_from_filename(path, content_type="text/csv")
+        bucket.blob(self.file_path).upload_from_filename(
+            path, content_type=EXPORT_CONTENT_TYPE
+        )
 
 
 class S3StorageBackend(BaseStorageBackend):
@@ -96,7 +102,7 @@ class S3StorageBackend(BaseStorageBackend):
         Export objects are transient: the presigned download link expires after
         7 hours (see generate_link), but the objects themselves are never
         deleted by the app. Without expiry they accumulate forever and fill the
-        MinIO volume. This lifecycle rule deletes exports/ objects 3 days after
+        MinIO volume. This lifecycle rule deletes exports/ objects 1 day after
         creation and aborts abandoned multipart uploads 1 day after initiation,
         so cleanup is enforced server-side by MinIO rather than by any manual or
         cron step. set_bucket_lifecycle is idempotent, so re-applying on every
@@ -107,9 +113,9 @@ class S3StorageBackend(BaseStorageBackend):
             [
                 Rule(
                     ENABLED,
-                    rule_id="expire-exports-3d",
+                    rule_id="expire-exports-1d",
                     rule_filter=Filter(prefix="exports/"),
-                    expiration=Expiration(days=3),
+                    expiration=Expiration(days=1),
                     abort_incomplete_multipart_upload=AbortIncompleteMultipartUpload(
                         days_after_initiation=1
                     ),
@@ -128,7 +134,7 @@ class S3StorageBackend(BaseStorageBackend):
             bucket_name=self.bucket_name,
             object_name=self.file_path,
             file_path=path,
-            content_type="text/csv",
+            content_type=EXPORT_CONTENT_TYPE,
         )
 
     def generate_link(self):
