@@ -72,6 +72,42 @@ hedge alongside Phase 3, not a reason to choose a WhatsApp provider.
 - If we later need a second WhatsApp provider and Tech Provider approval
   stalls, choose Telnyx over Twilio.
 
+## Throughput (Mary, 2026-11-24)
+
+Turn (whatsapp.turn.io/docs/api/rate_limiting):
+- The default is "60 calls every 60 seconds", "per number, not per account".
+- Separate buckets for `text`, `media` and `general`.
+- Raising it: "please get in touch with us". The page mentions no penalty.
+- Over the limit, Turn holds the request open, then returns 429 with
+  `Retry-After`.
+
+Direct Cloud API, Twilio and 360dialog default to 80 messages/second, about
+4,800× Turn's default. Meta raises numbers of medium quality or better to
+1,000/s at no charge. At 60/min, each survey reply waits behind other people's.
+Our pacer queues rather than erroring, so participants see a slowdown, not
+failures. Around 1,000 participants/day spread evenly is roughly the ceiling.
+A CTWA launch burst would build a backlog lasting minutes to hours. Turn must
+raise the limit before a real launch.
+
+## For customers other than the World Bank
+
+Turn does not suit them as a default:
+- pricing is per monthly active user (MAU) on a quote;
+- 60/min default;
+- no quality API;
+- no SMS;
+- each customer contracts with Turn.
+
+In order of preference:
+1. **Tech Provider, direct Cloud API.** No provider fee, 80–1,000/s, our
+   existing send path. Each customer brings their own verified business through
+   Embedded Signup.
+2. **360dialog**, if Tech Provider approval stalls. Its API passes the Cloud API
+   through, so it is nearly a base-URL and header change (M in
+   `research-bsp.md`). Flat fee per number, 80/s, with a paid upgrade to
+   1,000/s.
+3. **Telnyx**, only if we want SMS from the same vendor.
+
 ## Open, verify before committing
 
 - Telnyx: does inbound include CTWA `referral` (`ctwa_clid`, source id)? Is
