@@ -11,10 +11,9 @@ on all four pods, migration 19 and the `SELECT content` change both shipped
 through the conversation-identity work, and migration 30 pinned `messages` to
 64 MiB ranges at the table level.
 
-**Part 0 is staged on `feature/cockroachdb-optimization` and not applied.** On
-2026-11-14 the risk was live again: after a node pool replacement,
-`gbv-cockroachdb-0` and `-1` shared node `3v1u`. The live anti-affinity is
-still `soft`. The runbook is
+**Part 0 is applied (2026-11-29, vprod helm revision 693).** The four pods are
+on four distinct nodes, under `requiredDuringScheduling` anti-affinity, with
+zero under-replicated ranges. The runbook is
 [`documentation/cockroachdb-topology.md`](../documentation/cockroachdb-topology.md).
 
 **New here?** The entry point for all CockroachDB size/cost/memory work is
@@ -46,10 +45,10 @@ it's the measured ground truth and maps out these documents. This plan carries t
 
 | # | Action | Gate | Status (2026-10-01) |
 |---|---|---|---|
-| **0** | **Hard anti-affinity for CRDB** | none — do first | Staged on this branch, not applied |
+| **0** | **Hard anti-affinity for CRDB** | none — do first | ✅ Applied 2026-11-29 (helm revision 693) |
 | 1 | `SELECT content` in the replay read | none | ✅ Shipped, replybot v0.0.221 |
 | 2 | Migration 19 (drop `messages_userid_idx`) | 0 | ✅ Applied 2026-08-25 |
-| 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | Applied on staging, **pending on production** |
+| 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | ✅ Applied to production 2026-11-29 19:40 UTC. `messages` is now `primary` + `messages_userid_account_timestamp_idx`. Before applying, the replacement had 65,140 reads and the canary 0 over 34 days of node uptime. Disk returns after `gc.ttlseconds` (25h) |
 | 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 0, 2b | Written as migration 35 (512 MiB for both, superseding migration 30 for `messages`), branch `feature/crdb-range-size`. Not applied |
 | 4 | Tier 1b `states` index cleanup | independent | Not authored; migration numbers 20/21 are taken, use the next free number |
 | 4b | Stop the monitoring reads from churning the block cache (Part 5): migration 36 plus the query and polling changes listed there | 3 settled | Migration 36 written on `feature/crdb-indexes`, tested locally, **not applied**. Recommendations not started |

@@ -8,7 +8,8 @@ every pod must sit on its own machine. Nothing about that is automatic: the
 upstream chart's default anti-affinity is *soft*, and for at least 22 days
 production ran with two database pods stacked on one node.
 
-`devops/values/production.yaml` therefore pins **hard** anti-affinity:
+`devops/values/production.yaml` therefore pins **hard** anti-affinity, live
+since 2026-11-29 (vprod helm revision 693):
 
 ```yaml
 cockroachdb:
@@ -107,6 +108,15 @@ the higher one's turn comes, the empty node is the only one the hard constraint
 allows. Pods restarted earlier in the rollout may also move, onto any node
 with no CockroachDB pod. Check that every candidate node has ~8 GiB of
 unrequested memory, or the moving pod stays `Pending`.
+
+**Expect client pods to crash-restart during it.** A draining CockroachDB node
+closes its SQL connections with `57P01 server is shutting down`. Scribble
+exits on any write error, and replybot's `pg` pool rethrows idle-client errors
+(`lib/chatbase/chatbase.js`), so pods holding a connection to the draining
+node restart once or twice. Both consume from Kafka and resume from their last
+committed offset, so nothing is lost. On 2026-11-29 the whole four-pod
+rollout took ~5 minutes: one of eight replybot pods and three of four scribble
+sinks restarted, and all had caught up within two minutes.
 
 The restart is safe at RF3: only one pod is down at a time, so every range keeps
 at least 2 of 3 replicas and quorum throughout. The PDB (`budget.maxUnavailable:
