@@ -8,8 +8,10 @@ the ground has moved. Re-measured numbers are in
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md#current-state--measured-2026-10-01).
 In short: replicas per node rose from ~8,850 to ~15,000, RSS is now over request
 on all four pods, migration 19 and the `SELECT content` change both shipped
-through the conversation-identity work, and migration 30 pinned `messages` to
-64 MiB ranges at the table level.
+through the conversation-identity work. (This note originally said migration 30
+had pinned `messages` at table level. On 2026-12-01 production had no
+`messages` table zone: migration 30 was never applied there, and every
+`chatroach` table inherits `RANGE default`, including `gc.ttlseconds = 90000`.)
 
 **Part 0 is applied (2026-11-29, vprod helm revision 693).** The four pods are
 on four distinct nodes, under `requiredDuringScheduling` anti-affinity, with
@@ -259,8 +261,8 @@ tick load. **Measure the index work in replicas, not gigabytes.**
 > rows, so a 512 MiB range is the same size whatever the row width. Migration
 > 30's own header already withdrew the claim that range size broke index
 > backfills (the cause was `bulkio.index_backfill.batch_size`). And `messages`
-> is where most of the replica reduction comes from. The table zone is updated
-> with `USING`, so its `gc.ttlseconds = 90000` survives. Migration 35 was tested
+> is where most of the replica reduction comes from. Both zones are updated
+> with `USING`, so `gc.ttlseconds = 90000` is untouched. Migration 35 was tested
 > on a local v24.1.28 node and can be re-run safely.
 
 ## Evidence

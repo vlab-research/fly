@@ -11,17 +11,19 @@
  * Raft tick CPU, and replica count is the part of CockroachDB's memory we can
  * lower without an upgrade. 512 MiB ranges cut it by roughly 8x.
  *
- * WHY messages GETS 512 MiB TOO. messages holds ~85% of the ranges, and
- * migration 30's table-level zone shields it from a RANGE default change, so
- * leaving it at 64 MiB would forfeit most of the win. Migration 30 kept 64 MiB
+ * WHY messages IS SET EXPLICITLY. messages holds ~85% of the ranges. Wherever
+ * migration 30 was applied, its table-level zone shields messages from a
+ * RANGE default change, so leaving it out would forfeit most of the win. Migration 30 kept 64 MiB
  * because staging rows are wide (avg 34.8 KB, max 351 KB). Range size bounds
  * bytes, not rows: a 512 MiB range is the same size whatever its row width,
  * and 512 MiB is the stock size CockroachDB runs every table at. Production
  * rows average ~1.1-1.5 KB.
  *
- * The messages zone is updated with USING, not DISCARD, so its other fields
- * survive. Production sets gc.ttlseconds = 90000 at table level, and backups
- * rely on that window.
+ * Both zones are updated with USING, not DISCARD, so every other field keeps
+ * its current or inherited value. In particular gc.ttlseconds (90000 on
+ * production, set on RANGE default) must not change: backups rely on that
+ * window. Where migration 30 was never applied, the messages statement creates
+ * a table zone that sets only these two fields.
  *
  * System zones (meta, liveness, system, timeseries) carry their own explicit
  * 64 MiB values and are deliberately left alone: they are small, run at
@@ -55,7 +57,7 @@ ALTER TABLE chatroach.public.messages CONFIGURE ZONE USING
  * VERIFY right after (config):
  *   SHOW ZONE CONFIGURATION FOR RANGE default;
  *   SHOW ZONE CONFIGURATION FOR TABLE chatroach.public.messages;
- *     -- gc.ttlseconds must be unchanged (90000 on production)
+ *     -- gc.ttlseconds must be unchanged on both (90000 on production)
  *   SELECT target, raw_config_sql FROM crdb_internal.zones
  *    WHERE target LIKE 'TABLE chatroach.%' OR target LIKE 'INDEX chatroach.%';
  *     -- any other chatroach object pinned to 64 MiB is not covered here
