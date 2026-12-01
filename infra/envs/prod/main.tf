@@ -17,9 +17,11 @@ variable "k8s_namespace" {
   default = "vprod"
 }
 
+# Weekly full + daily incremental (devops/migrations/prod/16-*.sql): a full must
+# outlive its six incrementals, so 42 days keeps every restore point back to 35.
 variable "retention_days" {
   type    = number
-  default = 90
+  default = 42
 }
 
 resource "google_service_account" "backup" {
