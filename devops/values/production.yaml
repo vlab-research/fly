@@ -1331,10 +1331,16 @@ message-worker:
     # temporary send failure, 551 is "recipient unavailable right now"; both
     # clear on their own.
     #
+    # 10 ("outside of allowed window") is retried for the ad-click race: Meta
+    # sends a bare OPEN_THREAD referral before the person taps the ad's quick
+    # reply, and a first question that beats the tap is refused until the tap
+    # opens the window, about a second later. A window that is really closed
+    # costs one MAX_RETRY_ELAPSED before the participant is BLOCKED as before.
+    #
     # Separate from WHATSAPP_RETRY_CODES on purpose: the two platforms use
     # different code spaces, and whatsapp_client.go used to borrow this list,
     # which is why no WhatsApp rate limit was ever retried.
-    value: "1200,551"
+    value: "1200,551,10"
   - name: WHATSAPP_RETRY_CODES
     # Cloud API error codes retried in the worker. Comma-separated; empty
     # disables in-worker code retries entirely.
