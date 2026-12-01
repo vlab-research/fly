@@ -71,7 +71,7 @@ class TestExportCompression:
         assert kwargs["content_type"] == "application/gzip"
         assert kwargs["object_name"].endswith(".csv.gz")
 
-    def test_lifecycle_expires_exports_after_one_day(self):
+    def test_lifecycle_expires_exports_after_two_days(self):
         backend = S3StorageBackend(
             file_path="exports/x/a.csv.gz", bucket_name="b", host="h",
             access_key="k", secret_key="s", ssl_enabled="false",
@@ -80,7 +80,7 @@ class TestExportCompression:
         backend._ensure_lifecycle(client)
         bucket, config = client.set_bucket_lifecycle.call_args.args
         (rule,) = config.rules
-        assert rule.rule_id == "expire-exports-1d"
-        assert rule.expiration.days == 1
+        assert rule.rule_id == "expire-exports-2d"
+        assert rule.expiration.days == 2
         assert rule.abort_incomplete_multipart_upload.days_after_initiation == 1
         assert rule.rule_filter.prefix == "exports/"

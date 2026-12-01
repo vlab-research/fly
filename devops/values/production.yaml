@@ -52,7 +52,9 @@ commandsTopic: &commandstopic "vlab-prod-commands"
 # keeping a generated two-step PIN as a whatsapp_registration_pin credential.
 # v0.0.83 -> v0.0.84: the PIN insert conflicts on (userid, entity, key), the
 # only credentials unique index production has (#219).
-versionDashboard: &vdashboard v0.0.84
+# v0.0.84 -> v0.0.85: MCP export text says .csv.gz, 24-hour links, 2-day
+#   retention, matching exporter v0.8.1.
+versionDashboard: &vdashboard v0.0.85
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity
@@ -199,7 +201,9 @@ versionFormcentral: &vformcentral v0.0.14-wa
 #   BEFORE dashboard v0.0.81, which refuses links outside the caller's prefix.
 # v0.8.0: exports are uploaded gzip-compressed as .csv.gz (application/gzip)
 #   and the MinIO lifecycle rule expires them after 1 day, not 3.
-versionExporter: &vexporter v0.8.0
+# v0.8.1: presigned download links last 24h (was 7h); lifecycle rule
+#   expire-exports-2d keeps objects 2 days so they outlive the link.
+versionExporter: &vexporter v0.8.1
 # v0.2.3 -> v0.2.5: carries e2bdfae8 "fix(scribble,exodus): stop discarding a
 # second account's rows" -- multi-account specific, so it only manifests once a
 # participant exists on two accounts. Part of the same rollout stack.

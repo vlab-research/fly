@@ -5,7 +5,7 @@
 # (planning/media-abstraction.md §4.5).
 #
 # WHY THIS EXISTS AND EXPORTS HAS NOTHING LIKE IT: exports are bounded by a
-# server-side 1-day lifecycle rule, so their footprint is self-limiting and a
+# server-side 2-day lifecycle rule, so their footprint is self-limiting and a
 # growth alert would only ever report normal operation. THE MEDIA BUCKET HAS NO
 # LIFECYCLE RULE AND ONLY GROWS — that is the design (§4.6: an asset URL is
 # permanently readable), not an oversight — so the only thing standing between

@@ -243,7 +243,7 @@ Every artifact is written to `exports/<sha256(email)[:16]>/<survey_name><artifac
 unique per researcher, not globally. Without it, researchers who share a survey
 name overwrite each other's exports and disclose respondent data through
 still-valid presigned links (VIR-23). Keys must stay under `exports/` or the
-1-day lifecycle rule stops expiring them. The dashboard-server recomputes the
+2-day lifecycle rule stops expiring them. The dashboard-server recomputes the
 same prefix to refuse links that are not the caller's, so changing the digest
 means changing `dashboard-server/api/exports/exports.keys.js` in step. Full
 rationale: `documentation/exports-storage.md` § "Object keys are scoped by

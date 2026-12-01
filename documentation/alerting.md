@@ -540,7 +540,7 @@ before media landed**, so these series only exist from that apply onward.
 ### Why this section exists at all
 
 CSV exports have never needed a capacity alert, because they are bounded by a
-server-side **1-day lifecycle rule** (`documentation/exports-storage.md`) — the
+server-side **2-day lifecycle rule** (`documentation/exports-storage.md`) — the
 footprint is self-limiting, so a growth alert would only ever report normal
 operation.
 

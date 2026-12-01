@@ -54,8 +54,8 @@ const MONITORING_NOTE = [
 const DATA_NOTE = [
   'DATA. Exports are asynchronous: start_export returns an id, the exporter',
   'picks it up within seconds, and list_exports shows the status and, once',
-  'Finished, a download URL valid for 7 hours. Fetch that URL yourself; no tool',
-  'returns file contents. The file is a gzip-compressed CSV (.csv.gz), kept 1 day;',
+  'Finished, a download URL valid for 24 hours. Fetch that URL yourself; no tool',
+  'returns file contents. The file is a gzip-compressed CSV (.csv.gz), kept 2 days;',
   'save it as-is and gunzip it to read it. get_responses is for looking at',
   'answers in pages, not',
   'for bulk — use an export for that. Reading answers needs the responses:read',
@@ -748,7 +748,7 @@ const MONITORING_TOOLS = [
 // with a presigned link or Failed. There is no "Completed".
 const EXPORT_STATUSES = ['Requested', 'Processing', 'Finished', 'Failed'];
 const EXPORT_DONE_STATUS = 'Finished';
-const EXPORT_LINK_TTL_HOURS = 7;
+const EXPORT_LINK_TTL_HOURS = 24;
 const { EXPORT_LINK_PLACEHOLDER } = require('../exports/exports.keys');
 
 const EXPORT_TYPES = ['responses', 'chat_log', 'full_messages'];
@@ -864,7 +864,7 @@ const DATA_TOOLS = [
       'downloaded here: the exporter picks the request up within seconds, and',
       `list_exports reports its status and, once ${EXPORT_DONE_STATUS}, a download URL`,
       `valid for ${EXPORT_LINK_TTL_HOURS} hours. Fetch that URL yourself: it is a`,
-      'gzip-compressed CSV (.csv.gz) that is deleted after 1 day.',
+      'gzip-compressed CSV (.csv.gz) that is deleted after 2 days.',
       '',
       'Three export types, each with its own `options` keys (anything else is refused):',
       `  responses     — one row per answer (or one per participant with pivot): ${describeOptionKeys('responses')}`,

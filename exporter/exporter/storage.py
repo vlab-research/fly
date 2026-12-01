@@ -100,10 +100,11 @@ class S3StorageBackend(BaseStorageBackend):
         """Declaratively (re)apply the temp-storage expiry policy on exports/.
 
         Export objects are transient: the presigned download link expires after
-        7 hours (see generate_link), but the objects themselves are never
+        24 hours (see generate_link), but the objects themselves are never
         deleted by the app. Without expiry they accumulate forever and fill the
-        MinIO volume. This lifecycle rule deletes exports/ objects 1 day after
-        creation and aborts abandoned multipart uploads 1 day after initiation,
+        MinIO volume. This lifecycle rule deletes exports/ objects 2 days after
+        creation, so they outlive the 24-hour link, and aborts abandoned
+        multipart uploads 1 day after initiation,
         so cleanup is enforced server-side by MinIO rather than by any manual or
         cron step. set_bucket_lifecycle is idempotent, so re-applying on every
         call is safe. Best-effort: a lifecycle API error is logged but never
@@ -113,9 +114,9 @@ class S3StorageBackend(BaseStorageBackend):
             [
                 Rule(
                     ENABLED,
-                    rule_id="expire-exports-1d",
+                    rule_id="expire-exports-2d",
                     rule_filter=Filter(prefix="exports/"),
-                    expiration=Expiration(days=1),
+                    expiration=Expiration(days=2),
                     abort_incomplete_multipart_upload=AbortIncompleteMultipartUpload(
                         days_after_initiation=1
                     ),
@@ -144,5 +145,5 @@ class S3StorageBackend(BaseStorageBackend):
             "GET",
             bucket_name=self.bucket_name,
             object_name=self.file_path,
-            expires=timedelta(hours=7),
+            expires=timedelta(hours=24),
         )
