@@ -1,25 +1,76 @@
-# GCP Cost Reduction — Findings & Quick Wins
+# GCP Cost Reduction — Findings & Plan
 
 **Project:** `toixotoixo`. **Cluster:** `toixo`, zone `europe-west1-b`, one pool
-`bigpool` of 4 × `e2-highmem-4`.
+`bigpool` of 4 × `e2-highmem-4`, GKE 1.35, REGULAR channel. Neither the cluster
+nor the node pool is in Terraform.
 
-**Status (2026-10-01):**
+**Status (2026-12-01):**
 
-- 1 `dropboxer` — ✅ done. Archive snapshot `dropboxer-final-2026-10` (READY,
-  175 GB stored), then VM and 1000 GB disk deleted.
-- 2 ingress IP — ✅ done. `35.241.211.222` reserved by Terraform as
-  `ingress-nginx`, the Service pinned to it (helm revision 2), `vlab` released.
-- 3 Loki — ✅ done. Reinstalled fresh (helm release `loki`, revision 1,
-  2026-10-01) on a 50Gi `standard-rwo` volume; the 600Gi disk is deleted and
-  previous logs were discarded (accepted). Loki was down ~25 minutes.
-- 4 orphaned PVCs — not approved. Prices below are
-list-price estimates and have not been checked against the bill. Get the billing
-breakdown by service and SKU before ranking anything bigger than these.
+- Quick wins 1–3 (`dropboxer`, ingress IP, Loki disk) — ✅ done 2026-10-01.
+  Runbooks are under [Quick wins](#quick-wins-2026-10).
+- Quick win 4 (orphaned PVCs) — not approved; ~$1/month, hygiene only.
+- **Billing export is still not switched on.** `toixotoixo:billing_export` exists
+  and holds no tables (checked 2026-12-01). Every number below is list price ×
+  measured usage, not the bill.
+- **New on 2026-12-01:** about half of the estimated spend is outside the
+  cluster (log ingestion, backup and log buckets), and it is cheaper to cut than
+  the cluster. See [Off-cluster](#off-cluster-the-cheapest-money).
+- **A. Cloud Logging** — ✅ applied 2026-12-01. Exclusion
+  `k8s-container-logs-in-loki` on the `_Default` sink (`infra/envs/prod/logging.tf`).
+  Loki retention set to 90 days (`devops/loki.yaml`, helm revision 2). Replybot's
+  log volume is the subject of `planning/logging-normalization.md`.
+- **B. Backups** — ✅ applied 2026-12-01. Weekly full + daily incremental
+  (`devops/migrations/prod/16-chatroach-weekly-full-backup.sql`), bucket
+  lifecycle 90 → 42 days. Soft delete kept (7 days): with weekly fulls it costs
+  ~$3/month and protects backups against deletion. First weekly full
+  2026-12-02 00:00 UTC.
+- **C. `gbv-logs`** — deletion in progress 2026-12-01. Its three sinks are
+  deleted, and a lifecycle rule (`age: 0`, delete) is emptying the bucket; GCS
+  takes up to a day. Then delete the empty bucket with
+  `gcloud storage buckets delete gs://gbv-logs`. Soft delete keeps the objects
+  recoverable until ~2026-12-09. It held the only copy of GCP audit logs older
+  than 400 days; long-term audit logs now go to `gs://vlab-research-audit-logs`
+  (`documentation/audit-logs.md`).
+- **Cluster shrink:** the recommended first move is 4 → 3 nodes, not
+  `highmem` → `standard`. It saves the same money and is gated only on the
+  range-size work already in flight. See [Shrinking the cluster](#shrinking-the-cluster).
 
-CockroachDB, which sizes the node pool, has its own plans. Start at
+CockroachDB has its own plans. Start at
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md).
+The priority order for CockroachDB work is in
+[`cockroachdb-memory-and-topology-plan.md`](./cockroachdb-memory-and-topology-plan.md).
+
+## The bill, estimated from measured usage (2026-12-01)
+
+Unit prices come from the Cloud Billing catalog API (europe-west1 list prices,
+read 2026-12-01). Usage comes from `kubectl`, `gcloud compute disks list` and
+Cloud Monitoring (`logging.googleapis.com/billing/bytes_ingested`,
+`storage.googleapis.com/storage/total_bytes`).
+
+| Line | Usage | Unit price | ≈ $/month |
+|---|---|---|---:|
+| Nodes | 4 × `e2-highmem-4` (16 vCPU, 128 GB) | $0.0240 /vCPU-h, $0.00322 /GB-h | **581** |
+| Cloud Logging ingestion | 666 GiB / 30 days, 50 GiB free | $0.50 /GiB | **308** |
+| CRDB backups bucket | `vlab-research-crdb-backups`, 10.75 TiB Standard | ~$0.020 /GiB | **220** |
+| Old log sink bucket | `gbv-logs`, 8.84 TiB Standard, asia-south1 | ~$0.023 /GiB | **208** |
+| CRDB disks | 4 × 240 GiB `pd-ssd` | $0.17 /GiB | 163 |
+| Other PVs and boot disks | ~760 GiB mixed | $0.04–0.17 | ~60 |
+| Old research buckets | `agrius-*`, `*-tweets-*`, `indeed-scrapes`: ~1.4 TiB | various | ~30 |
+| **Estimated total** | | | **~1,570** |
+
+Not included because it was not measured: network egress, the load balancer
+forwarding rule, the GKE management fee (one zonal cluster is covered by the
+free tier credit). The billing export would show them.
+
+**What this changes:** the four nodes are ~37% of the estimate. Logging plus
+the two big buckets are ~47% (~$736/month). None of those three needs any
+CockroachDB work, and together they are worth more than any change to the node
+pool.
 
 ## Billing export to BigQuery
+
+Still **not enabled** as of 2026-12-01: the dataset exists and is empty.
+
 
 Destination dataset `toixotoixo:billing_export` (EU) is created by Terraform
 (`infra/envs/prod`, 2026-10-03). Turning the export on has no API, so it is a
@@ -36,26 +87,210 @@ one-time console step for a billing admin on account `01CA2F-134945-38E431`
 Tables appear within a few hours. History before enabling is limited, so use
 Billing → Reports in the console for the months before then.
 
-## Where the money probably is
 
-| Item | Shape | Rough list price / month |
-|---|---|---|
-| Compute | 4 × `e2-highmem-4` | largest line by far |
-| CRDB disks | 4 × 240Gi `pd-ssd` (~110 GiB used each) | ~$180 |
-| Loki disk | 600Gi `pd-standard` (7.2 GB used) | ~$25 |
-| `dropboxer` disk | 1000 GB `pd-standard`, VM off since 2019 | ~$40 |
-| Kafka, MinIO, misc. disks | ~700 GB mixed | ~$40 |
+## Off-cluster: the cheapest money
 
-Compute is the line worth engineering. Two levers:
+### A. Cloud Logging ingestion — ~$308/month
 
-1. **Committed use discounts.** A 1- or 3-year commitment on the pool's vCPU and
-   memory needs no engineering. Check whether one exists before anything else,
-   and size it to the pool you expect *after* the CockroachDB memory work, not
-   today's.
-2. **`e2-highmem-4` → `e2-standard-4`.** Blocked on CockroachDB memory; see
-   `planning/cockroachdb-memory-and-topology-plan.md`.
+The cluster ships `SYSTEM_COMPONENTS` and `WORKLOADS` logs to Cloud Logging.
+The `_Default` bucket keeps them for **3 days**, but ingestion is billed per GiB
+whatever the retention, so the bucket is paid for in full and used for almost
+nothing. `devops/LOGGING.md` already names Loki as the log of record.
 
-## Quick wins
+Where the bytes come from (24 h to 2026-12-01, `k8s_container` only, 30.0 GiB):
+
+| Container | GiB/day | Share |
+|---|---:|---:|
+| `vprod/replybot` | 25.8 | 86% |
+| `vprod/message-worker` | 1.1 | 4% |
+| `vstag/db` (CockroachDB) | 1.1 | 4% |
+| `vprod/db` (CockroachDB) | 1.0 | 3% |
+| everything else | ~1 | 3% |
+
+Two moves, in order:
+
+1. **Stop paying to ingest what Loki already keeps.** Add an exclusion for
+   `resource.type="k8s_container"` to the `_Default` sink, or narrow the cluster
+   to `SYSTEM_COMPONENTS`. First confirm that Loki receives replybot's logs:
+   `devops/loki.yaml` once listed only `vlab-prod-payment`, but `LOGGING.md`
+   says Loki holds everything. Neither the sink nor the cluster logging config
+   is in a repo file yet, so per the IaC rule, import them into
+   `infra/envs/prod` first and change them there.
+2. **Find out why replybot writes 26 GiB/day.** That is ~3.3 GiB per pod per
+   day. It costs more than the Cloud Logging bill: promtail uses ~280m CPU and
+   fluentbit ~160m across the nodes, and Loki, which has no retention set, has
+   filled 20 of 49 GB in two months, so it will be full around February 2027.
+   Cutting the volume at the source fixes all three.
+
+### B. CockroachDB backups — ~$220/month
+
+`devops/migrations/prod/15-chatroach-scheduled-backup.sql` runs `@daily` with
+`FULL BACKUP ALWAYS` and `revision_history`, and the bucket deletes after 90
+days. That keeps ~90 full copies of the database (~120 GiB each). The bucket
+also has 7-day soft delete, so ~7 more days of deleted fulls (~0.8 TiB) are
+still billed.
+
+Options (each needs a decision on how far back a restore must reach):
+
+| Shape | Stored | ≈ $/month |
+|---|---|---:|
+| Today: daily full, 90 days | 10.75 TiB | 220 |
+| Daily full, 14 days | ~1.7 TiB | ~35 |
+| Weekly full + daily incremental, 35 days | ~0.7–1 TiB | ~15–20 |
+
+Chosen: weekly full + daily incremental, 35-day reach (bucket lifecycle 42 days,
+because a full must outlive its six incrementals). Applied 2026-12-01, see the
+status above. Besides storage, it removes a ~104 GiB, 2.5–3 hour full backup
+from every night's CockroachDB load, which counts toward the CPU headroom the
+4 → 3 node move needs.
+
+### C. `gbv-logs` — ~$208/month
+
+8.84 TiB of Standard storage in **asia-south1**, created 2020-02, no lifecycle
+rule. It grows ~85 GiB/month, so almost all of it is old. It is fed by three
+sinks:
+
+- `filtered-app-logs` — every log at `severity>=WARNING` except a few noisy
+  patterns. This is the only one still writing.
+- `gbv-replybot-logs` and `replybot-old` — both filter on cluster
+  `gbv-production` and namespace `default`, which no longer exist, so they match
+  nothing.
+
+Decide what the bucket is for, then pick one:
+
+- Delete it, plus the three sinks (~$208/month saved).
+- Keep it and add a lifecycle rule moving objects older than 30 days to Archive
+  (~$25/month). Archive has a 365-day minimum and charges for retrieval.
+
+Either way, delete the two dead sinks. The bucket and sinks are not in
+Terraform, so import them first.
+
+### D. Old research buckets — ~$30/month
+
+`agrius-tweethouse` (716 GiB, EU multi-region), `agrius-tweethouse-test`,
+`agrius-outputs`, `bgse-datawarehousing-*`, `corona-tweets-*`, `indeed-scrapes`.
+They are unrelated to Fly. This is small money; the job is to ask the owners
+whether they can go.
+
+## Shrinking the cluster
+
+### Where it stands (measured 2026-12-01)
+
+| | Requested | Actually used (`kubectl top`) | Allocatable (4 nodes) |
+|---|---:|---:|---:|
+| CPU | 7.7 cores | **9.4 cores** (node level) | 15.7 cores |
+| Memory | 57.3 GiB | 73.8 GiB working set (includes page cache) | 110.9 GiB |
+
+Biggest consumers:
+
+| Workload | Pods | CPU req → used | Memory req → used |
+|---|---:|---|---|
+| `vprod/gbv-cockroachdb` | 4 | 0.8 → **5.35 cores** | 31.3 → 37.1 GiB |
+| `default/kafka` brokers (`-Xmx4G`) | 3 | 0.75 → 0.76 | 12.0 → 13.5 GiB |
+| `vprod/vlab-swoosh` (hourly CronJob) | 1 | 0 → 0.17 | **0 → 4.9 GiB** |
+| `vprod/gbv-replybot` | 8 | 0.12 → 0.16 | 0.8 → 4.3 GiB |
+| `default/kafka-cruisecontrol` | 1 | 0.03 → 0.01 | 0.75 → 3.4 GiB |
+| `vstag` (all of staging) | — | 0.6 → 0.2 | 3.1 → 1.6 GiB |
+
+Two things the July measurements missed:
+
+- **CPU is the binding constraint for fewer nodes, not memory.** The July plan
+  read CPU from *requests* (43%) and called it slack. CockroachDB requests
+  200m per pod and uses ~1.3 cores. Real CPU use is ~60% of the pool.
+- **Requests no longer describe the cluster.** CockroachDB's CPU request is about
+  a seventh of its use. `vlab-swoosh` takes ~5 GiB every hour with no request.
+  The tighter the packing, the more this matters.
+
+### The arithmetic of the machine
+
+On E2 the price of an `e2-highmem-4` is about half vCPU and half memory:
+
+| Machine | vCPU | GB | $/month | Allocatable memory |
+|---|---:|---:|---:|---:|
+| `e2-highmem-4` | 4 | 32 | 145 | ~27.7 GiB |
+| `e2-custom-4-24576` | 4 | 24 | 126 | ~20 GiB (estimate) |
+| `e2-standard-4` | 4 | 16 | 108 | ~12.7 GiB (estimate) |
+
+So `highmem` → `standard` saves $38 per node: **$151/month for the whole
+pool.** It is the long path in the memory plan: range size, then the operator,
+then v25.4 value separation, then CockroachDB at ~4 GiB per pod, which is steps
+3–7 and several months of work.
+
+**Removing one `e2-highmem-4` saves $145/month, plus $41 for its SSD.** That is
+more money than the machine-type change, and it needs far less in front of it.
+
+### Options
+
+| Shape | Compute $/month | Saving | Feasible? |
+|---|---:|---:|---|
+| 4 × `highmem-4` (today) | 581 | — | — |
+| 4 × `standard-4` | 430 | 151 | Only after CRDB ≤ ~4 GiB/pod (memory plan step 7) |
+| **3 × `highmem-4`** | **436** | **145 + 41 SSD** | **CPU is the gate, see below** |
+| 3 × `custom-4-24GB` | 379 | 202 + 41 | After 3 nodes is stable and memory is trimmed |
+| 3 × `standard-4` | 323 | 258 + 41 | No: ~38 GiB allocatable, ~50 GiB requested |
+
+On any shape, a **1-year committed use discount** takes ~37% off vCPU and memory
+(3-year: ~55%). There is no commitment today.
+
+### Recommended path
+
+1. **Land the range-size migration (memory plan step 3, migration 35).** It
+   cuts replicas per node roughly 8–13× (~15,000 today). Raft ticks and
+   replica housekeeping are the likely source of CockroachDB's 5.35 cores on
+   4-vCPU nodes. Measure CRDB CPU before and after; that number decides step 3.
+2. **Cut the noise, which also frees CPU.** Replybot's log volume (promtail and
+   fluentbit CPU), Kafka at `-Xmx4G`/4 Gi per broker (try 1–2 GiB),
+   `kafka-cruisecontrol` with self-healing (3.4 GiB, probably unnecessary at
+   this scale), and real requests on CockroachDB and `vlab-swoosh`.
+3. **Go from 4 to 3 nodes** once actual CPU fits 3 nodes with headroom. The
+   target is ≤ ~8.5 cores used against 11.8 allocatable. Memory already fits:
+   ~49 GiB requested against ~83 GiB allocatable.
+   - CockroachDB goes from 4 to 3 nodes at RF3. Each node then holds a replica
+     of every range: ~110 → ~145 GiB per store of 240, and lower once
+     migration 29's GC lands.
+   - Order: `cockroach node decommission` the node behind `gbv-cockroachdb-3`
+     (the StatefulSet removes the highest ordinal) and wait for zero replicas on
+     it. Then set `replicas: 3` in `devops/values/production.yaml`, delete
+     `datadir-gbv-cockroachdb-3`, and resize `bigpool` to 3.
+   - Hard anti-affinity stays. The trade-off in
+     `documentation/cockroachdb-topology.md` is unchanged: no spare node, so a
+     lost node leaves ranges under-replicated until it returns.
+   - Kafka's three brokers end up one per node. Cruise Control's
+     `min.insync.replicas: 3` means any broker outage stops writes. Check the
+     topics' real `min.insync.replicas` before you rely on this.
+   - The node pool is not in Terraform. Import it into `infra/envs/prod`
+     first, so the resize is a file change.
+4. **Buy a commitment at the floor, not the peak.** Resource-based E2 CUDs are
+   for vCPU and GB in the region, not for a machine type. A 1-year commitment
+   on **12 vCPU + 48 GB** stays valid whatever 3-node shape comes next, and saves
+   ~$120/month at once. Grow the memory commitment once the shape is settled.
+5. **Continue the memory plan** (operator, v25.4, ~4 GiB per pod) and take
+   `custom-4-24GB` or `standard-4` when the numbers allow. That is the last
+   ~$60–110/month, not the first.
+
+### Not worth it at this size
+
+- **Spot node pool for stateless pods.** Spot E2 is ~46% off, but a second pool
+  adds a node rather than removing one. The stateless pods (replybot, hermes,
+  dashboard and the rest) total under 2 GiB requested.
+- **Autopilot.** It bills per pod request. CockroachDB's real usage is far above
+  its requests, so the requests would have to rise to the real numbers and the
+  saving disappears.
+
+## Open decisions
+
+1. Who turns on the billing export (billing admin, console only)? Until it is on,
+   rankings rest on list price.
+2. `gbv-logs`: delete, or archive? How long must old warning logs be kept?
+3. Backups: how far back must a restore reach (14 days, 35 days, 90 days)?
+4. Cloud Logging: exclude workload logs entirely, or keep a narrow
+   `severity>=ERROR` slice in Cloud Logging for alerting?
+5. Is 3 nodes with no spare acceptable for production? It is the same
+   no-spare posture as today, with one fewer CockroachDB node to lose.
+6. Staging runs on the production pool (~3 GiB). Keep it there, or scale it to
+   zero when idle?
+
+## Quick wins (2026-10)
 
 Each of these deletes live state that no repo file governs, so each needs an
 explicit go-ahead. Run them by hand, and record the outcome here.
@@ -157,10 +392,3 @@ All have reclaim policy `Delete`, so `kubectl delete pvc` removes the disk. Not
 worth money; worth it to stop them confusing the next audit. The `vprod` three
 look like May 2026 experiments; confirm before deleting.
 
-## Not a quick win, worth a look
-
-- **Kafka** holds ~12 GiB of memory reservations, about a quarter of the
-  cluster, and `kafka-cruisecontrol` uses 3.5 GiB. After CockroachDB shrinks,
-  Kafka is the largest memory consumer.
-- **`gbv-exporter`**: two replicas at 1.9 and 2.9 GiB each.
-- **Staging** (`vstag`) runs on the production pool.
