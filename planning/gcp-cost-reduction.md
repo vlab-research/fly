@@ -9,9 +9,11 @@ nor the node pool is in Terraform.
 - Quick wins 1–3 (`dropboxer`, ingress IP, Loki disk) — ✅ done 2026-10-01.
   Runbooks are under [Quick wins](#quick-wins-2026-10).
 - Quick win 4 (orphaned PVCs) — not approved; ~$1/month, hygiene only.
-- **Billing export is still not switched on.** `toixotoixo:billing_export` exists
-  and holds no tables (checked 2026-12-01). Every number below is list price ×
-  measured usage, not the bill.
+- **Billing export** — standard and detailed usage cost switched on
+  2026-12-02 (Console, billing account `01CA2F-134945-38E431`, into
+  `toixotoixo:billing_export`). It has no API, so it is not in Terraform. Until
+  its tables fill, every number below is list price × measured usage, not the
+  bill.
 - **New on 2026-12-01:** about half of the estimated spend is outside the
   cluster (log ingestion, backup and log buckets), and it is cheaper to cut than
   the cluster. See [Off-cluster](#off-cluster-the-cheapest-money).
