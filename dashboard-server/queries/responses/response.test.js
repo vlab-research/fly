@@ -217,13 +217,10 @@ describe('Response queries', () => {
     })
 
     describe('surveyNotFound', () => {
-      it('should catch an error', async () => {
+      it('should return empty responses for a nonexistent survey', async () => {
         const surveyNotFound = 'this survey does not exist';
-        return expect(
-          Response.all(email, surveyNotFound, afterParam),
-        ).to.be.rejectedWith(
-          `No responses were found for survey: ${surveyNotFound} for user: ${email}`,
-        );
+        const result = await Response.all(email, surveyNotFound, afterParam);
+        result.responses.should.have.length(0);
       });
 
       it('should return a list of responses when the survey is found', async () => {
@@ -233,13 +230,10 @@ describe('Response queries', () => {
     });
 
     describe('userNotFound', () => {
-      it('should catch an error', async () => {
+      it('should return empty responses for a nonexistent user', async () => {
         const userNotFound = 'unknownuser@vlab.com';
-        return expect(
-          Response.all(userNotFound, surveyName, afterParam),
-        ).to.be.rejectedWith(
-          `No responses were found for survey: ${surveyName} for user: ${userNotFound}`,
-        );
+        const result = await Response.all(userNotFound, surveyName, afterParam);
+        result.responses.should.have.length(0);
       });
 
       it('should return a list of responses when the user is found', async () => {

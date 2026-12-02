@@ -7,7 +7,6 @@ const {
   cursorResult,
 } = require('@vlab-research/client-cursor-stream');
 
-class RequestError extends Error {}
 
 // `ad_id` is projected out of the `metadata` JSONB rather than left buried in
 // the blob: it is the key researchers join vlab's (network, ad_id) -> stratum
@@ -59,34 +58,11 @@ async function _all(email, surveyName, timestamp, userid, ref, pageSize, pool) {
   return rows;
 }
 
-async function checkSurveyExists(surveyName, pool) {
-  const query = `
-  SELECT EXISTS(SELECT 1 FROM responses LEFT JOIN surveys ON responses.surveyid = surveys.id WHERE surveys.survey_name = $1);
-`;
-
-  const { rows } = await pool.query(query, [surveyName]);
-  return rows;
-}
-
-async function checkUserExists(email, pool) {
-  const query = `
-  SELECT EXISTS(SELECT 1 FROM users WHERE users.email = $1);
-`;
-  const { rows } = await pool.query(query, [email]);
-  return rows;
-}
-
 async function all(email, surveyName, after = null, pageSize = 25) {
   var [timestamp, userid, ref] =
     after !== null
       ? token.decoded(after)
       : '1970-01-01 00:00:00+00:00,,'.split(',');
-
-  const userCheck = await checkUserExists(email, this);
-  const [user] = userCheck;
-
-  const surveyCheck = await checkSurveyExists(surveyName, this);
-  const [survey] = surveyCheck;
 
   let responses = await _all(
     email,
@@ -97,12 +73,6 @@ async function all(email, surveyName, after = null, pageSize = 25) {
     pageSize,
     this,
   );
-
-  if (!user.exists || !survey.exists) {
-    throw new RequestError(
-      `No responses were found for survey: ${surveyName} for user: ${email}`,
-    );
-  }
 
   responses = responses.map(r => (
     {
@@ -191,10 +161,7 @@ async function formData(email, survey) {
 
 module.exports = {
   name: 'Response',
-  RequestError,
   _all,
-  checkSurveyExists,
-  checkUserExists,
   queries: pool => ({
     all: all.bind(pool),
     formResponses: formResponses.bind(pool),

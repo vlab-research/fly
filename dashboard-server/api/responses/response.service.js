@@ -9,22 +9,15 @@
  */
 
 const { Response } = require('../../queries');
-const { RequestError } = require('../../queries/responses/response.queries');
 
 /*
- * `Response.all` throws its RequestError when the survey has no responses at
- * all (or the account is gone) — a legacy of answering the CSV download. For a
- * paged read that is simply an empty page, so it is reported as one.
- * Ownership is enforced inside the query: it joins on the caller's email.
+ * Response data is paginated with cursor tokens. Ownership is enforced inside
+ * the query: it joins on the caller's email and survey_name. For nonexistent
+ * surveys or users, the query returns an empty page, not an error.
  */
 async function getResponses({ email, survey_name, after = null, pageSize = 25 }) {
-  try {
-    const { responses } = await Response.all(email, survey_name, after, pageSize);
-    return { responses };
-  } catch (err) {
-    if (err instanceof RequestError) return { responses: [] };
-    throw err;
-  }
+  const { responses } = await Response.all(email, survey_name, after, pageSize);
+  return { responses };
 }
 
 module.exports = { getResponses };
