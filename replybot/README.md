@@ -392,10 +392,10 @@ and the next wait in the same form starts from it. A new form (`SWITCH_FORM`,
 ### An error is an episode, not an event
 
 `state.error.ts` is the **onset** of an error episode, not the timestamp of the
-most recent failure — it is what the `errored_at` computed column
-(`devops/migrations/23-states-errored-at.sql`) exposes, so that the
-current-error population can be aged by when a user actually broke rather than
-by `updated`, which Dean re-warms on every retry. See
+most recent failure, so the current-error population can be aged by when a
+user actually broke rather than by `updated`, which Dean re-warms on every
+retry. `states` has no column for it; queries read
+`to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)`. See
 `documentation/error-events.md` §2.
 
 An episode ends on **recovery**, not on **retry attempt**. That distinction is

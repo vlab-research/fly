@@ -251,6 +251,91 @@ the end of the key space and one range takes all the traffic. If it is ever need
 correct form is hash-sharded — `USING HASH WITH BUCKET_COUNT = 8` — and this cleanup is what
 buys the write-amplification headroom to afford it.
 
+The optimizer's own index recommendation for these queries is a plain
+`CREATE INDEX ON states (updated) STORING (...)`, for the reason above. Do not
+take it. Migration 36 keeps the `current_state` lead and adds the stored
+columns instead.
+
+## How everything except `messages` is read (measured 2026-12-01)
+
+`messages` dominates disk, but it is not what churns the block cache. Measured
+over 24 h of `crdb_internal.statement_statistics`, the largest readers by bytes
+are monitoring and dashboard queries on `states`, `surveys` and
+`export_status`. Per-query detail and fixes:
+[memory plan Part 5](../planning/cockroachdb-memory-and-topology-plan.md#part-5--what-churns-the-block-cache-and-how-to-stop-it-measured-2026-12-01).
+
+**Who reads, and how often:**
+
+| Reader | Cadence | Tables |
+|---|---|---|
+| sql_exporter (`devops/sql-exporter/templates/configmap.yaml`), 5 collectors | every 60 s, whether anyone is watching or not | `states`, `surveys`, `credentials`, `users`, `media_*` |
+| exporter `claim_job` (`exporter/exporter/main.py`), 2 pods × 2 threads | every 5 s per thread | `export_status`, two statements per poll |
+| dashboard survey screen (`useSurveyHealth.js`) | every 60 s per open screen | `healthSummary`, plus `Survey.retrieve` through the access middleware |
+| exodus executor CronJob | every minute | `bails`, one `bail_events` read per enabled bail, a generated `states` query per bail that is ready to run |
+| Dean CronJobs (`devops/values/production.yaml`) | `timeouts` 10 min, `respondings`/`blocked`/`errored` 30 min, `payments` 6 h, `followups` hourly 05–19, `spammers` daily | `states`, `surveys`, `survey_settings` |
+| MCP / agent API | on demand | the same dashboard-server queries |
+
+**Wide rows behind narrow indexes.** Every `chatroach` table has a single
+column family. A query that reaches a row through a secondary index, then
+fetches any non-stored column from primary, reads the whole row:
+
+- `surveys` rows average ~60 KB (`form`, `messages`, `form_json`; max ~136 KB).
+  Any lookup of `survey_name` or `title` that falls back to primary, or that
+  reads through `surveys_shortcode_userid_created_idx` (which stores the
+  form), pays that cost per row. Before migration 36, the sql_exporter label
+  lookup full-scanned `surveys@primary` every minute (~390 MB a run).
+- `states.state_json` averages ~1.7 KB for recently updated rows and ~3 KB
+  for `WAIT_EXTERNAL_EVENT` rows. Every `states` index other than primary
+  that does not store a column the query needs adds an index join that reads
+  `state_json`.
+
+**Index read counts, 2026-11-29 to 2026-12-01** (`index_usage_statistics`,
+reset by the 11-29 restart). These are useful for relative weight only:
+
+| `states` index | Reads |
+|---|---:|
+| `primary` | 43,345 |
+| `states_current_state_updated_idx` | 19,100 |
+| `states_current_state_fb_error_code_updated_next_retry_idx` | 2,652 |
+| `states_stuck_on_question_current_state_current_form_updated_idx` | 2,569 (almost all from sql_exporter `survey_stuck_users`) |
+| `states_current_state_current_form_updated_idx` | 785 |
+| `states_current_form_payment_error_code_idx` | 58 |
+| `states_followup_idx` | 28 |
+| `states_current_state_fb_error_code_idx` | 7 |
+| the 7 others, including every Tier 1b drop and canary | 0 |
+
+Two more read-count facts:
+
+- `export_status@primary` took 264,699 reads, all from full scans by the
+  exporter's poll.
+- `surveys@primary` took 87,397 reads.
+
+**`states` has 15 indexes on production, not 13.** The table earlier in this
+doc omits:
+
+- `states_followup_idx` (migration 33). It also stores `state_json`, so
+  `state_json` is stored 7× in total, not 6×.
+- `states_current_state_fb_error_code_updated_next_retry_idx`, which comes
+  from the legacy `devops/all.sql`.
+
+**Drift between production and `devops/migrations/`.** A schema built fresh
+from the migrations differs from production in two ways:
+
+- Production has three `states` indexes that only `devops/all.sql` creates
+  (the two `fb_error_code` indexes and the orphan FK index).
+- Production has auto FK indexes on `surveys` (`userid`) and `responses`
+  (`surveyid`, `parent_surveyid`), plus `surveys_survey_name_idx`.
+
+When reproducing production plans locally, add those indexes. Then inject
+production statistics:
+
+```bash
+# on prod (read-only)
+SHOW STATISTICS USING JSON FOR TABLE states;
+# locally, with sql.stats.automatic_collection.enabled = false
+ALTER TABLE states INJECT STATISTICS '<json>';
+```
+
 ## How `messages` is actually accessed
 
 This is the fact that governs any archival design:

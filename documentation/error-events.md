@@ -68,10 +68,13 @@ state_json.error = { tag, code, message, ts }   // ts = epoch ms, occurrence tim
   raw `event`. Those stay on the `machine_report` event → `messages` → the
   errors projection. `states` rows shrink; `transition.js` is untouched so the
   log stays rich.
-- Computed columns `error_tag`/`fb_error_code` still read `tag`/`code`; a new
-  `errored_at` (migration `23-states-errored-at.sql`) exposes `ts` as a
-  timestamp so the current-error population can be aged by **onset**, not by
-  `updated` (which Dean re-warms — the source of the alert flapping).
+- Computed columns `error_tag`/`fb_error_code` still read `tag`/`code`; `ts`
+  lets the current-error population be aged by **onset**, not by `updated`
+  (which Dean re-warms — the source of the alert flapping). There is no
+  column for it: queries read
+  `to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)`. If an alert needs
+  it indexed, add it as a `VIRTUAL` computed column, which needs no table
+  rewrite.
 
 ## 3. `errors` — the projection (Piece B — **deferred, not built**)
 
@@ -110,20 +113,20 @@ errors ( userid, account_id, platform, form, timestamp,
 
 ## 4. Consumers — both audiences, one primitive (Piece C — **deferred with B**)
 
-> One part of this is **not** blocked: aging the `states` stock by `errored_at`
+> One part of this is **not** blocked: aging the `states` stock by error onset (`error.ts`)
 > instead of `updated` needs only Piece A, and is where the de-flapping benefit
 > is actually realised.
 
 - **Researcher dashboard** (`dashboard-study-health.md`): error/blocked
   findings source recent-error *flow* from `errors`; `states` stock (aged by
-  `errored_at`) gives "who's currently broken." Zero-threshold visibility.
+  `error.ts`) gives "who's currently broken." Zero-threshold visibility.
 - **Platform alerts** (`study-error-alerting.md`): sql_exporter points its
   error/blocked queries at `errors` (occurrences in window / `COUNT(DISTINCT
   userid)`), not the Dean-warmed `states` stock. De-flaps, gives an honest
   rate, and a monotonic counter unlocks real trend detection. Stuck/expired
   alerts stay stock-based (genuine current-state questions).
 
-Stock (`states`, aged by `errored_at`) answers **"how many users are broken
+Stock (`states`, aged by `error.ts`) answers **"how many users are broken
 now"** (population). Flow (`errors`) answers **"at what rate are errors
 occurring"** (a gross rate a sampled stock provably can't reconstruct). Both
 read from the same `machine_report` events.

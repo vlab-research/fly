@@ -1216,7 +1216,8 @@ than guessing — guessing would mean the fallback survey and the failure above.
    SELECT pageid, platform, count(*)
    FROM states
    WHERE error_tag = 'REF_DECODE'
-     AND errored_at > now() - INTERVAL '2 hours'
+     AND to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)
+         > now() - INTERVAL '2 hours'
    GROUP BY 1, 2;
    ```
    One page → one study's ads. Many pages → a bad encoder deploy in vlab.

@@ -23,6 +23,28 @@ This will create a test runner which you can follow by running
 kubectl logs -f -l app=testrunner --tail -1
 ```
 
+## Testing a migration's query plans locally
+
+`make test-db` builds a schema from `migrations/*.sql`. That schema is not
+production's. Production has extra legacy indexes and lacks some columns; the
+list is in `documentation/cockroachdb-storage.md`, under "How everything except
+`messages` is read".
+
+To make the local optimizer choose the plans production chooses, without
+copying production data:
+
+1. On production (read-only), dump each table's statistics:
+   `SHOW STATISTICS USING JSON FOR TABLE <t>`.
+2. Locally, turn off automatic collection:
+   `SET CLUSTER SETTING sql.stats.automatic_collection.enabled = false`.
+3. Locally, load the statistics: `ALTER TABLE <t> INJECT STATISTICS '<json>'`.
+4. Load some synthetic rows, so `EXPLAIN ANALYZE` has real reads to report.
+
+CockroachDB pauses an index backfill when less than 5% of the store's disk is
+free (`kv.bulk_io_write.min_capacity_remaining_fraction`). A local build on a
+nearly full laptop disk fails in that way. Check free space on every production
+node before applying a `CREATE INDEX` migration.
+
 ## Running Integration Tests
 **NOTE:** this is a resource intensive process that takes a fair amount of time
 please be patient

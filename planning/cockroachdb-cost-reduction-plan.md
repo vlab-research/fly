@@ -194,6 +194,30 @@ on one range ⇒ write hotspot on the hottest table. If it is ever added, use
 Cheaper mitigation for the fragility: a test asserting botserver-core's state list matches
 the exporter's and dashboard-server's `STATE_MACHINE_STATES`.
 
+### Interaction with migration 36 (2026-12-01)
+
+Migration 36 is the read-side work in memory plan Part 5. Its effect on this
+tier:
+
+- It adds no index that this tier drops.
+- It **replaces** `states_current_state_updated_idx`, which this tier keeps,
+  with `states_current_state_updated_covering_idx`. The new index has the same
+  key and stores the small computed columns. Migration 36 makes the old index
+  NOT VISIBLE, and a follow-up migration drops it.
+- Its one index that stores `state_json`, `states_payment_wait_idx`, is
+  partial. It holds only the ~1,700 rows waiting on a payment.
+
+Two re-measurements this tier needs before its Phase 2:
+
+- Part 5 recommends pinning `current_state` in sql_exporter's
+  `survey_stuck_users`. That query is almost all of the 2,569 reads (since
+  2026-11-29) on `states_stuck_on_question_current_state_current_form_updated_idx`.
+  Once it is pinned, re-measure that index as a drop candidate.
+- `states_followup_idx` (migration 33) also stores `state_json`, and it now
+  serves Dean's FollowUps. The `previous_with_token` canary is therefore
+  likelier dead than this tier's 2026-07 reasoning assumed. On reads since
+  2026-11-29, both canaries and all three drops show 0.
+
 ---
 
 ## Work log — DONE

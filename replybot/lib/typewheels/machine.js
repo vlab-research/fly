@@ -309,8 +309,8 @@ function tokenWrap(state, nxt, output) {
 // `ts` is the occurrence time (the triggering event's timestamp), stamped once
 // per error EPISODE rather than once per error event: a genuine recovery ends
 // the episode so the next error gets a fresh ts, while a Dean retry that
-// re-fails keeps the original onset. That makes `errored_at` an honest "when
-// did this user break", immune to retry churn.
+// re-fails keeps the original onset. That makes `ts` an honest "when did this
+// user break", immune to retry churn.
 // A send the platform refused. The same output whether the refusal was
 // synchronous (MACHINE_REPORT, PLATFORM_RESPONSE) or asynchronous
 // (SEND_FAILED): BLOCKED under the platform's error code.

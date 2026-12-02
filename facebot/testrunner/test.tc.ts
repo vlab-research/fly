@@ -409,7 +409,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       error.message.should.include('DOESNTEXIST');
 
       // ts is the onset of the error episode -- the triggering event's
-      // timestamp -- which is what the errored_at computed column exposes.
+      // timestamp -- which is what onset-aged error queries read.
       error.ts.should.be.a('number');
 
       // Nothing outside the whitelist may leak back onto the states row.

@@ -52,7 +52,8 @@ it's the measured ground truth and maps out these documents. This plan carries t
 | 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | Applied on staging, **pending on production** |
 | 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 0, 2b | Written as migration 35 (512 MiB for both, superseding migration 30 for `messages`), branch `feature/crdb-range-size`. Not applied |
 | 4 | Tier 1b `states` index cleanup | independent | Not authored; migration numbers 20/21 are taken, use the next free number |
-| 5 | Re-measure RSS; set `cache` from evidence | 3, 4 | — |
+| 4b | Stop the monitoring reads from churning the block cache (Part 5): migration 36 plus the query and polling changes listed there | 3 settled | Migration 36 written on `feature/crdb-indexes`, tested locally, **not applied**. Recommendations not started |
+| 5 | Re-measure RSS; set `cache` from evidence | 3, 4, 4b | — |
 | 6 | Operator → v25.4 → value separation | 5 | Re-verify the support dates and value separation before scheduling |
 | 7 | `8000Mi` → `~4000Mi`, then `e2-highmem-4` → `e2-standard-4` | 6 soaked | — |
 
@@ -453,6 +454,392 @@ are real improvements, but largely irrelevant here given SQL memory runs at 0.1%
 utilization. **Treat value separation as the sole version-driven memory
 justification** — it is strong enough on its own, and pretending the others
 matter will just make the upgrade case harder to defend.
+
+---
+
+# Part 5 — What churns the block cache, and how to stop it (measured 2026-12-01)
+
+**Goal.** Lower `--cache` from `3500Mi` (hit rate 92–94%) toward ~`1500Mi`, so
+the pod fits ~`4000Mi` (Part 3). A smaller cache is only safe once the reads
+that push useful blocks out of it are gone. This part names those reads and
+the fix for each. It is step 4b in the priority table.
+
+## Evidence
+
+The table below is `crdb_internal.statement_statistics` for database
+`chatroach` over the last 24 h, ranked by bytes read per day. `app_name` is
+empty on every client, so each source was found by matching its SQL text
+against the repo.
+
+| # | Statement (source) | Runs/day | Rows read → returned | Bytes/run | Read/day |
+|---|---|---:|---|---:|---:|
+| 1 | sql_exporter `survey_payment_waiting` | 1,325 | 29,000 → 7 | 390 MB | 480 GiB |
+| 2 | sql_exporter `survey_recent_states` | 1,343 | 15,150 → 114 | 103 MB | 115 GiB |
+| 3 | dashboard-server `Survey.retrieve` (survey list) | 911 | 4,444 → 1,447 | 99 MB | 84 GiB |
+| 4 | sql_exporter `survey_arrivals` | 1,331 | 14,400 → 34 | 45 MB | 46 GiB |
+| 5 | exporter `claim_job` candidate SELECT | 68,133 | 819 → 0 | 0.55 MB | 35 GiB |
+| 6 | exporter `claim_job` stale-lock UPDATE | 68,131 | 819 → 0 | 0.55 MB | 35 GiB |
+| 7 | sql_exporter `survey_payment_results` | 1,338 | 14,000 → 7.5 | 17 MB | 22 GiB |
+| 8 | dashboard-server `healthSummary` | 365 | 15,900 → (grouped) | 45 MB | 15 GiB |
+| 9 | dashboard-server `checkSurveyExists` (responses EXISTS) | 184 | 661,515 → 1 | 99 MB | 15 GiB |
+| 10 | sql_exporter `survey_stuck_users` | 1,324 | 103,000 → 12 | 12 MB | 15 GiB |
+| 11 | dashboard-server `Response.all` page | 184 | 661,420 → 25 | 95 MB | 15 GiB |
+| 12 | dashboard-server states `detail` | 509 | 420 → 1 | 30 MB | 14 GiB |
+| 13 | Dean `Timeouts` | 143 | 46,800 → 17 | 62 MB | 8 GiB |
+| 14 | dashboard-server states `list` and `count` | 19 + 19 | 408,666 → 50 / 1 | 429 MB | 7.6 GiB each |
+| 15 | exodus `GetEnabledBails` | 1,433 | 157 → 116 | 2.2 MB | 3 GiB |
+
+To reproduce:
+
+```sql
+WITH s AS (
+ SELECT fingerprint_id, metadata->>'query' AS q, metadata->>'db' AS db,
+  (statistics->'statistics'->>'cnt')::FLOAT AS cnt,
+  (statistics->'statistics'->'rowsRead'->>'mean')::FLOAT AS rr,
+  (statistics->'statistics'->'bytesRead'->>'mean')::FLOAT AS br,
+  (statistics->'statistics'->'runLat'->>'mean')::FLOAT AS lat
+ FROM crdb_internal.statement_statistics WHERE aggregated_ts > now() - INTERVAL '24 hours')
+SELECT max(q) AS q, sum(cnt) AS runs, round(sum(rr*cnt)/sum(cnt)) AS rows_read,
+  round(sum(br*cnt)/1073741824.0,2) AS gib_read, round(sum(lat*cnt)/sum(cnt),3) AS mean_s
+FROM s WHERE db = 'chatroach' GROUP BY fingerprint_id ORDER BY gib_read DESC LIMIT 30;
+```
+
+The query uses `max()` because v24.1 has no `any_value()`. `cnt` is cast to
+FLOAT because v24.1 cannot multiply FLOAT by INT. The `sampled_plan` column is
+empty on this cluster, so use `EXPLAIN` to see plans.
+
+## The mechanism: a narrow key, then a wide primary row
+
+Most of these statements already have an index for their key. The problem is
+what happens after it. They find a few rows through an index that stores too
+few columns, then fetch the rest from primary. Every table here has a single
+column family, so **fetching any column from primary reads the whole row**:
+
+- **`surveys` rows average ~60 KB** (`form`, `messages`, `form_json`).
+  - Every sql_exporter collector ends with this label lookup:
+    `LATERAL (SELECT survey_name FROM surveys WHERE shortcode = ... AND userid = cr.userid ORDER BY created DESC LIMIT 1)`.
+  - No narrow index serves it. `surveys_shortcode_userid_created_idx` has the
+    right key but stores the form itself, and
+    `surveys_shortcode_created_survey_name_idx` lacks `userid`.
+  - For #1, the optimizer turns the lateral join into a hash join over a
+    **FULL SCAN of `surveys@primary`**: 5,279 rows × ~60 KB ≈ 390 MB, every
+    minute. This one statement is ~45% of all bytes read.
+  - #2, #4, #7 and #12 read the same wide rows through lookup joins.
+- **`states` rows carry `state_json`.** It averages 1.7 KB for rows updated in
+  the last day and ~3 KB for `WAIT_EXTERNAL_EVENT` rows.
+  `states_current_state_updated_idx` stores no columns, so every per-minute
+  health metric index-joins to primary for `current_form`, `error_tag`,
+  `platform` and the other small computed columns.
+
+The sql_exporter queries are not the dashboard. They live in
+`devops/sql-exporter/templates/configmap.yaml` and run every 60 s
+(`database.minInterval: 60`, ServiceMonitor scrape 60 s), whether or not
+anyone is looking. That is the source of the once-a-minute statements.
+
+## Per-query findings and fixes
+
+"Verified locally" below means `EXPLAIN ANALYZE` on the local test build
+described in [Local verification](#local-verification).
+
+**#1 `survey_payment_waiting`**
+- **Source and frequency:** `configmap.yaml`, collector `payment_health`,
+  every 60 s.
+- **Current plan:**
+  - `surveys@primary` FULL SCAN, which is the 390 MB.
+  - `states_current_state_fb_error_code_updated_next_retry_idx` for
+    `WAIT_EXTERNAL_EVENT`, about 18,500 rows.
+  - An index join to primary for `state_json`.
+- **Fix:** two indexes from migration 36.
+  - Index 1, `surveys_shortcode_userid_created_name_idx`, removes the surveys
+    scan.
+  - Index 4, `states_payment_wait_idx`, is partial on the exact payment-wait
+    predicate and holds ~1,700 rows. It replaces the 18,500-row scan and index
+    join with the ~55 rows waiting on a payment inside 14 days.
+- **Expected after:** under 100 rows and well under 1 MB per run.
+
+**#2 `survey_recent_states`, #4 `survey_arrivals`, and the four 1 h collectors**
+(`survey_error_states`, `survey_blocked_states`, `survey_expired_waits`,
+`survey_active_users`)
+- **Frequency:** every 60 s.
+- **Current plan:**
+  - `(current_state, updated)` spans on `states_current_state_updated_idx`,
+    about 6,900 rows in 24 h.
+  - An index join to `states@primary`.
+  - Lookups into the wide surveys indexes.
+- **Fix:** index 3, `states_current_state_updated_covering_idx`. It has the
+  same key and stores the small computed columns, so the index join
+  disappears. Index 1 serves the survey label.
+- **Expected after:** ~7,000 index rows (~1 MB) for the 24 h queries, and a few
+  hundred for the 1 h ones.
+
+**#3 `Survey.retrieve`**
+- **Source:** `dashboard-server/queries/surveys/survey.queries.js:25-45`.
+- **Frequency:** it runs on `GET /surveys`. It also runs as middleware
+  (`validateSurveyNameAccess` via `resolveSurvey`) on every
+  `/surveys/:name/states*` and `/health` request. So an open survey screen
+  fires it once a minute from `useSurveyHealth.js`
+  (`POLL_INTERVAL_MS = 60000`).
+- **Current plan:** `surveys_auto_index_fk_userid_ref_users`, then an index
+  join to primary for `title`, `metadata` and the rest: 1,447 × ~60 KB.
+- **Fix:** index 2, `surveys_userid_created_idx`. It also returns rows already
+  in `created DESC` order.
+- **Expected after:** the same ~1,450 rows, read from a ~150-byte-wide index,
+  about 0.2 MB.
+- **Also recommended:** the access check needs only the user's shortcodes for
+  one `survey_name`. It should not fetch every survey the user owns.
+
+**#5 and #6, the exporter's `claim_job`**
+- **Source and frequency:** `exporter/exporter/main.py:43-97`. Two replicas
+  run two worker threads each, and each thread polls every 5 s
+  (`POLL_INTERVAL_SECONDS=5`). Each poll runs both the stale-lock `UPDATE` and
+  the `Requested` `SELECT`.
+- **Current plan:** `export_status` has no index on `status`, so both
+  statements full-scan its ~820 rows.
+- **Fix:** indexes 5 and 6, two partial indexes whose predicates match the
+  two WHERE clauses exactly. They hold only rows that are waiting for, or held
+  by, a worker, which is usually none.
+  - `export_status_requested_idx (updated) STORING (id) WHERE status = 'Requested'`
+    serves the `SELECT`, already ordered by `updated`.
+  - `export_status_in_flight_idx (locked_at) WHERE status NOT IN ('Requested','Finished','Failed')`
+    serves the `UPDATE`.
+  - A plain `(status, updated)` index was tried first. It fixed the `SELECT`,
+    but the `UPDATE` still full-scanned: v24.1 builds no spans from a `NOT IN`
+    over strings.
+- **Expected after:** 0 rows for each statement while nothing is queued.
+  The `SELECT` still reports `FULL SCAN` in statement statistics, because it
+  reads the whole partial index (empty, `LIMIT 1`). That flag is harmless
+  here.
+- **Also recommended:** poll every 30 s instead of every 5 s. A researcher
+  will not notice an export starting 25 s later, and it cuts these statements
+  6×.
+
+**#7 `survey_payment_results`**
+- **Frequency:** every 60 s.
+- **Why no index:** it unnests `state_json->'externalEvents'` for every row
+  updated in 24 h, so it needs `state_json` for ~6,900 rows. Only a second
+  full copy of `state_json` could serve that.
+- **What helps:** index 1 removes its surveys reads.
+- **Recommended:** run the `payment_health` collector at a 10–15 min
+  `min_interval` (sql_exporter supports per-collector intervals), or count from
+  the `dinersclub_payment_results_total` counter, which already exists.
+
+**#8 `healthSummary`**
+- **Source and frequency:** `dashboard-server/queries/states/states.queries.js`,
+  around lines 225-250. It is polled every 60 s per open survey screen, and by
+  MCP `get_survey_health`.
+- **Why it is only partly covered:** its `OR <awaiting payment>` branch needs
+  `state_json` for `WAIT_EXTERNAL_EVENT` rows outside the 24 h window.
+- **What helps:** index 3 covers the non-payment columns. It gets no index of
+  its own.
+
+**#9 `checkSurveyExists`**
+- **Source:** `dashboard-server/queries/responses/response.queries.js:62-67`.
+- **Current plan:** the optimizer drives from `responses`, with a soft-limit
+  FULL SCAN of `responses_auto_index_fk_surveyid_ref_surveys`. It hopes to
+  find a matching row early, and reads ~660k rows on average.
+- **Why no index:** the right index already exists. The problem is the
+  direction the plan takes. Rewriting the join as `IN (...)` or `LATERAL`
+  does not change the plan (checked with `EXPLAIN` on prod).
+- **Recommended** (checked with `EXPLAIN` on prod):
+  ```sql
+  SELECT EXISTS(SELECT 1 FROM surveys s INNER LOOKUP JOIN responses r
+                  ON r.surveyid = s.id
+                WHERE s.survey_name = $1)
+  ```
+  This drives from `surveys_survey_name_idx` into the responses FK index and
+  stops at the first row. Better still, drop the check: `Response.all` already
+  returns an empty page, and the check is not scoped by email.
+
+**#10 `survey_stuck_users`**
+- **Source and frequency:** `configmap.yaml`, collector `study_health`, every
+  60 s.
+- **Current plan:** it is the one collector that does not pin `current_state`.
+  So it scans the whole `stuck_on_question IS NOT NULL` range of
+  `states_stuck_on_question_current_state_current_form_updated_idx`
+  (~97k rows), only to keep the few rows updated in the last hour.
+- **Recommended rewrite:** add the same
+  `current_state = ANY(ARRAY[...10 states...])` pin the other collectors use.
+  With index 3 it then reads only the rows updated in the last hour (verified
+  locally).
+- **Knock-on:** after that rewrite, the stuck index loses its main reader.
+  Re-check its reads before Tier 1b Phase 2.
+
+**#11 `Response.all` page**
+- **Source and caller:** `response.queries.js:25-55`. Only MCP `get_responses`
+  calls it; the dashboard client has no caller.
+- **Why every page is expensive:**
+  - A survey_name spans many survey versions; one production study has 191.
+  - The keyset order `(timestamp, userid, question_ref)` matches no index.
+  - So every page reads all of the study's responses and top-k sorts them.
+- **Why no index:** no index can merge 191 ordered streams.
+- **Recommended:** page in primary-key order `(userid, timestamp, question_ref)`
+  with `surveyid = ANY($ids)`, so a page stops after 25 matches. Not verified.
+
+**#12 and #14, states `detail`, `list`, `count` and `summary`**
+- **Source:** `SCOPE_SQL` in `states.queries.js:47-67`.
+- **Current plan:**
+  - The per-row survey resolution reads the wide surveys indexes. Index 1
+    serves it with a narrow read.
+  - `list` and `count` also read every row of the study's shortcodes through
+    `states_current_form_payment_error_code_idx`, which stores `state_json`
+    (~1 KB per row read).
+- **A misleading code comment:** `states.queries.js:22-24` says the
+  `current_form = ANY($3)` filter uses the `(current_state, current_form, ...)`
+  indexes. It cannot, because `current_state` leads those indexes and is not
+  constrained here.
+- **Why no index:** these run 38 times a day. A narrow `(current_form)` index
+  was considered and deferred. It would add another index to the hottest write
+  path to serve a page a person opens by hand.
+- **Recommended:** resolve the survey's versions once, in the application, then
+  filter by `(current_form, form_start_time)` ranges. That would also make
+  `states_current_form_payment_error_code_idx` a Tier 1b candidate.
+
+**#13 Dean `Timeouts`**
+- **Source and frequency:** `dean/queries.go:212-278`, a CronJob every 10 min.
+- **Current plan:** it reads every `WAIT_EXTERNAL_EVENT` row (~18,500,
+  unbounded in time, back to 2022) with an index join for `state_json`, and it
+  full-scans `survey_settings`.
+- **Why no index:** the settings-relative branch needs `state_json` for any
+  waiting row.
+- **Recommended:** split the query into two arms.
+  - The `timeout_date IS NOT NULL` arm can range-scan
+    `states_current_state_timeout_date_idx` on `timeout_date` directly.
+  - Only the settings arm then needs the full read.
+  - The `timeout_date` rework on `fix/vir-28-compound-wait-timeout` (also
+    numbered 34) touches the same column, so do the split there.
+
+**#15 `GetEnabledBails`**
+- **Source and frequency:** `exodus/db/bails.go:33-47`, every minute.
+- **No change:** the 157 rows are mostly `definition` JSON, which the executor
+  needs. An index would save ~40 rows a minute.
+
+**Missing `application_name`.** No index can fix this one.
+- Every client connects with an empty `app_name`, so statement statistics can
+  only be attributed by grepping the repo.
+- **Recommended:** add `application_name=<service>` to each DSN: sql-exporter
+  (`values.yaml:21`), dashboard-server, dean, exodus, exporter, scribble,
+  replybot, formcentral, dinersclub and message-worker. It is a config change,
+  and the DB Console can then group statements by service.
+
+## Migration 36 — the six indexes
+
+The file is `devops/migrations/36-analytics-read-indexes.sql`. It is numbered
+after two branches that already use 34 (`chore/clear-stale-export-errors`,
+`fix/vir-28-compound-wait-timeout`) and one that uses 35
+(`feature/crdb-range-size`).
+
+| Index | Serves | Rows read per run, before → after | Disk | Write cost |
+|---|---|---|---|---|
+| `surveys (shortcode, userid, created DESC) STORING (survey_name)` | the label lookup in #1, #2, #4 and #7; `SCOPE_SQL` in #12 and #14 | #1: 5,279 wide rows (390 MB) → a few narrow lookups | <1 MB | `surveys` gets a few inserts a day |
+| `surveys (userid, created DESC) STORING (shortcode, title, survey_name, metadata, translation_conf, formid)` | #3 | 1,447 index-joined wide rows (99 MB) → 1,447 narrow rows (~0.2 MB) | ~1 MB | same |
+| `states (current_state, updated) STORING (current_form, form_start_time, error_tag, fb_error_code, stuck_on_question, timeout_date, platform, ad_id)` | #2, #4, the 1 h collectors, #10 after its rewrite, part of #8 | ~14,000 (7k index + 7k primary at ~1.7 KB) → ~7,000 index rows (~1 MB) | ~180 MB, replacing a 109 MB index | it replaces `states_current_state_updated_idx`, whose entry is already rewritten on every write; each entry grows ~60 B |
+| `states (updated) STORING (current_form, platform, state_json) WHERE <payment wait>` | #1, and Dean `Payments` | #1 states side: ~18,500 + index join → ~55. Dean: 18,500 → ~1,700 | ~5 MB | written only for the ~1,700 rows inside the predicate; other writes pay a predicate check |
+| `export_status (updated) STORING (id) WHERE status = 'Requested'` | #5 | 819 → 0, about 68k times a day | ~0 | written only while an export is queued |
+| `export_status (locked_at) WHERE status NOT IN ('Requested','Finished','Failed')` | #6 | 819 → 0, about 68k times a day | ~0 | written only while an export runs |
+
+**How this fits with Tier 1b** (`cockroachdb-cost-reduction-plan.md`):
+
+- Nothing here is on Tier 1b's drop list.
+- The covering `states` index **replaces** `states_current_state_updated_idx`,
+  which Tier 1b keeps.
+  - Migration 36 makes the old index NOT VISIBLE once the new one is public.
+  - A follow-up migration drops the old index after a week.
+  - The number of `states` indexes is unchanged.
+- The partial index stores `state_json`, but only for the ~1,700 rows waiting
+  on a payment. That is ~0.1% of the size of each full-table copy Tier 1b
+  removes, and only those rows pay its write cost.
+- No new index leads with bare `updated` over the whole table. The partial
+  index does lead with `updated`, but only payment-waiting rows enter it, so it
+  cannot become the write hotspot the Tier 1b note warns about.
+
+**Build on production.**
+- Each `states` index backfill reads all of primary (~11–12 GiB, 1.2M rows),
+  so the migration scans `states` twice.
+- The `surveys` and `export_status` builds take seconds.
+- Apply it after migration 35's merges settle, outside a traffic peak, and
+  with zero under-replicated ranges.
+- The block cache takes a one-off hit while the backfills scan.
+
+**Expected effect.**
+- Statements #1–#6 are ~795 GiB of the ~1 TiB a day the top statements read.
+  Migration 36 brings them down to a few GiB a day.
+- The recommendations above remove most of the rest.
+- After applying it, measure the cache hit rate for a week before lowering
+  `--cache` (step 5).
+
+## Local verification
+
+**Setup.**
+- A single-node v24.1.28 built from `devops/migrations/01`–`33`.
+- Added by hand: the production-only `states` and `surveys` indexes listed
+  under drift below, so local plans can match production.
+- **Production table statistics injected:** `SHOW STATISTICS USING JSON` read
+  from prod, then `ALTER TABLE ... INJECT STATISTICS` locally, with automatic
+  collection off. This makes the optimizer cost plans the way it does on prod.
+- Synthetic data, so that `EXPLAIN ANALYZE` reports real reads: 300k `states`,
+  5,800 `surveys` with 12 KB forms, 4,220 `survey_settings`, 820
+  `export_status`.
+- Before and after, each query ran with the same data and the same injected
+  statistics, with migration 36 applied between the two runs.
+
+**Idempotency:** the migration ran twice in a row with no error. Every
+statement is `IF NOT EXISTS`, the guard passes, and `ALTER INDEX ... NOT
+VISIBLE` can be repeated. The first local run failed only because the test
+machine's disk was 99% full. CockroachDB pauses an index backfill when less
+than 5% of the store is free (`kv.bulk_io_write.min_capacity_remaining_fraction`).
+Production stores are ~45% used, so this does not apply there. It is a reason
+to check free disk on every node before applying, though.
+
+**Results.** Rows and bytes are KV reads from `EXPLAIN ANALYZE` on the local
+data, which is about 4× smaller than production (4× fewer `states` rows,
+surveys forms 12 KB instead of ~60 KB). So compare the ratios and the index
+names, not the absolute numbers. The before and after runs used the same data
+and the same statistics.
+
+| Query | Before: indexes read | Before: rows / bytes | After: indexes read | After: rows / bytes |
+|---|---|---|---|---|
+| #1 payment_waiting | `surveys@primary` FULL SCAN, fb_error_code index + `states@primary` | 10,665 / 135 MiB | `surveys_shortcode_userid_created_name_idx` (narrow full scan), `states_payment_wait_idx` | 6,027 / 812 KiB |
+| #2 recent_states | `states_current_state_updated_idx` + `states@primary`, `surveys@primary` + wide surveys index | 3,659 / 3.3 MiB | covering index, narrow surveys index | 1,938 / 178 KiB |
+| #4 arrivals | same as #2 | 3,652 / 3.3 MiB | same as #2 | 1,931 / 177 KiB |
+| #7 payment_results | same as #2 | 3,483 / 3.3 MiB | covering index + `states@primary` (needs `state_json`), narrow surveys index | 3,470 / 3.3 MiB (as expected; see #7) |
+| 1 h collectors (error, blocked, expired, active) | `states_current_state_updated_idx` + `states@primary` | (no local rows in the last hour) | `states_current_state_updated_covering_idx`, no index join | plan verified only |
+| #10 stuck_users, rewritten with the pin | — | — | covering index, no index join | plan verified only; the synthetic data has no stuck rows |
+| #3 survey list | FK index + `surveys@primary` | 693 / 4.0 MiB | `surveys_userid_created_idx` | 520 / 44 KiB |
+| #5 claim SELECT | `export_status@primary` FULL SCAN | 820 / 102 KiB | `export_status_requested_idx` | 0 |
+| #6 stale-lock UPDATE | `export_status@primary` FULL SCAN | 820 / 102 KiB | `export_status_in_flight_idx` | 0 |
+| #12 states detail | wide surveys index + `surveys@primary` | 7 / 2.4 KiB, 8 ms | narrow surveys index | 7 / 2.4 KiB, 3 ms |
+| #14 states list / count | `states_current_form_payment_error_code_idx` + wide surveys | 2,678 / 4.8 MiB, 936 ms / 4.8 s | same states index, narrow surveys | 2,678 / 4.8 MiB, 100 ms / 34 ms |
+| Dean Payments | `states_current_state_timeout_date_idx` + `states@primary` | 4,515 / 8.7 MiB, 6.6 s | `states_payment_wait_idx` | 473 / 941 KiB, 13 ms |
+| Dean Timeouts | `WAIT_EXTERNAL_EVENT` scan + `states@primary`, FULL SCAN of `survey_settings` and surveys | 19,000 / 10 MiB | unchanged | unchanged (as expected; see #13) |
+
+Two caveats:
+
+- The #14 timings fell because the per-row survey resolution moved to the
+  narrow index. Rows read did not change, and no index was added for them.
+- The #12 detail query reads few rows locally because the synthetic forms are
+  small. On production it reads ~30 MB per run, and most of that is the wide
+  surveys rows.
+
+
+## Production schema drift found along the way
+
+- `states.errored_at` (migration 23), and `bails.survey_id` with
+  `idx_bails_survey` (migration 15), do not exist on production. Both were
+  applied on staging only, or never.
+- Production `states` has three indexes that no migration creates. They come
+  from the legacy `devops/all.sql`:
+  - `states_current_state_fb_error_code_idx`
+  - `states_current_state_fb_error_code_updated_next_retry_idx`
+  - the orphan `states_auto_index_fk_pageid_ref_facebook_pages`
+
+  A schema built from `devops/migrations/` lacks them, so add them by hand when
+  reproducing production plans locally.
+- `surveys_auto_index_fk_userid_ref_users`, `surveys_survey_name_idx` and
+  `responses_auto_index_fk_surveyid_ref_surveys` exist on production but not
+  in a fresh build. Current CockroachDB no longer creates an index for each
+  foreign key automatically.
+- `states_followup_idx` (migration 33) also stores `state_json`. That makes six
+  full-table copies, not the five the Tier 1b tables count.
 
 ---
 
