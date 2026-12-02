@@ -17,7 +17,14 @@ Provider status.
 | Phone number | **us** (Telnyx, about $1/mo) | Meta never sees the carrier account. We catch the verification code by webhook. |
 | Meta business | group (always) | Only the business's own admin may create it, run Embedded Signup or verify it. |
 | 360dialog account | group | Their card and prepaid balance. They give us the API key. |
+| Facebook Page | group, shared with Virtual Lab's business as a partner with ad permission | Our ad account runs CTWA ads from it. Untested on a partner-shared Page; run one test ad first. |
 | Domain, site, email forwarding | group by default; us as a fallback | Public identity; see "Domain routes" |
+
+Messenger caveat: Messenger template messages (`pages_utility_messaging`) work
+only on Pages in the business that owns our Meta app, until we get Advanced
+Access (`documentation/utility-messages.md`, the `#10` error). A WhatsApp-only
+survey does not need this. If a group later needs Messenger, move its Page into
+Virtual Lab's business.
 
 The group gives us at most two keys: a 360dialog API key and, on route D1, a
 Cloudflare API token. Either can be revoked by the group, and a revoked key
@@ -88,7 +95,10 @@ account.
 - Sent 2026-11-30: two emails. The first asked for the pages and WhatsApp
   account in the Virtual Lab Business Manager. The second gave 360dialog steps
   that included disabling 2FA.
-- Both need correcting to this plan: a new business of his own; the Cloudflare
-  token first; no 2FA step; set conversation routing if needed; add a prepaid
-  balance.
+- Correction sent 2026-12-02: everything, Pages included, goes in a new
+  business of his own; share the Page with Virtual Lab as a partner for ads;
+  we send the website link first; no 2FA step; switch conversation routing; add
+  a prepaid balance.
+- Still to decide: domain route D1 (his Cloudflare token) or D2 (we operate
+  it).
 - Brand name still to choose.
