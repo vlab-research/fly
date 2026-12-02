@@ -865,6 +865,26 @@ Two consequences worth internalising before triaging anything here:
   section describes money not arriving, quietly. Nobody is going to complain and
   escalate it for you; that is what makes the time-to-human the whole game.
 
+### PaymentWaitingOverdue
+`sum by (provider) (survey_payment_waiting_overdue) > 0` for **15m** — **warning**.
+
+Respondents parked on a `payment:*` wait whose wait started between 15 minutes
+and 14 days ago, from sql_exporter's `survey_payment_waiting_overdue` (labelled
+by researcher, survey, shortcode and page, so the series names who is affected).
+Waits that started more than 14 days ago are not counted.
+
+Unlike every other rule in this section it reads the respondent's state, not
+dinersclub's counters, so it also catches a payment that is stuck without
+dinersclub reporting any failure.
+
+When it was written (2026-12-02) it would have fired at once: 6 Girl Effect
+DingConnect waits between 5.5 hours and 11.6 days old, retried by dean daily.
+A further 24 waits had started more than 14 days earlier (17 SSO Morocco, 2 LAC
+Argentina, 5 Girl Effect) and are outside it.
+
+Diagnosis: the payments row of the live-traffic dashboard, then
+`PaymentWalletEmpty` and `PaymentsDeferredByProvider` below.
+
 ### PaymentWalletEmpty
 `increase(dinersclub_payment_results_total{code=~"INSUFFICIENT_BALANCE|InsufficientBalance"}[1h]) > 0`
 by provider, for **10m** — **critical**, routes to `#vlab-alerts-critical`.

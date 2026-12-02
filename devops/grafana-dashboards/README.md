@@ -151,9 +151,13 @@ board is for looking at.
   but its payment event has no survey, so **these panels ignore the scope
   filters**. It counts attempts, so dean's retries of one stuck respondent count
   again each time.
-- **sql_exporter's `payment_health` collector** (`survey_payment_waiting`,
-  `survey_payment_results`): the Waiting stats and the two by-survey tables.
-  These respect every filter except Window.
+- **sql_exporter's `payment_health` and `payment_results` collectors**:
+  - `survey_payment_waiting`, every minute: the Waiting stats.
+  - `survey_payment_results`, every 15 minutes: the two by-survey tables. It
+    reads the full state of every respondent updated in 24h and no index can
+    serve it, so it runs less often; sql_exporter serves the cached values on
+    every scrape in between, so the series never go stale.
+  - These respect every filter except Window.
 
 A held-back failure (empty wallet, broken credentials, provider down) writes
 nothing to the respondent's state, so per survey it shows up **only** as people
