@@ -19,7 +19,7 @@ database:
   # Postgres wire protocol DSN: gbv-cockroachdb-public svc in vprod namespace,
   # reachable from monitoring namespace at the FQDN below.
   # sslmode=disable matches the CockroachDB insecure cluster setup.
-  dataSourceName: "postgres://chatroach@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=disable"
+  dataSourceName: "postgres://chatroach@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=disable&application_name=sql-exporter"
   # Protect the DB: run collectors at most every 60s (even if Prometheus scrapes faster).
   minInterval: 60
 
