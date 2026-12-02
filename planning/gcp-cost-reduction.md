@@ -4,7 +4,7 @@
 `bigpool` of 4 × `e2-highmem-4`, GKE 1.35, REGULAR channel. Neither the cluster
 nor the node pool is in Terraform.
 
-**Status (2026-12-01):**
+**Status (2026-12-02):**
 
 - Quick wins 1–3 (`dropboxer`, ingress IP, Loki disk) — ✅ done 2026-10-01.
   Runbooks are under [Quick wins](#quick-wins-2026-10).
@@ -24,13 +24,24 @@ nor the node pool is in Terraform.
   lifecycle 90 → 42 days. Soft delete kept (7 days): with weekly fulls it costs
   ~$3/month and protects backups against deletion. First weekly full
   2026-12-02 00:00 UTC.
-- **C. `gbv-logs`** — deletion in progress 2026-12-01. Its three sinks are
-  deleted, and a lifecycle rule (`age: 0`, delete) is emptying the bucket; GCS
-  takes up to a day. Then delete the empty bucket with
-  `gcloud storage buckets delete gs://gbv-logs`. Soft delete keeps the objects
-  recoverable until ~2026-12-09. It held the only copy of GCP audit logs older
-  than 400 days; long-term audit logs now go to `gs://vlab-research-audit-logs`
+- **C. `gbv-logs`** — ✅ deleted 2026-12-02. Its three sinks were deleted and
+  a lifecycle rule (`age: 0`) emptied it; the empty bucket was then deleted by
+  hand (it was never in Terraform). Soft delete bills its 8.84 TiB for one more
+  week (~$50, once). It held the only copy of GCP audit logs older than 400
+  days; long-term audit logs now go to `gs://vlab-research-audit-logs`
   (`documentation/audit-logs.md`).
+- **Checked 2026-12-02:**
+  - Cloud Logging ingestion is ~20 MiB/hour (~15 GiB/month), inside the
+    50 GiB free tier.
+  - The first weekly full backup succeeded (00:00–02:14 UTC). The daily
+    incremental runs next at 2026-12-03 00:00 and the next full at 2026-12-06.
+  - The backups bucket is down from 10.75 TiB to 5.3 TiB under the 42-day
+    lifecycle. It keeps shrinking as the old daily fulls age out, to roughly
+    1 TiB (~$20/month) by mid-January.
+  - The audit archive receives ~0.9 GiB/day, all of it Admin Activity: about
+    $1–2/month even at its 3-year size.
+  - Estimated run-rate: **~$940/month now, ~$860 from mid-January**, down from
+    ~$1,570. The rest is nodes ($581) and disks.
 - **Cluster shrink:** the recommended first move is 4 → 3 nodes, not
   `highmem` → `standard`. It saves the same money and is gated only on the
   range-size work already in flight. See [Shrinking the cluster](#shrinking-the-cluster).
