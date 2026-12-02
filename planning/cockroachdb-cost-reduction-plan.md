@@ -209,10 +209,11 @@ tier:
 
 Two re-measurements this tier needs before its Phase 2:
 
-- Part 5 recommends pinning `current_state` in sql_exporter's
-  `survey_stuck_users`. That query is almost all of the 2,569 reads (since
+- sql_exporter's `survey_stuck_users` was almost all of the 2,569 reads (since
   2026-11-29) on `states_stuck_on_question_current_state_current_form_updated_idx`.
-  Once it is pinned, re-measure that index as a drop candidate.
+  It pins `current_state` since 2026-12-02 (VIR-131) and now reads
+  `states_current_state_updated_idx` instead. Re-measure that index as a drop
+  candidate.
 - `states_followup_idx` (migration 33) also stores `state_json`, and it now
   serves Dean's FollowUps. The `previous_with_token` canary is therefore
   likelier dead than this tier's 2026-07 reasoning assumed. On reads since

@@ -151,6 +151,8 @@ dinersclub:
       memory: 16Mi
   envFrom: gbv-bot-envs
   env:
+    - name: PGAPPNAME
+      value: "dinersclub"
     - name: CACHE_TTL
       value: "1h"
     - name: CACHE_NUM_COUNTERS
@@ -218,6 +220,8 @@ dean:
     tag: *vdean
     pullPolicy: Always
   env:
+  - name: PGAPPNAME
+    value: "dean"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -346,6 +350,8 @@ scribble:
       cpu: 40m
       memory: 64Mi
   env:
+  - name: PGAPPNAME
+    value: "scribble"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -431,6 +437,8 @@ replybot:
       cpu: 10m
       memory: 64Mi
   env:
+  - name: PGAPPNAME
+    value: "replybot"
   - name: FAKE
     value: "NOTHING"
   - name: CHATBASE_DATABASE
@@ -506,6 +514,8 @@ formcentral:
     repository: ghcr.io/vlab-research/formcentral
     tag: *vformcentral
   env:
+  - name: PGAPPNAME
+    value: "formcentral"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -572,6 +582,8 @@ dashboard:
 
   envFrom: *botenvs
   env:
+    - name: PGAPPNAME
+      value: 'dashboard-server'
     - name: FAKE
       value: 'nope'
     - name: TYPEFORM_URL
@@ -783,12 +795,16 @@ exporter:
   env:
     - name: "APP_NAME"
       value: "exporter"
+    - name: "PGAPPNAME"
+      value: "exporter"
     - name: KAFKA_BROKERS
       value: *kb
     - name: KAFKA_TOPIC
       value: *exportertopic
     - name: KAFKA_GROUP_ID
       value: "exporter-staging"
+    - name: "POLL_INTERVAL_SECONDS"
+      value: "30"
   envSecrets:
     - exporter
 
@@ -798,6 +814,8 @@ exodus:
     tag: *vexodus
     pullPolicy: Always
   env:
+  - name: PGAPPNAME
+    value: "exodus"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -898,6 +916,8 @@ message-worker:
     value: "latest"
   - name: DATABASE_URL
     value: "postgresql://chatroach@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+  - name: PGAPPNAME
+    value: "message-worker"
   - name: BOTSERVER_URL
     value: "http://gbv-hermes"
   - name: FACEBOOK_GRAPH_URL
