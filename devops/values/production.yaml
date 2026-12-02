@@ -54,7 +54,7 @@ commandsTopic: &commandstopic "vlab-prod-commands"
 # only credentials unique index production has (#219).
 # v0.0.84 -> v0.0.85: MCP export text says .csv.gz, 24-hour links, 2-day
 #   retention, matching exporter v0.8.1.
-versionDashboard: &vdashboard v0.0.85
+versionDashboard: &vdashboard v0.0.86
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity

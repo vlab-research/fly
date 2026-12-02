@@ -30,7 +30,7 @@ commandsTopic: &commandstopic "vlab-staging-commands"
 # v0.0.83 -> v0.0.84: the PIN insert conflicts on (userid, entity, key), the
 # only credentials unique index production has (#219).
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
-versionDashboard: &vdashboard v0.0.85
+versionDashboard: &vdashboard v0.0.86
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
