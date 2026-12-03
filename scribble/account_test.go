@@ -249,15 +249,17 @@ func TestForwardPathReadsOnlyTheNormalizedFields(t *testing.T) {
 	}
 }
 
-func TestConversationRendersNotDerivableAsNull(t *testing.T) {
-	empty := Conversation{}
-	assert.Nil(t, empty.AccountID(), "an unknown account must be SQL NULL, never ''")
-	assert.Nil(t, empty.PlatformOrNil())
+func TestConversationRendersMessagesColumns(t *testing.T) {
+	account, missing := Conversation{}.MessagesAccountID()
+	assert.Equal(t, "", account, "an unknown account is the '' sentinel, never NULL")
+	assert.True(t, missing)
+	assert.Nil(t, Conversation{}.PlatformOrNil(), "an unknown platform stays NULL")
 
 	full := Conversation{Account: "a", Platform: "whatsapp"}
-	require.NotNil(t, full.AccountID())
+	account, missing = full.MessagesAccountID()
+	assert.Equal(t, "a", account)
+	assert.False(t, missing)
 	require.NotNil(t, full.PlatformOrNil())
-	assert.Equal(t, "a", *full.AccountID())
 	assert.Equal(t, "whatsapp", *full.PlatformOrNil())
 }
 

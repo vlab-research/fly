@@ -8,30 +8,32 @@ import (
 // of the triple (platform, account_id, user_id). The user id arrives separately
 // -- it is the Kafka key -- so it is deliberately not part of this type.
 //
-// Empty string means "not derivable". It is never a valid account or platform,
-// and it is rendered as SQL NULL by AccountID()/Platform(). A conversation is
-// never recorded under a name that could not be verified: an empty-string
-// sentinel here would be a poisoned identity, silently grouping every
-// unattributable event into one fake conversation.
-//
-// That differs deliberately from chat_log and responses, which DO coerce an
-// absent account to the empty-string sentinel (accountOrUnknown, chatlog.go).
-// There the column is
-// part of the primary key and NULL is illegal, so a sentinel is the only option.
-// messages keeps PRIMARY KEY (hsh, userid) -- see the header of
-// devops/migrations/26-messages-account.sql for why -- so account_id stays
-// nullable and can say "unknown" honestly.
+// Empty string means "not derivable". It is never a valid account or platform.
+// How "not derivable" reaches a column is decided per column, below.
 type Conversation struct {
 	Account  string
 	Platform string
 }
 
-// AccountID renders the account for the messages.account_id column, NULL when
-// it could not be derived.
-func (c Conversation) AccountID() *string { return nullIfEmpty(c.Account) }
+// MessagesAccountMissingTag is the greppable literal logged once per event that
+// scribble archives without an account_id. It counts the events that land on
+// the empty-string sentinel, in the same style as message-worker's
+// CHAT_EVENTS_ENVELOPE_MISSING. Nothing else in the codebase may use this string.
+const MessagesAccountMissingTag = "MESSAGES_ACCOUNT_MISSING"
 
-// Platform renders the transport for the messages.platform column, NULL when it
-// could not be derived.
+// MessagesAccountID renders the account for the messages.account_id column.
+// An underivable account is the empty-string "account unknown" sentinel, never NULL:
+// the column is headed for NOT NULL, and under NOT NULL one NULL fails the
+// whole batch, which scribble.go treats as fatal. missing reports that the
+// sentinel was used, so the caller can log MessagesAccountMissingTag.
+// scribble/README.md explains why a sentinel plus a log line, not a rejection.
+func (c Conversation) MessagesAccountID() (account string, missing bool) {
+	return c.Account, c.Account == ""
+}
+
+// PlatformOrNil renders the transport for the messages.platform column, NULL
+// when it could not be derived. platform is not part of any key and is not
+// headed for NOT NULL, so it can still say "unknown" honestly.
 func (c Conversation) PlatformOrNil() *string { return nullIfEmpty(c.Platform) }
 
 func nullIfEmpty(s string) *string {
@@ -101,7 +103,7 @@ func (e *envelope) isEcho() bool {
 // Deliberately no fallback to per-shape extraction, to `source`, or to anything
 // else. documentation/event-envelope.md makes the envelope the single source
 // precisely so that a producer which stops stamping the fields fails loudly
-// (a NULL column, visible to the drain query in migration 26) instead of being
+// (a MESSAGES_ACCOUNT_MISSING log line and an empty account_id) instead of being
 // silently papered over by a second extraction path that happens to agree.
 //
 // Pure: no IO, no error return. Malformed JSON yields "not derivable", which is

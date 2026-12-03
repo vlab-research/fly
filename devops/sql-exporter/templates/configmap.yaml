@@ -9,13 +9,14 @@ data:
     # Global connection configuration for CockroachDB study health metrics.
     target:
       data_source_name: {{ .Values.database.dataSourceName | quote }}
-      # Protect the DB: run collectors at most every min_interval (60s).
+      # Protect the DB: run each collector at most once per its min_interval.
       collectors:
         - study_health
         - study_traffic
         - media_health
         - recruitment_health
         - payment_health
+        - payment_results
 
     # ---------------------------------------------------------------------------
     # INDEX DISCIPLINE — read before adding or editing any query here.
@@ -1007,7 +1008,7 @@ data:
       #
       # dinersclub_payment_results_total says what dinersclub did, but carries only
       # provider/outcome/code: its payment event has no shortcode, survey or
-      # researcher. These two metrics put payments on the same researcher > survey
+      # researcher. These metrics put payments on the same researcher > survey
       # > shortcode axes as survey_recent_states, read from the respondent's side.
       #
       # WHAT STATE CANNOT SHOW: a withheld failure (transient / precondition, e.g.
@@ -1020,6 +1021,10 @@ data:
       #
       # Timestamps come from the event envelope, never from payload.timestamp:
       # dinersclub leaves that zero ("0001-01-01") on most failures.
+      # -------------------------------------------------------------------------
+      # Two collectors: payment_health (waiting, every minute) and payment_results
+      # (every paymentResultsMinInterval). survey_payment_results reads state_json for
+      # every row updated in 24h and no index can serve it, so it runs less often.
       # -------------------------------------------------------------------------
       - collector_name: payment_health
         min_interval: {{ .Values.database.minInterval }}s
@@ -1094,6 +1099,70 @@ data:
                 LIMIT 1
               ) sv ON true;
 
+          # survey_payment_waiting_overdue{provider,researcher,survey,shortcode,page,page_name}
+          #
+          # Respondents whose payment wait started between minMs and maxMs ago
+          # (paymentWaitOverdueThresholds in values.yaml). Feeds PaymentWaitingOverdue.
+          # ACCESS PATH: the same rows as survey_payment_waiting.
+          - metric_name: survey_payment_waiting_overdue
+            type: gauge
+            help: "Respondents whose payment wait started between 15 minutes and 14 days ago, by provider, researcher, survey, shortcode and page"
+            key_labels:
+              - provider
+              - researcher
+              - survey
+              - shortcode
+              - page
+              - page_name
+            values:
+              - count
+            query: |
+              WITH w AS (
+                SELECT
+                  COALESCE(current_form, '(none)') AS shortcode,
+                  pageid AS page,
+                  split_part(state_json->'wait'->'value'->>'type', ':', 2) AS provider,
+                  EXTRACT(EPOCH FROM NOW())::DECIMAL * 1000 - (state_json->>'waitStart')::DECIMAL AS age_ms
+                FROM states
+                WHERE current_state = 'WAIT_EXTERNAL_EVENT'
+                  AND updated > NOW() - INTERVAL '14 days'
+                  AND state_json->'wait'->>'type' = 'external'
+                  AND state_json->'wait'->'value'->>'type' LIKE 'payment:%'
+              ),
+              overdue AS (
+                SELECT shortcode, page, provider, age_ms
+                FROM w
+                WHERE age_ms > {{ .Values.paymentWaitOverdueThresholds.minMs }}
+                  AND age_ms < {{ .Values.paymentWaitOverdueThresholds.maxMs }}
+              ),
+              agg AS (
+                SELECT shortcode, page, provider, COUNT(*) AS cnt
+                FROM overdue
+                GROUP BY 1, 2, 3
+              )
+              SELECT
+                a.provider AS provider,
+                COALESCE(pu.email, 'unknown') AS researcher,
+                COALESCE(sv.survey_name, 'unknown') AS survey,
+                a.shortcode AS shortcode,
+                a.page AS page,
+                COALESCE(cr.details->>'name', a.page) AS page_name,
+                a.cnt AS count
+              FROM agg a
+              LEFT JOIN credentials cr ON cr.facebook_page_id = a.page
+              LEFT JOIN users pu ON pu.id = cr.userid
+              LEFT JOIN LATERAL (
+                SELECT s.survey_name
+                FROM surveys s
+                WHERE s.shortcode = a.shortcode
+                  AND s.userid = cr.userid
+                ORDER BY s.created DESC
+                LIMIT 1
+              ) sv ON true;
+
+      - collector_name: payment_results
+        min_interval: {{ .Values.database.paymentResultsMinInterval }}s
+        metrics:
           # survey_payment_results{window,provider,outcome,code,researcher,survey,shortcode,page,page_name}
           #
           # Payment Results DELIVERED to respondents in the window: successes, and

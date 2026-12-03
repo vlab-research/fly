@@ -70,10 +70,14 @@ string, and `types.UniversalEvent`, whose `platform` is the object
 | absent or false (default) | log `CHAT_EVENTS_ENVELOPE_MISSING` at `Error`, publish anyway |
 | true | log, then refuse to publish |
 
-Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly as `"false"` in both
+Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly in both
 `devops/values/production.yaml` and `devops/values/staging.yaml` rather than left to
-`config.go`'s default, so turning it on is a reviewable committed diff plus a rollout
-restart — never a `kubectl set env` against live state.
+`config.go`'s default, so changing it is a reviewable committed diff plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it
+`"true"`** (staging since 2026-08-22, production since 2026-12-03 —
+`planning/multi-platform-plan.md` Phase 2.1). In strict mode every
+`CHAT_EVENTS_ENVELOPE_MISSING` line (it carries `strict=true`) is a dropped echo, so a
+non-zero count is an incident, not a warning.
 
 **Reporting is the default on purpose, and the reason is not timidity.** A refusal cannot
 break message *delivery* — the message is sent before the echo is emitted, and the echo's
@@ -81,7 +85,8 @@ error is already swallowed at the call site — but it does drop the echo, and t
 only thing that advances a WhatsApp conversation. Refusing stalls every WhatsApp survey;
 publishing unstamped degrades replybot to an unscoped replay, which still advances the
 conversation. Degraded-but-moving beats stopped for a producer bug a human has to fix
-anyway. Strict mode is for staging, and for production once the tag reads zero.
+anyway. Strict mode is for staging, and for production once the tag reads zero — which
+it did, every week from 2026-10-01 to the production flip.
 
 The log line carries the Kafka key, the topic and which fields are missing — never the
 body, which holds participant message content.
@@ -438,9 +443,11 @@ A missing `account_id` or `platform` is 400 **only when the gate is on**:
 | absent, or anything but `true`/`1` (default) | accept, stamp what derives, log the gap |
 | `true` or `1` (case-insensitive) | 400, produce nothing |
 
-The variable is declared explicitly as `"false"` in both `devops/values/production.yaml`
-and `devops/values/staging.yaml`, so turning it on is an edit to a committed file plus a
-rollout restart — never a `kubectl set env` against live state.
+The variable is declared explicitly in both `devops/values/production.yaml` and
+`devops/values/staging.yaml`, so changing it is an edit to a committed file plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it `"true"`**
+since 2026-12-03 (`planning/multi-platform-plan.md` Phase 2.2): every step below is done.
+It is a presence gate — a fully stamped event with the *wrong* platform still passes.
 
 ### Rollout order is not optional
 
@@ -612,12 +619,22 @@ whose account was never recorded cannot be attributed to a conversation afterwar
 Two properties of that consumer are worth stating, because they look like violations of the
 rules above and are not:
 
-**Absence is tolerated, not rejected.** Both columns are nullable and unvalidated. Scribble
-treats any write error as fatal, so a required identity would let a producer that stopped
-stamping the fields crash-loop the archival sink and archive nothing at all. Instead the row
-is stored and the unknown identity is recorded as `NULL` — which is *countable*, and is the
-gate the backfill drains against. Loud where something can act on it; not fatal where
-nothing can.
+**Absence is tolerated, not rejected.** Neither field is validated. Scribble treats any
+write error as fatal, so a required identity would let a producer that stopped stamping the
+fields crash-loop the archival sink and archive nothing at all. Instead the row is stored:
+
+- a missing `account_id` is written as `''`, the "account unknown" sentinel, and logs one
+  `ERROR MESSAGES_ACCOUNT_MISSING` line naming the event's Kafka coordinates. Not `NULL`,
+  because `messages.account_id` is headed for `NOT NULL` (Phase 3.2), where one NULL would
+  fail the whole batch and crash-loop the sink.
+- a missing `platform` is written as `NULL`. That column is not headed for `NOT NULL`.
+
+The expected `MESSAGES_ACCOUNT_MISSING` count is zero. A non-zero count is a producer bug,
+the archive-side counterpart of message-worker's `CHAT_EVENTS_ENVELOPE_MISSING`. Loud where
+something can act on it; not fatal where nothing can. A `''` row matches neither branch of
+replay's `account_id = $2 OR account_id IS NULL`, so it drops out of scoped replay instead of
+leaking into every conversation. The reasoning and the rejected alternatives are in
+`scribble/README.md`.
 
 **Per-shape extraction still exists, for history only.** Rows archived before hermes stamped
 the normalized fields carry the account only under its per-shape name, which is exactly why

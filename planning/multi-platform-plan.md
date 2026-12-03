@@ -78,8 +78,8 @@ where production has 1,818,162, and its single CRDB node hides the multi-node ca
 | `messagesBackfill` (helm) | `false` (rehearsed, then disarmed at rev 88) | **`false` — disarmed AND APPLIED**, helm rev 660 (2026-09-04 21:07:43); Job `gbv-messages-backfill` is `NotFound`, pruned |
 | linksniffer | **v0.0.9** | **v0.0.9**, on ghcr |
 | moviehouse | `staging` branch deploy, current | shipped to `main` |
-| `STRICT_EVENT_ENVELOPE` | `true`, live since 2026-08-22 18:36 | `false` — **this is 2.1, the next phase** |
-| `SYNTHETIC_REQUIRE_CONVERSATION` | `false` | `false` |
+| `STRICT_EVENT_ENVELOPE` | `true`, live since 2026-08-22 18:36 | **`true`** — 2.1, flipped 2026-12-03 (see Phase 2) |
+| `SYNTHETIC_REQUIRE_CONVERSATION` | **`true`** since 2026-12-03 15:58 | **`true`**: 2.2, see Phase 2 |
 | smoke-test form-a | deployed to Typeform, 42 fields | **still the OLD 38-field form** — see 1.3 |
 
 Production now runs the full nine-service stack at staging parity.
@@ -99,6 +99,8 @@ vprod, conversations updated in the last 7 days:
 SELECT coalesce(platform,'NULL'), count(*) FROM states
  WHERE updated > now() - INTERVAL '7 days' GROUP BY 1;
 ```
+
+**Update 2026-12-03:** the split has reversed again. In the last 7 days it was messenger 32,096 / whatsapp 184 / NULL 9. WhatsApp traffic is bursty and campaign-driven, so both figures are snapshots. See `planning/multi-platform-phase3-execution.md` §2.7.
 
 **WhatsApp is the dominant transport.** Anywhere below that reasons from "WhatsApp
 is test-only" — 2.1 in particular — is reasoning from a dead premise. The moment
@@ -517,6 +519,40 @@ predictable from staging or from the docs.
   > against this paragraph. See the WhatsApp launch checklist below and
   > `planning/platform-guess-expiry.md` §5.
 
+  **RE-JUDGED BY THE USER, 2026-12-03: flip production now** (decision D1, option
+  (a), in `planning/multi-platform-phase3-execution.md` §3 on PR #239). The block
+  above is kept as the record of the earlier judgement. What the decision rested
+  on, measured 2026-12-03:
+
+  | signal | reading |
+  |---|---|
+  | `CHAT_EVENTS_ENVELOPE_MISSING`, vprod message-worker, Loki weekly | 0 in every week, 2026-10-01 → 2026-12-03 |
+  | same, `kubectl logs --since=24h`, all 3 pods (up 29 h) | **0**, re-checked 15:16 UTC immediately before the flip |
+  | staging, strict since 2026-08-22 | no refusals |
+  | NULL `account_id` in new `messages` rows, 9,402 users active in 2 days | 0 |
+  | WhatsApp share of traffic | the 90% premise has gone: 184 WhatsApp vs 32,096 Messenger messages in 7 days; **0** WhatsApp sends by message-worker in the 24 h before the flip (8,866 sends, all `me/messages`). WhatsApp bursts to thousands in a campaign week |
+
+  So the flip changes nothing observable today, and its blast radius is smallest
+  now, between WhatsApp campaigns. The residual risk is a *future* message-worker
+  regression: strict converts it into stalled WhatsApp surveys (dropped echo)
+  instead of unscoped replays. That trade was accepted, with the alarm being any
+  non-zero `CHAT_EVENTS_ENVELOPE_MISSING` in vprod.
+
+  **2.1 DONE — applied 2026-12-03 15:30:25 UTC**, vprod helm revision 701 (PR #241),
+  then `kubectl rollout restart deployment/gbv-message-worker`, rolled out 15:30:52.
+  The pods' env reads `STRICT_EVENT_ENVELOPE=true`. Monitored 30 minutes:
+
+  | check | result |
+  |---|---|
+  | render diff before the upgrade (server dry-run vs live manifest) | only `gbv-message-worker` `STRICT_EVENT_ENVELOPE` `'false'` → `'true'` |
+  | `CHAT_EVENTS_ENVELOPE_MISSING` (= refusals, `strict=true`) on the 3 new pods | **0** at every 5-minute check to 16:01 |
+  | pod restarts | 0 |
+  | sends (`HTTP POST request`) | ~80/min after vs ~76/min in the 30 min before (2,275); all `me/messages` — no WhatsApp sends in the window, as before |
+
+  scribble v0.0.35 went to vprod at 15:55 (revision 702, PR #242) inside the
+  monitoring window; it does not touch message-worker, and message-worker's env
+  was re-read as `true` afterwards.
+
 - **2.2 `SYNTHETIC_REQUIRE_CONVERSATION` → `"true"`.** Unblocked by assume-messenger:
   every synthetic producer now emits a full triple. Verify against live traffic
   first. After this an unstamped event cannot enter the system at all.
@@ -534,7 +570,36 @@ predictable from staging or from the docs.
   as "unstamped and mis-stamped events can no longer enter the system" — only the
   first half is true.
 
+  **Approved by the user 2026-12-03** (D2 in `planning/multi-platform-phase3-execution.md`)
+  once the producers verified. **Producer verification, vprod live traffic.** Read-only
+  `AS OF SYSTEM TIME '-10s'` queries over `messages` for users whose `states.updated` is in
+  the window, `content->>'source' = 'synthetic'`. hermes' gate reads exactly the fields it
+  stamps onto the archived event (`hermes/src/event.rs` `validate_synthetic_request`), so a
+  stored event with both fields is one the gate would have passed.
+
+  | producer | event types | 2026-11-26 → 12-03 | `account_id` and `platform` present |
+  |---|---|---|---|
+  | dean | `timeout`, `follow_up`, `redo`, `repeat_payment`, `block_user` | 68,569 | all |
+  | moviehouse | `external` / `moviehouse:*` | 41,128 | all (`messenger`) |
+  | dinersclub | `external` / `payment:reloadly`, `payment:dingconnect` | 3,967 | all |
+  | linksniffer | `external` / `linksniffer:click` | 816 | all |
+  | exodus | `bailout` | 959 (775 messenger, 184 whatsapp) | all |
+  | replybot, message-worker | `machine_report` (last 24 h only) | 131,886 | all |
+
+  hermes `[INCOMPLETE_CONVERSATION]` was 0 across all three vprod pods, which have run
+  since 2026-10-26, so the 38-day count is complete. staging carried **no** synthetic
+  traffic in the 7 days before, so the staging step proved the gate works, not
+  that the producers comply: the production data above is what established that.
+
+  **vstag applied 2026-12-03 15:58 UTC**, helm revision 133 (PR #244), hermes restarted.
+  Render diff showed only `gbv-hermes` `SYNTHETIC_REQUIRE_CONVERSATION`. A deliberate
+  POST with no `platform` and the poster `phase2-gate-check` returned **400** and logged
+  `[NO_CONVERSATION] /synthetic missing [platform] from phase2-gate-check`. Nothing
+  was produced.
+
 ## Phase 3 · Remove the scaffolding — ~1 week
+
+**Readiness check and runbook (2026-12-03): `planning/multi-platform-phase3-execution.md`.** It recommends doing 3.2 before 3.1, and finds the REMOVAL GATE is a ~164 GiB scan that can be run sliced `AS OF SYSTEM TIME` in ~55 min, not 399 GiB.
 
 - **3.1 Drop `OR account_id IS NULL`** from `chatbase.get()`. Gate: the REMOVAL GATE
   query at the foot of migration 26 returns 0. Delete B8-5a and B8-6 and tighten
@@ -549,6 +614,12 @@ predictable from staging or from the docs.
   removal gate (a scheduled 399 GiB scan, deliberately unrun). At this magnitude
   the sentinel `UPDATE` must be batched, and `''` becomes a ~55k-row population
   every consumer of `messages` has to tolerate.
+
+  **Step 1 of 3.2: scribble never writes NULL `account_id` (decision D6, approved
+  2026-12-03).** An event with no `account_id` is archived as `''` and logs
+  `MESSAGES_ACCOUNT_MISSING` (`scribble/README.md`). This has to be live in vprod
+  before the NOT NULL migration, or one such event crash-loops `scribble-messages`.
+  Deploy record: `planning/scribble-account-sentinel.md`.
 - **3.3 Migration 19 on production. DONE 2026-08-25 00:44 UTC — ran EARLY, ahead of
   Phase 1, and verified.** This is a deliberate departure from the original phase
   order; the reasoning is below and the preconditions were resolved first.

@@ -429,6 +429,13 @@ payments:
   faultThreshold: 10
   faultFor: "15m"
 
+  # PaymentWaitingOverdue — anyone waiting on a payment for 15 min to 14 days
+  # (bounds in devops/sql-exporter/values.yaml). Threshold 0: one person is
+  # enough. The `for:` stops a wait that is paid moments after crossing 15 min
+  # from firing. See documentation/alerting.md.
+  overdueWaitThreshold: 0
+  overdueWaitFor: "15m"
+
   # DinersClubMetricsMissing — PAGES, because a missing signal here IS the
   # failure. Every rule above reads dinersclub's /metrics, and the failures they
   # watch write nothing anywhere else; if the scrape stops, an empty wallet

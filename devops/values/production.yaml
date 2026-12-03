@@ -138,7 +138,7 @@ versionDean: &vdean v0.0.49
 # Bumped v0.0.32 -> v0.0.34 together with the repository move below; ghcr holds
 # only v0.0.34, so the registry change cannot ship without the version change.
 # ############################################################################
-versionScribble: &vscribble v0.0.34
+versionScribble: &vscribble v0.0.35
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and the env block below move together, never
@@ -214,7 +214,7 @@ versionFormcentral: &vformcentral v0.0.14-wa
 #   and the MinIO lifecycle rule expires them after 1 day, not 3.
 # v0.8.1: presigned download links last 24h (was 7h); lifecycle rule
 #   expire-exports-2d keeps objects 2 days so they outlive the link.
-versionExporter: &vexporter v0.8.1
+versionExporter: &vexporter v0.8.3
 # v0.2.3 -> v0.2.5: carries e2bdfae8 "fix(scribble,exodus): stop discarding a
 # second account's rows" -- multi-account specific, so it only manifests once a
 # participant exists on two accounts. Part of the same rollout stack.
@@ -1113,36 +1113,24 @@ hermes:
     # planning/conversation-identity.md §7.3.1.
     #
     # "false": hermes accepts a synthetic POST that is missing account_id or
-    # platform, stamps whatever it can derive, and logs the gap. "true": it
-    # returns 400 and produces nothing.
+    # platform, stamps whatever it can derive, and logs
+    # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
+    # [NO_CONVERSATION] with the poster, and produces nothing — so every
+    # [NO_CONVERSATION] line is a lost event (a tracked-link click, a video
+    # event, a bail, a payment, a timeout) and a non-zero count is an incident.
     #
-    # This MUST stay "false" until every synthetic poster is deployed with the
-    # triple AND the canary has read zero missing components for 24h. Flipping
-    # it early 400s in-flight posters mid-rollout — message-worker posts a
-    # machine_report on every send failure and replybot on every report, so the
-    # blast radius is the whole error-reporting path, not an edge case.
+    # The synthetic posters are dean, dinersclub, exodus, linksniffer,
+    # message-worker, replybot (grep BOTSERVER_URL in this file) and moviehouse,
+    # which posts from the browser. All send the triple; linksniffer and
+    # moviehouse assume "messenger" when a legacy URL carries no platform, so
+    # this gate checks presence only — a wrong platform still passes it (W2 in
+    # planning/multi-platform-plan.md).
     #
-    # There are SIX posters, not the four named in the plan. Grep the
-    # BOTSERVER_URL values in this file to enumerate them:
-    #   dean, dinersclub, message-worker, replybot  — shipped with the triple
-    #   linksniffer, exodus                         — NOT YET COMPLIANT
-    #
-    # linksniffer (linksniffer/eventer.go) cannot currently comply at all: its
-    # `id` and `pageid` come from researcher-authored query params in each
-    # survey's webview `url` object (documentation/questions.md "Links"), and
-    # there is no platform param and no place to put one without threading the
-    # conversation into replybot's translateWebview/makeUrl. exodus
-    # (exodus/sender/sender.go) can comply — `states.platform` exists — but its
-    # UserTarget carries no Platform field yet.
-    #
-    # Flipping this to "true" before both are fixed silently kills every tracked
-    # link click (linksniffer:click waits stop resolving) and every bail.
-    #
-    # It is declared here explicitly, rather than left to hermes' default, so
-    # step 4 of the rollout is a one-line edit to this file plus a rollout
-    # restart — never a `kubectl set env` against live state.
+    # Declared explicitly rather than left to hermes' default so changing it is
+    # an edit to this file plus a rollout restart, never a `kubectl set env`
+    # against live state.
     - name: SYNTHETIC_REQUIRE_CONVERSATION
-      value: "false"
+      value: "true"
 
   resources:
     requests:
@@ -1307,24 +1295,23 @@ message-worker:
     # topic through hermes, this one guards events message-worker writes to it
     # directly.
     #
-    #   "false" (here) -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
-    #   "true"         -> refuse to publish an event lacking account_id/platform
+    #   "false"       -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
+    #   "true" (here) -> log, then refuse to publish an event lacking
+    #                    account_id/platform
     #
-    # MUST STAY "false" IN PRODUCTION FOR NOW. Refusing cannot break message
-    # delivery — the message is sent before the echo is emitted, and the echo's
-    # error is already logged and swallowed — but it DOES drop the echo, and on
-    # WhatsApp the echo is the only thing that advances the conversation. So
-    # "true" converts a producer bug into a full stall of every WhatsApp survey,
-    # whereas "false" degrades replybot to an unscoped replay, which still
-    # advances the conversation. Degraded-but-moving beats stopped.
+    # A refusal cannot break message delivery — the message is sent before the
+    # echo is emitted, and the echo's error is logged and swallowed — but it
+    # DOES drop the echo, and on WhatsApp the echo is the only thing that
+    # advances the conversation. So any CHAT_EVENTS_ENVELOPE_MISSING line here
+    # (it carries strict=true) is a stalled WhatsApp participant, not a warning:
+    # treat a non-zero count as an incident. Turning it back to "false" degrades
+    # replybot to an unscoped replay instead, which still advances.
     #
-    # Rollout: flip it in staging.yaml first, confirm
-    # CHAT_EVENTS_ENVELOPE_MISSING reads zero for 24h, then flip it here.
-    #
-    # Declared explicitly rather than left to config.go's default so turning it
-    # on is a reviewable committed diff plus a rollout restart — never a
-    # `kubectl set env` against live state.
-    value: "false"
+    # Declared explicitly rather than left to config.go's default so changing it
+    # is a reviewable committed diff plus a rollout restart — never a
+    # `kubectl set env` against live state. Rationale and rollout record:
+    # planning/multi-platform-plan.md Phase 2.1.
+    value: "true"
   - name: KAFKA_GROUP_ID
     # Env-scoped: the Kafka cluster is shared with staging. Mirrors the
     # vlab-<env>-* topic convention. See documentation/kafka-consumer-lag-alerting.md

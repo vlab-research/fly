@@ -75,7 +75,7 @@ versionLinksniffer: &vlinksniffer v0.0.9
 # v0.0.49: follow-ups only on the platforms in DEAN_FOLLOWUP_PLATFORMS (PR
 #   #183). REQUIRES that variable below -- dean refuses to start without it.
 versionDean: &vdean v0.0.49
-versionScribble: &vscribble v0.0.34
+versionScribble: &vscribble v0.0.35
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and these values move together, never separately:
@@ -90,7 +90,7 @@ versionDinersclub: &vdinersclub v0.0.54
 versionFormcentral: &vformcentral v0.0.14-wa
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
 # v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
-versionExporter: &vexporter v0.8.1
+versionExporter: &vexporter v0.8.3
 # v0.2.6: unknown bail id answers 404, not 500; see production.yaml.
 # v0.2.7: malformed timing rejected at write; timing errors recorded (VIR-57);
 # see production.yaml.
@@ -791,23 +791,22 @@ hermes:
     # planning/conversation-identity.md §7.3.1.
     #
     # "false": hermes accepts a synthetic POST that is missing account_id or
-    # platform, stamps whatever it can derive, and logs the gap. "true": it
-    # returns 400 and produces nothing.
+    # platform, stamps whatever it can derive, and logs
+    # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
+    # [NO_CONVERSATION] with the poster, and produces nothing.
     #
-    # Staging is where this gets flipped to "true" FIRST, once every poster is
-    # deployed here — that is the rehearsal for the production flip, and the
-    # place a missed poster should be discovered. Declared explicitly rather
-    # than left to hermes' default so the flip is an edit to this file plus a
-    # rollout restart, never a `kubectl set env` against live state.
+    # Production runs it "true" as well; staging changes it first. The synthetic
+    # posters are dean, dinersclub, exodus, linksniffer, message-worker, replybot
+    # (grep BOTSERVER_URL in this file) and moviehouse, which posts from the
+    # browser. All send the triple; linksniffer and moviehouse assume
+    # "messenger" when a legacy URL carries no platform, so this gate checks
+    # presence only — a wrong platform still passes it.
     #
-    # There are SIX posters, not the four named in the plan. Grep the
-    # BOTSERVER_URL values in this file to enumerate them:
-    #   dean, dinersclub, message-worker, replybot  — shipped with the triple
-    #   linksniffer, exodus                         — NOT YET COMPLIANT
-    # See the production.yaml comment on this same variable for why linksniffer
-    # cannot comply without a change to how replybot builds webview URLs.
+    # Declared explicitly rather than left to hermes' default so changing it is
+    # an edit to this file plus a rollout restart, never a `kubectl set env`
+    # against live state.
     - name: SYNTHETIC_REQUIRE_CONVERSATION
-      value: "false"
+      value: "true"
 
   resources:
     requests:
@@ -951,19 +950,14 @@ message-worker:
     # failure, while the same stall in production is a participant left hanging
     # mid-survey.
     #
-    # NOT YET APPLIED as of this commit. Committing the value is half the change;
-    # it takes effect on
-    #   helm upgrade gbv vlab -f devops/values/staging.yaml -n vstag
-    #   kubectl rollout restart deployment/gbv-message-worker -n vstag
-    #
     # Turned on deliberately for the account_id migration: a silent envelope
     # omission that merely logs is one nobody chases, and the whole point of the
     # migration window is to surface producer bugs immediately, while there is
     # someone watching. A stalled staging survey is exactly the loud failure we
     # want.
     #
-    # PRODUCTION STAYS "false" until CHAT_EVENTS_ENVELOPE_MISSING reads zero here
-    # for 24h. Then flip production.yaml — as its own reviewed diff.
+    # Production runs it "true" as well; a change to production.yaml stays its
+    # own reviewed diff, made only after this environment has shown the effect.
     #
     # Declared explicitly rather than left to config.go's default so turning it
     # on is a reviewable committed diff plus a rollout restart — never a

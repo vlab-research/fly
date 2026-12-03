@@ -15,6 +15,7 @@ psycopg = {extras = ["binary"], version = "^3.1.16"}
 pydantic = "1.10.10"
 minio = "^7.2.0"
 google-cloud-storage = "^2.14.0"
+isal = "^1.7"
 
 
 [tool.pytest.ini_options]
