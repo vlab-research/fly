@@ -13,9 +13,10 @@ import (
 )
 
 // WhatsAppClient sends messages via the WhatsApp Cloud API, or via Turn.io or
-// 360dialog for accounts whose provider is one of those. It mirrors MessengerClient: a configurable
-// baseURL (pointed at a mock in tests), a TokenStore for the per-phone-number
-// access token and provider, and a 30s HTTP client.
+// 360dialog for accounts whose provider is one of those. It mirrors
+// MessengerClient: a configurable baseURL (pointed at a mock in tests), a
+// TokenStore for the per-phone-number access token and provider, and a 30s
+// HTTP client.
 type WhatsAppClient struct {
 	baseURL    string
 	tokenStore TokenStore

@@ -142,8 +142,8 @@ func turnBodyError(resp turnResponse) (code int, message string, ok bool) {
 // Meta error code, so reportError, the in-worker retry codes and dean's blocked
 // sweep treat it exactly as they treat the same code from the Cloud API.
 //
-// A 429 is Turn's own per-number limit (rateLimitError). Other statuses are retriable by code (retriableCode) when the
-// body has one, else by HTTP status.
+// A 429 is Turn's own per-number limit (rateLimitError). Other statuses are
+// retriable by code (retriableCode) when the body has one, else by HTTP status.
 func classifyTurnError(status int, retryAfter time.Duration, body []byte, retriableCode func(int) bool) *PlatformError {
 	var resp turnResponse
 	code, message, hasCode := 0, "", false
