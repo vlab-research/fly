@@ -209,6 +209,20 @@ migration in the test DB:
 
 ## 3. Decisions the human must make
 
+**All six decided by the user on 2026-12-03:**
+
+| # | decision |
+|---|---|
+| D1 | **Flip production `STRICT_EVENT_ENVELOPE` now** (option a), while WhatsApp traffic is low. Done as a Phase 2.1 change, separate from Phase 3. |
+| D2 | **Flip 2.2 `SYNTHETIC_REQUIRE_CONVERSATION` once moviehouse et al. are verified** to send the triple at their current deploys. Separate from Phase 3. |
+| D3 | **3.2 before 3.1.** A successful `SET NOT NULL` is 3.1's gate. |
+| D4 | **A NULL row the backfill rule can attribute gets the derived account**, counted and reported; the sentinel pass does not abort on it. |
+| D5 | **Accept (a):** the ~54k `''` rows stop replaying after 3.1. Their users are dormant. |
+| D6 | **scribble writes `''` plus a log tag** (`MESSAGES_ACCOUNT_MISSING`). |
+
+The analysis that led to each decision follows, unchanged.
+
+
 **D1 — 2.1 / W3: flip production `STRICT_EVENT_ENVELOPE`? Not required for
 Phase 3. Your call.**
 
@@ -341,7 +355,7 @@ the exit code.
 
 | # | what | how (IaC) | gate to proceed | verify | rollback | window / est. |
 |---|---|---|---|---|---|---|
-| 0 | Human decisions D1–D6 | — | — | — | — | — |
+| 0 | Human decisions D1–D6 | **decided 2026-12-03** (§3) | — | — | — | — |
 | 1 | scribble `''` fallback (§4.1) | PR; bump scribble tag in `values/staging.yaml`, then `values/production.yaml`; `helm upgrade`; rollout | vstag: 24 h, no scribble restarts, `MESSAGES_ACCOUNT_MISSING` = 0 | `kubectl get pods` (restarts flat); recent-NULL probe §2.2 still 0 | previous image tag | any time; ~1 day incl. review |
 | 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
 | 3 | **Rehearse on vstag** (8,791 NULLs): dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
