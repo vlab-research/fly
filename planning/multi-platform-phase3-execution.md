@@ -381,7 +381,7 @@ the exit code.
 | 1 | scribble `''` fallback (§4.1) | PR; bump scribble tag in `values/staging.yaml`, then `values/production.yaml`; `helm upgrade`; rollout | vstag: 24 h, no scribble restarts, `MESSAGES_ACCOUNT_MISSING` = 0 | `kubectl get pods` (restarts flat); recent-NULL probe §2.2 still 0 | previous image tag | any time; ~1 day incl. review |
 | 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
 | 3 | **Rehearse on vstag** (8,791 NULLs) — **DONE 2026-12-03, passed (§5.2)**: dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
-| 4 | **vprod dry run = REMOVAL GATE**, exact | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
+| 4 | **vprod dry run = REMOVAL GATE**, exact — **DONE 2026-12-03: 54,960 NULL, derived 0 (§5.3)** | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
 | 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. `''` rows are identifiable by content, so they can be reverted to NULL if ever required | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
 | 6 | **3.2 migration** `ALTER TABLE chatroach.messages ALTER COLUMN account_id SET NOT NULL` | new `devops/migrations/39-*.sql`, applied by `kubectl exec` | step 5 verified; step 1 live in vprod ≥ 24 h; no other schema job on `messages` | `SHOW JOBS` (match a short prefix; descriptions truncate at 69 chars); `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL`; scribble-messages restarts flat | `ALTER ... DROP NOT NULL` (fast job) | off-peak; **~25–60 min** validation scan (est. from the 24.5 min full stats scan). A `23502` failure is safe: the column stays nullable |
 | 7 | Disarm the Job | `messagesSentinel.enabled: false`, `helm upgrade` | logs captured | Job `NotFound` | — | minutes |
@@ -512,6 +512,60 @@ so no insert has actually exercised the constraint there.
    `helm upgrade --dry-run=server ... | sed -n '/^MANIFEST:/,/^NOTES:/p'`.
 4. **Use one PR per key change.** Each was a values-only PR, merged in about a
    minute (netlify is the only check).
+
+### 5.3 Production P1 (removal gate), 2026-12-03: PASSED, derived = 0
+
+This ran early, at 17:59–18:22 UTC rather than off-peak. The main session made
+that call because P1 only reads. It ran under key `prod-gate-1`, image
+`backfill-v0.2.0`, on helm revision 704.
+
+- PR #254 enabled the Job. The `--dry-run=server` diff against revision 703
+  showed only the added Job.
+- The Job was then disarmed by the PR that records this section.
+- Logs, the Job YAML and `describe` are in `devops/backfill-logs/sentinel-vprod/`.
+
+| | |
+|---|---|
+| **null_found** | **54,960**, exactly the `SHOW STATISTICS` `null_count` (§2.2), which is therefore exact |
+| **derived (REMOVAL GATE)** | **0.** The backfill is complete and migration 26's gate passes. D4 has nothing to write |
+| no_account / bad_json | 54,944 / 16 |
+| by shape | `synthetic:external` (linksniffer clicks) 54,918 · `message_worker:message_sent` 21 · `<invalid-json>` 16 · `synthetic:machine_report` 5 |
+| wall clock | 22 min 04 s (17:59:56 → 18:22:00), one pod, 0 restarts |
+| per slice | median 1.07 s, p95 2.28 s, p99 2.94 s, max 7.54 s; sum 1,324 s. Faster than the 3.24 s/slice measured at peak in §2.3 |
+| NULLs per slice | 35–76, spread evenly over the keyspace |
+
+**Production impact: none observed.** Health was checked every 5 min:
+
+- Under-replicated and unavailable ranges stayed at 0/0.
+- No restarts of CRDB, scribble or replybot.
+- CRDB CPU per pod ran 0.3–0.75 cores, with gbv-cockroachdb-3 at ~1.0–1.2
+  (of 4) for the duration.
+- Kafka consumer lag (kminion) stayed within the hour-before baseline: at most
+  scribble-states 130 and scribble-messages 122 before the run, and 108 and 63
+  during it.
+
+**P2 size estimate for the live rewrite (no full scan).**
+
+- **Sample:** a single read of 8 spread slices (`AS OF SYSTEM TIME`, 5.7 s)
+  found 422 NULL rows, all `synthetic:external`, averaging **212 bytes** of
+  `content` (max 254).
+- **Content to rewrite:** 54,960 × ~212 B ≈ **12 MB**.
+- **Bounding the other 42 rows:** 21 `message_sent`, 16 invalid, 5
+  `machine_report`; even at vstag's 158 KB each they add ≤ 7 MB.
+- **Total:** rewriting both indexes at RF3 is ≈ 0.1 GB logical cluster-wide,
+  kept 25 h, before compression. Every node has ≥ 126 GB free. **Disk is not a
+  constraint for P3.**
+
+**P3 expectation.** P3 should take about as long as P1, ~22–25 min, since reads
+dominate. The writes are 54,960 rows in ~550 UPDATEs of 100 rows each, about
+54 per slice.
+
+**Next, not yet started:**
+1. **A human reviews these numbers** (runbook §5.1, "review").
+2. **P3** (live run, key `prod-sentinel-1`).
+3. **P4** (dry run, key `prod-gate-2`, must read 0).
+4. **P5** (migration 39). This one is gated on scribble v0.0.35 having been
+   live in vprod for 24 h, which it reaches at 2026-12-04 15:55 UTC.
 
 ---
 
