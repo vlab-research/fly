@@ -149,13 +149,17 @@ pointer. `USER_BLOCKED` and `RESTORE_STATE` set it too.
 
 | Migration | What | Applied in prod? |
 |---|---|---|
-| `26-messages-account.sql` | `messages.account_id` + `.platform`, new covering index, old index NOT VISIBLE | **No** |
-| `27-chat-log-account-scoped-key.sql` | `chat_log` PK gains `pageid` | **No** |
-| `28a-responses-account-scoped-key.sql` | `responses` PK gains `pageid` (old PK survives as a unique index) | **No** |
-| `28b-responses-drop-old-unique-index.sql` | drops that retained index; run only after scribble is deployed and verified | **No** |
+| `26-messages-account.sql` | `messages.account_id` + `.platform`, new covering index, old index NOT VISIBLE | **Yes** |
+| `27-chat-log-account-scoped-key.sql` | `chat_log` PK gains `pageid` | **Yes** |
+| `28a-responses-account-scoped-key.sql` | `responses` PK gains `pageid` (old PK survives as a unique index) | **Yes** |
+| `28b-responses-drop-old-unique-index.sql` | drops that retained index; run only after scribble is deployed and verified | **Yes** |
 
-Verified against `vprod` 2026-08-20: none of the columns exist, both PKs are still their
-original three columns.
+Verified against `vprod` 2026-12-03: `messages` has `account_id`/`platform` and
+`messages_userid_account_timestamp_idx`. The superseded index is gone (migration 19).
+`chat_log` PK is `(userid, timestamp, direction, pageid)`. `responses` PK is
+`(userid, timestamp, question_ref, pageid)`, and the old unique index is gone.
+The table read "No" until 2026-08-20; production applied these during Phase 1
+(`multi-platform-plan.md`).
 
 **Migration 26 deliberately does not change the `messages` primary key.** `hsh` is
 `fnv64a(content)` and the account is inside that blob in every shape, so `(hsh, userid)` is
@@ -175,7 +179,9 @@ runs the real `UPDATE` in a transaction and rolls it back.
 
 24 tests, mutation-checked. See `devops/backfill/README.md`.
 
-**Never run.** Not on staging, not on production.
+**Run to completion on production 2026-08-29** (5,351 batches, 106,931,189 rows). See
+`planning/backfill-in-cluster-job.md`. About 55k permanently unattributable rows remain
+NULL. Phase 3.2 handles them: `planning/multi-platform-phase3-execution.md`.
 
 ---
 
@@ -183,8 +189,8 @@ runs the real `UPDATE` in a transaction and rolls it back.
 
 | Item | State |
 |---|---|
-| **Run the backfill** | Written and tested, never executed anywhere. §5.2 steps S2 / P6. |
-| **`messages.account_id` → NOT NULL** | Needs a sentinel pass first. Full plan: **`planning/messages-account-not-null-todo.md`**. Do not start without reading it. |
+| **Run the backfill** | **Done** — production 2026-08-29, staging 2026-08-24. |
+| **`messages.account_id` → NOT NULL** | Needs a sentinel pass first. Spec: **`planning/messages-account-not-null-todo.md`**; runbook: **`planning/multi-platform-phase3-execution.md`**. |
 | **Migration 29** — drop the superseded `messages_userid_timestamp_idx` | Still unwritten; now wanted on staging for disk (§5.2 S3). Migration 26 makes it NOT VISIBLE; 29 comes after a clean soak, following migration 18's pattern on this table. |
 | **`platform` on `chat_log`** | Column lands in migration 26; **nothing writes it** — the chat_log producer is gone (§6). `responses.platform` IS populated, by `scribble/response.go` (commit `29403222`); verified live on staging 2026-08-22, 13 of 13 recent rows. |
 | **`pageid` → `account_id` rename** | Untouched, cosmetic, last. Two aliases would go: `chatbase.js`'s `states.pageid AS ...` and dean's join. |

@@ -78,6 +78,11 @@ the production backfill COMPLETED 2026-08-29 00:20:53 UTC** (5,351 batches,
 >    but it ships a read path against a table where 55k rows carry `''`. And 3.4's
 >    `pageid` → `account_id` rename inherits them.
 
+> **2026-12-03:** readiness check and runbook: `planning/multi-platform-phase3-execution.md`.
+> A 1/64 keyspace sample found 0 derivable NULL rows and extrapolates to ~53,800. The gate
+> is a ~164 GiB scan (not 399 GiB), runnable sliced `AS OF SYSTEM TIME` in ~55 min.
+> scribble must stop writing NULL before `SET NOT NULL`.
+
 Owner decision recorded: *"No SET NOT NULL yet, we'll do that after."*
 
 ## Why it is not just "run the backfill then SET NOT NULL"
