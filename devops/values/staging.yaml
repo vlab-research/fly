@@ -747,7 +747,7 @@ hermes:
     # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
     # [NO_CONVERSATION] with the poster, and produces nothing.
     #
-    # Staging turns it on before production, as the rehearsal. The synthetic
+    # Production runs it "true" as well; staging changes it first. The synthetic
     # posters are dean, dinersclub, exodus, linksniffer, message-worker, replybot
     # (grep BOTSERVER_URL in this file) and moviehouse, which posts from the
     # browser. All send the triple; linksniffer and moviehouse assume

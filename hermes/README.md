@@ -187,9 +187,12 @@ with "hermes could not derive it":
 | `[NO_CONVERSATION_MESSENGER]` | `account_id` not derivable from a Messenger webhook |
 | `[NO_CONVERSATION_WHATSAPP]` | `phone_number_id` empty on a WhatsApp webhook |
 
-**Do not turn the gate on yet.** Two of the six synthetic posters — `linksniffer` and
-`exodus` — do not send the triple. See `documentation/event-envelope.md` for why
-linksniffer cannot without a change to how replybot builds webview URLs.
+**The gate is on in both environments** (vstag and vprod, 2026-12-03 —
+`planning/multi-platform-plan.md` Phase 2.2). All seven synthetic posters (dean, dinersclub,
+exodus, linksniffer, message-worker, replybot, moviehouse) send the triple, so
+`[NO_CONVERSATION]` should read zero; any line is a dropped event and names its poster. The
+gate checks presence only: linksniffer and moviehouse assume `messenger` for a legacy URL
+with no platform, and a wrong platform passes.
 
 ## Test Layout
 

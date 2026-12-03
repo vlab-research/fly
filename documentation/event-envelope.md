@@ -443,9 +443,11 @@ A missing `account_id` or `platform` is 400 **only when the gate is on**:
 | absent, or anything but `true`/`1` (default) | accept, stamp what derives, log the gap |
 | `true` or `1` (case-insensitive) | 400, produce nothing |
 
-The variable is declared explicitly as `"false"` in both `devops/values/production.yaml`
-and `devops/values/staging.yaml`, so turning it on is an edit to a committed file plus a
-rollout restart — never a `kubectl set env` against live state.
+The variable is declared explicitly in both `devops/values/production.yaml` and
+`devops/values/staging.yaml`, so changing it is an edit to a committed file plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it `"true"`**
+since 2026-12-03 (`planning/multi-platform-plan.md` Phase 2.2): every step below is done.
+It is a presence gate — a fully stamped event with the *wrong* platform still passes.
 
 ### Rollout order is not optional
 

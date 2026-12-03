@@ -405,9 +405,10 @@ guaranteed. **This is safe**: replybot stamps the canonical `vlab_*` params alon
 their legacy aliases (`userId`, `pageId`), so moviehouse always finds the right values
 regardless of deploy order.
 
-**`SYNTHETIC_REQUIRE_CONVERSATION` must stay off until surveys are migrated.**
-Turning it on earlier 400s every moviehouse event and kills video tracking outright.
-That gate is what unblocks the migration — see `../documentation/event-envelope.md`.
+**`SYNTHETIC_REQUIRE_CONVERSATION` is on** (both environments, 2026-12-03). moviehouse
+always sends a platform — the URL's, or the assumed `messenger` — so only a URL with no
+account id, or an unrecognised platform value, loses its events (hermes 400s them with
+`[NO_CONVERSATION]`). See `../documentation/event-envelope.md`.
 
 ## See also
 

@@ -580,14 +580,12 @@ differences: an empty replay is also reachable with a perfectly current archive 
 named the wrong account, and this path has **no memoization at all** (the write is refused too),
 so it re-scans up to `STATE_STORE_LIMIT` rows on *every* event rather than once per TTL.
 
-**The canary cannot read zero today, and that is expected.** `moviehouse` is a **seventh**
-synthetic poster — a browser, so it is invisible to the `BOTSERVER_URL` grep that enumerates the
-other six. `moviehouse/src/script.js` POSTs `{ user, page, data, event }` to hermes' public
-ingress with **no `platform`**, for every video event and for a heartbeat every 30 s. So every
-moviehouse event takes this path by design, and it must be subtracted before the tag is read as
-a rollout signal. It also means flipping `SYNTHETIC_REQUIRE_CONVERSATION` on would 400 every
-moviehouse event and kill video tracking — moviehouse has to send `account_id` and `platform`
-first, and it deploys from Netlify rather than the cluster.
+**`moviehouse` is a seventh synthetic poster** — a browser, so it is invisible to the
+`BOTSERVER_URL` grep that enumerates the other six. It POSTs to hermes' public ingress for every
+video event and a heartbeat every 30 s, and sends `account_id` and `platform` (assuming
+`messenger` when the URL has none), so its events do not take this path. hermes' gate
+(`SYNTHETIC_REQUIRE_CONVERSATION`, on since 2026-12-03) rejects any synthetic event that
+lacks either.
 
 **A component counts only if it is a non-empty string.** An empty string is a poisoned cache
 key rather than a name — the same rule hermes applies when stamping
