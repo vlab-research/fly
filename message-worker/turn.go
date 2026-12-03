@@ -2,7 +2,6 @@ package messageworker
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -19,11 +18,6 @@ import (
 
 const DefaultTurnBaseURL = "https://whatsapp.turn.io"
 
-// ErrTurnMediaHandle is returned for a media message addressed by a media id on
-// a Turn account. Our cached media ids (media_handle) are Meta Cloud API ids,
-// which Turn cannot resolve; Turn needs ids from its own /v1/media upload.
-var ErrTurnMediaHandle = errors.New("media id cannot be sent through Turn: cached media ids are Meta-scoped and Turn media upload is not implemented")
-
 // turnSendRequest is the /v1/messages body: the Cloud API body without
 // messaging_product, which no Turn example carries.
 type turnSendRequest struct {
@@ -37,32 +31,11 @@ func turnMessagesURL(baseURL string) string {
 }
 
 func buildTurnSendBody(to string, msg types.WhatsAppMessage) ([]byte, error) {
-	if err := checkTurnSendable(msg); err != nil {
-		return nil, err
-	}
 	return json.Marshal(turnSendRequest{
 		RecipientType:   "individual",
 		To:              to,
 		WhatsAppMessage: msg,
 	})
-}
-
-// checkTurnSendable refuses messages that would send something Turn cannot
-// resolve. Media by link passes; see the decisions log in
-// planning/turn-integration.md for why that is an open assumption.
-func checkTurnSendable(msg types.WhatsAppMessage) error {
-	media := []struct {
-		kind  string
-		media *types.WhatsAppMedia
-	}{
-		{"image", msg.Image}, {"video", msg.Video}, {"audio", msg.Audio}, {"document", msg.Document},
-	}
-	for _, m := range media {
-		if m.media != nil && m.media.ID != "" {
-			return fmt.Errorf("%w (%s id %s)", ErrTurnMediaHandle, m.kind, m.media.ID)
-		}
-	}
-	return nil
 }
 
 // parseRetryAfter reads an HTTP Retry-After value: delay-seconds (what Turn

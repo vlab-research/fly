@@ -210,8 +210,8 @@ func (c *WhatsAppClient) parseHTTPError(statusCode int, body []byte) *PlatformEr
 // sendTurn sends through Turn's POST /v1/messages. Turn identifies the sending
 // number by the token, so the account id is used only to pace.
 //
-// Errors that are not *PlatformError (no Turn URL configured, a Meta media id)
-// are our own misconfiguration rather than the participant's: reportError tags
+// Errors that are not *PlatformError (no Turn URL configured) are our own
+// misconfiguration rather than the participant's: reportError tags
 // them STATE_ACTIONS, so the conversation goes to ERROR, not BLOCKED.
 func (c *WhatsAppClient) sendTurn(ctx context.Context, platformAccountID, token, userID string, msg types.WhatsAppMessage) (*SendMessageResponse, error) {
 	if c.turnBaseURL == "" || c.turnPacer == nil {

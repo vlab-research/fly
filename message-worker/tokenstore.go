@@ -48,16 +48,15 @@ type Account struct {
 // names an API this worker cannot send through.
 var ErrUnknownProvider = fmt.Errorf("unknown messaging provider")
 
-// ParseProvider maps credentials.details.provider to a Provider. Absent means
-// Meta, which is every account that predates the field.
+// ParseProvider maps credentials.details.provider to a Provider. It is the one
+// spelling shared with dashboard-server (testdata/provider/provider-spellings.json).
+// Absent means Meta, which is every account that predates the field.
 func ParseProvider(raw string) (Provider, error) {
-	switch raw {
-	case "", string(ProviderMeta):
+	switch Provider(raw) {
+	case "", ProviderMeta:
 		return ProviderMeta, nil
-	case string(ProviderTurn):
-		return ProviderTurn, nil
-	case string(ProviderD360):
-		return ProviderD360, nil
+	case ProviderTurn, ProviderD360:
+		return Provider(raw), nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnknownProvider, raw)
 	}

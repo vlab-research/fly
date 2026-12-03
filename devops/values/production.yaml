@@ -20,6 +20,17 @@ exporterTopic: &exportertopic "vlab-exports"
 chatLogTopic: &chatlogtopic "vlab-prod-chat-log"
 commandsTopic: &commandstopic "vlab-prod-commands"
 
+# How each messaging provider addresses media (documentation/media.md,
+# planning/provider-media-build.md). ONE copy, aliased into message-worker.env
+# and dashboard.env (which the media reconciler CronJob reuses) as
+# MEDIA_PROVIDERS. modes: "handle" sends a cached id that provider issued,
+# "link" sends the public URL; handle-only means a miss fails the send to ERROR
+# for dean to retry once the reconciler has uploaded. handle_ttl is read by
+# dashboard-server only; absent means the platform's own TTL (Meta: Messenger
+# 90d, WhatsApp 30d). Turn and 360dialog values are live-probe assumptions
+# (planning/provider-media.md §8).
+mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"modes":["handle"],"handle_ttl":"30d"},"360dialog":{"modes":["link"],"handle_ttl":"30d"}}'
+
 # NOTE ON THE -wa SUFFIX. documentation/staging-tagging-and-deploy.md says a
 # -wa tag must never appear in this file, because the suffix is the guardrail
 # against promoting untested WhatsApp work. That rule was DELIBERATELY suspended
@@ -833,6 +844,9 @@ dashboard:
       # throws at boot on any other value rather than silently writing objects
       # the proxy can never serve.
       value: 'a/'
+    - name: MEDIA_PROVIDERS
+      # The shared mediaProviders value at the top of this file.
+      value: *mediaproviders
     - name: MEDIA_PUBLIC_BASE
       # The origin a researcher pastes into a survey. A SEPARATE ORIGIN from
       # fly.vlab.digital by design (§4.6), so an uploaded HTML/SVG has no
@@ -1439,16 +1453,12 @@ message-worker:
     # schedule instead.
     value: "131056"
 
-  # ---- Media handle layer (planning/media-abstraction.md §8.5, §9.2) --------
-  # When off, the worker never queries media_handle: legacy attachment_id
-  # passthrough, everything else by URL. Every message under this flag has a URL
-  # fallback beneath it (§13), so rollback is this line back to "false" plus a
-  # rollout restart, with no state to unwind.
-  #
-  # Note there is no per-account gate — this is a single boolean read at worker
-  # startup, so enablement is all-or-nothing for the namespace.
-  - name: MEDIA_HANDLE_USE
-    value: "true"
+  # ---- Media: per-provider modes (documentation/media.md) ------------------
+  # The shared mediaProviders value at the top of this file. Rollback for one
+  # provider is its modes set to ["link"] there, plus a helm upgrade and a
+  # rollout restart of message-worker and dashboard.
+  - name: MEDIA_PROVIDERS
+    value: *mediaproviders
 
 # media-proxy — the sole public read path for media assets (§4.4).
 #

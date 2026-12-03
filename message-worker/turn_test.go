@@ -77,19 +77,13 @@ func TestBuildTurnSendBody(t *testing.T) {
 	}
 }
 
-func TestBuildTurnSendBody_RefusesMetaMediaIDs(t *testing.T) {
-	for name, msg := range map[string]types.WhatsAppMessage{
-		"image":    {Type: "image", Image: &types.WhatsAppMedia{ID: "meta-1"}},
-		"video":    {Type: "video", Video: &types.WhatsAppMedia{ID: "meta-1"}},
-		"audio":    {Type: "audio", Audio: &types.WhatsAppMedia{ID: "meta-1"}},
-		"document": {Type: "document", Document: &types.WhatsAppMedia{ID: "meta-1", Filename: "f.pdf"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := buildTurnSendBody("27123", msg)
-			require.ErrorIs(t, err, ErrTurnMediaHandle)
-			assert.False(t, IsPlatformError(err), "a Meta id on Turn is our misconfiguration, not the participant's")
-		})
-	}
+// A media id reaching the Turn path was looked up for provider turn, so it is
+// sent as is.
+func TestBuildTurnSendBody_MediaByID(t *testing.T) {
+	msg := types.WhatsAppMessage{Type: "image", Image: &types.WhatsAppMedia{ID: "turn-media-1"}}
+	body, err := buildTurnSendBody("27123", msg)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"recipient_type":"individual","to":"27123","type":"image","image":{"id":"turn-media-1"}}`, string(body))
 }
 
 func TestParseRetryAfter(t *testing.T) {
@@ -436,18 +430,6 @@ func TestTurnSend_429IsRetriedAfterRetryAfter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, attempts)
 	assert.GreaterOrEqual(t, time.Since(start), time.Second)
-}
-
-func TestTurnSend_MetaMediaIDFailsLoudWithoutCallingTurn(t *testing.T) {
-	srv := newTurnServer(turnOK)
-	defer srv.server.Close()
-
-	msg := types.WhatsAppMessage{Type: "image", Image: &types.WhatsAppMedia{ID: "1234567890"}}
-	_, err := newTurnClient(srv.server.URL).SendMessage(context.Background(), "WA_TURN", "27123", msg, nil)
-	require.ErrorIs(t, err, ErrTurnMediaHandle)
-	assert.False(t, IsPlatformError(err))
-	assert.False(t, IsRetriable(err))
-	assert.Empty(t, srv.reqs)
 }
 
 func TestTurnSend_NotConfiguredFailsLoud(t *testing.T) {

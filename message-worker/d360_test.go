@@ -370,51 +370,6 @@ func TestWorker_D360InsufficientBalanceReportsStateActions(t *testing.T) {
 	assert.Zero(t, report.Error.Code)
 }
 
-func TestLinkOnlyProvider(t *testing.T) {
-	assert.True(t, linkOnlyProvider(ProviderD360))
-	assert.False(t, linkOnlyProvider(ProviderMeta))
-	assert.False(t, linkOnlyProvider(ProviderTurn))
-}
-
-type stubAccounts struct {
-	account Account
-	err     error
-}
-
-func (s stubAccounts) GetAccount(ctx context.Context, platform, platformAccountID string) (Account, error) {
-	return s.account, s.err
-}
-
-func TestResolveMedia_D360AccountSkipsHandleLookupAndSendsByLink(t *testing.T) {
-	store := &stubMediaStore{handle: &types.MediaHandle{PlatformMediaID: "platform_media_123"}}
-	sender := &capturingMessageSender{}
-	w := newMediaWorker(t, sender, store, true).WithAccounts(stubAccounts{account: Account{Token: "k", Provider: ProviderD360}})
-
-	require.NoError(t, w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL)))
-	assert.Zero(t, store.calls, "no handle lookup for a 360dialog account")
-	msg := sender.lastMessage.(types.WhatsAppMessage)
-	require.NotNil(t, msg.Image)
-	assert.Equal(t, testAssetURL, msg.Image.Link)
-	assert.Empty(t, msg.Image.ID)
-}
-
-func TestResolveMedia_MetaAccountStillSendsByID(t *testing.T) {
-	for name, accounts := range map[string]AccountLookup{
-		"meta account":         stubAccounts{account: Account{Token: "k", Provider: ProviderMeta}},
-		"account lookup fails": stubAccounts{err: errors.New("db down")},
-	} {
-		t.Run(name, func(t *testing.T) {
-			store := &stubMediaStore{handle: &types.MediaHandle{PlatformMediaID: "platform_media_123"}}
-			sender := &capturingMessageSender{}
-			w := newMediaWorker(t, sender, store, true).WithAccounts(accounts)
-
-			require.NoError(t, w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL)))
-			assert.Equal(t, 1, store.calls)
-			assert.Equal(t, "platform_media_123", sender.lastMessage.(types.WhatsAppMessage).Image.ID)
-		})
-	}
-}
-
 // ---- config -----------------------------------------------------------------
 
 func TestLoadConfig_D360DefaultsAndValidation(t *testing.T) {
