@@ -380,7 +380,7 @@ the exit code.
 | 0 | Human decisions D1–D6 | **decided 2026-12-03** (§3) | — | — | — | — |
 | 1 | scribble `''` fallback (§4.1) | PR; bump scribble tag in `values/staging.yaml`, then `values/production.yaml`; `helm upgrade`; rollout | vstag: 24 h, no scribble restarts, `MESSAGES_ACCOUNT_MISSING` = 0 | `kubectl get pods` (restarts flat); recent-NULL probe §2.2 still 0 | previous image tag | any time; ~1 day incl. review |
 | 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
-| 3 | **Rehearse on vstag** (8,791 NULLs): dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
+| 3 | **Rehearse on vstag** (8,791 NULLs) — **DONE 2026-12-03, passed (§5.2)**: dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
 | 4 | **vprod dry run = REMOVAL GATE**, exact | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
 | 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. `''` rows are identifiable by content, so they can be reverted to NULL if ever required | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
 | 6 | **3.2 migration** `ALTER TABLE chatroach.messages ALTER COLUMN account_id SET NOT NULL` | new `devops/migrations/39-*.sql`, applied by `kubectl exec` | step 5 verified; step 1 live in vprod ≥ 24 h; no other schema job on `messages` | `SHOW JOBS` (match a short prefix; descriptions truncate at 69 chars); `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL`; scribble-messages restarts flat | `ALTER ... DROP NOT NULL` (fast job) | off-peak; **~25–60 min** validation scan (est. from the 24.5 min full stats scan). A `23502` failure is safe: the column stays nullable |
@@ -410,7 +410,8 @@ the sentinel Job:
 
 ```bash
 helm --kube-context gke_toixotoixo_europe-west1-b_toixo -n vprod get manifest gbv > /tmp/live.yaml
-helm template gbv devops/vlab -f devops/values/production.yaml -n vprod > /tmp/new.yaml
+helm --kube-context gke_toixotoixo_europe-west1-b_toixo upgrade gbv devops/vlab -f devops/values/production.yaml -n vprod --dry-run=server \
+  | sed -n '/^MANIFEST:/,/^NOTES:/p' | sed '1d;/^NOTES:/d' > /tmp/new.yaml
 diff <(grep -v '^\s*#' /tmp/live.yaml) <(grep -v '^\s*#' /tmp/new.yaml)
 ```
 
@@ -452,17 +453,65 @@ are identifiable (`account_id = ''`; no producer writes `''` before the scribble
 fallback, and that logs `MESSAGES_ACCOUNT_MISSING`), so they can be set back to
 NULL if that were ever needed. P5: `ALTER TABLE chatroach.messages ALTER COLUMN account_id DROP NOT NULL`.
 
-**Staging rehearsal: NOT YET RUN.** It is blocked on merging PR #243 and
-publishing `backfill-v0.2.0`. When it runs, use the same steps on vstag with keys
-`stag-gate-1`, `stag-sentinel-1` and `stag-gate-2`, and record the counts here.
-On vstag, measured read-only on 2026-12-03:
+### 5.2 Staging rehearsal (vstag), 2026-12-03: PASSED
 
-- 8,791 NULL rows holding 1.39 GB of `content`.
-- 1.54 GB free on a 4.9 GB PVC.
-- Compression of ~6.7x (17.0 GB live in 2.55 GB).
+This followed §5.1 exactly, with image `backfill-v0.2.0` (built from the #243
+merge, 5cc7613c). Each step was one values PR merged to `main`, then a
+`helm upgrade`. Before each upgrade, `helm upgrade --dry-run=server` from a
+clean `origin/main` checkout was diffed against `helm get manifest`, and the
+only change every time was the sentinel Job. The PRs were #249 (gate-1),
+#250 (sentinel), #251 (gate-2) and #252 (disarm). Logs and Job YAML are in
+`devops/backfill-logs/sentinel-vstag/`.
 
-The live run should therefore add about 0.4 GB, held for 4 h. Watch `df` during
-the run.
+| step | key | result | wall clock | per slice (median / max) |
+|---|---|---|---|---|
+| gate 1 (dry) | `stag-gate-1` | null_found **8,791**: derived **0**, no_account 8,791, bad_json 0. By shape: `synthetic:machine_report` 8,790, `message_worker:message_sent` 1 | 4 min 02 s | 0.23 s / 0.55 s |
+| sentinel (live) | `stag-sentinel-1` | written **8,791**, derived 0, 0 restarts. Afterwards: 0 NULL, 8,791 `''` | 7 min 40 s | 0.40 s / 2.64 s |
+| gate 2 (dry) | `stag-gate-2` | null_found **0** | 45 s | — |
+| disarm | `enabled: false` | Job pruned (revision 137) | — | — |
+| migration 39 | `kubectl exec ... < devops/migrations/gated/39-messages-account-not-null.sql` | schema job **succeeded**; `account_id VARCHAR NOT NULL` | 26 s | — |
+
+**Disk.** Before the live run, 1,477 MB was free on a 4,956 MB PVC. Afterwards
+1,428 MB was free, and the low point during the run was 1,428 MB. That is about
+50 MB for 1.39 GB of rewritten `content`. The 0.4 GB estimate in §4.2 was 8x
+pessimistic, because these rows compress far better than the store's average.
+
+**scribble after the migration.** All four pods (v0.0.35, with the `''`
+fallback) stayed Running with 0 restarts. There were no 23502, not-null,
+`MESSAGES_ACCOUNT_MISSING` or fatal log lines. Only `chatroach` (scribble) has
+INSERT on `messages`, no test workload runs in vstag, and every CI suite uses
+its own database. **But vstag has had no message traffic since 2026-10-29**,
+so no insert has actually exercised the constraint there.
+
+**Where staging does not predict production:**
+- **The population is different.** vstag's NULL rows are `machine_report`
+  synthetic events, ~158 KB each. Production's (§2.3 sample) are linksniffer
+  clicks, which are small. Rewrite cost and disk will be far lower per row on
+  production.
+- **Read cost scales with rows scanned, not with NULLs.** gate 2 found nothing
+  and still took 45 s for 163k rows. Gate 1 cost more because the rule
+  evaluated 1.39 GB of NULL-row JSON. Production stays at ~3.2 s/slice ≈ 55 min,
+  as measured.
+- **Migration 39** took 26 s for ~5.8 GB per copy on one node. Production's
+  ~164 GiB primary is ~28x that, which suggests ~12 min if the scan scales
+  linearly. Keep the 25–60 min window.
+
+**Changes to make before the production run:**
+1. **Drop P2's full-scan size query.** It is a ~164 GiB scan to answer a
+   question the sample already answers: production's NULL rows are small
+   linksniffer clicks. Instead, estimate from P1's by-shape counts and the
+   vstag ratio. Better still, add `sum(length(content))` to the dry run's
+   per-shape output, which is cheap because the rows are already being read.
+2. **Exercise the constraint before relying on it.** After applying 39 on
+   vprod, watch `scribble-messages` restarts and 23502 for at least an hour
+   under real traffic. The vstag rehearsal could not test this. Alternatively,
+   push one synthetic event through vstag first.
+3. **Diff with `--dry-run=server`, not `helm template`.** Offline rendering
+   shows false differences (a random redis password and its checksum,
+   CronJob API versions, hooks). The §5.1 snippet should use
+   `helm upgrade --dry-run=server ... | sed -n '/^MANIFEST:/,/^NOTES:/p'`.
+4. **Use one PR per key change.** Each was a values-only PR, merged in about a
+   minute (netlify is the only check).
 
 ---
 

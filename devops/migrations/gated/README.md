@@ -11,6 +11,6 @@ as its header says.
 Each file's header names its gate: the change that moves it to the top level.
 Keep the number when it moves.
 
-| file | gate |
-|---|---|
-| `39-messages-account-not-null.sql` | the Phase 3.1 change that stops five test suites inserting NULL `messages.account_id` (`planning/multi-platform-phase3-execution.md` §2.6) |
+| file | gate | applied to |
+|---|---|---|
+| `39-messages-account-not-null.sql` | the Phase 3.1 change that stops five test suites inserting NULL `messages.account_id` (`planning/multi-platform-phase3-execution.md` §2.6) | vstag (2026-12-03). Not vprod |
