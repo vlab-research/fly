@@ -367,6 +367,19 @@ A key that records a finished run prints its stored summary and exits. **Use a
 new key for each run**: the first dry run, the live run and the confirming dry
 run are three keys.
 
+### Measured on vstag (2026-12-03)
+
+The staging rehearsal is in `planning/multi-platform-phase3-execution.md` §5.2,
+with logs in `devops/backfill-logs/sentinel-vstag/`. In short:
+
+| run | result | time |
+|---|---|---|
+| dry run | 8,791 NULL rows, 0 derived | 4 min |
+| live run | 8,791 rows written, ~50 MB of disk | 7.7 min |
+| second dry run | 0 NULL rows | 45 s |
+
+Read time follows the rows scanned plus the JSON evaluated on the NULL rows.
+
 ### Flags
 
 | Flag | Default | |
