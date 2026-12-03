@@ -4,7 +4,8 @@ A WhatsApp number can be connected through 360dialog instead of Meta's Cloud
 API. As with Turn (`documentation/turn-whatsapp.md`), a 360dialog number is an
 ordinary WhatsApp account to everything past the two edges: platform
 `whatsapp`, conversation identity `(whatsapp, account_id, user_id)`. Only hermes
-(inbound), message-worker (outbound) and, later, dashboard-server know the
+(inbound), message-worker (outbound) and dashboard-server (health, templates,
+connecting a number: `documentation/360dialog-dashboard.md`) know the
 provider. Everything that leaves them is Meta-shaped, error codes included.
 
 Design, open assumptions and the provider-move runbook:
@@ -62,8 +63,7 @@ Configuration lives in `devops/values/{staging,production}.yaml` under
 
 ## Not covered yet
 
-Message templates, the WhatsApp health tool, number registration and media
-pre-upload still talk to Meta's Graph API (phases 5 to 7 of the plan). Media
+Media pre-upload still talks to Meta's Graph API (phase 7 of the plan). Media
 fan-out and the reconciler try Graph with the 360dialog key and log a failure
 per asset, as for Turn (`documentation/media.md`).
 

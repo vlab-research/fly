@@ -5,8 +5,8 @@ WhatsApp number is reached through (`planning/provider-scaling.md`, "Where
 providers live"). This page covers what it does per provider: health,
 registration, message templates, and connecting a 360dialog number from its API
 key. Sending and receiving are message-worker's and hermes' (see
-`documentation/turn-whatsapp.md` and the 360dialog plan,
-`planning/360dialog-integration.md`).
+`documentation/360dialog-whatsapp.md` and `documentation/turn-whatsapp.md`;
+design in `planning/360dialog-integration.md`).
 
 ## The account and its provider
 
