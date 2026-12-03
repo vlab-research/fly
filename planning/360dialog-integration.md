@@ -516,9 +516,9 @@ Built as designed, with these differences:
   `providerError`) and `code`. The shared rule is the 429 one,
   `rateLimitError` in `message-worker/provider_errors.go`; `turnRateLimitCode`
   became `throughputLimitCode`.
-- Pacing: `D360_RATE_PER_MINUTE` exists, defaulting to `0` (unpaced). The
-  2026-11-30 decision (no pacer in the first pass) holds by default; the value
-  is there so pacing can be turned on from the values file if 429s show up.
+- Pacing: none. `D360_RATE_PER_MINUTE` and the pacer were removed on
+  2026-12-03; a 429 is retried on the jittered backoff ladder
+  (`message-worker/README.md` "Provider rate limits").
 - Media: the interim link rule is `message-worker/media_link_only.go`
   (`Worker.WithAccounts`, one guard line in `resolveMedia`). Delete it with
   `provider-media.md` §9 phase 4.
@@ -594,8 +594,8 @@ derived-token decision: there is no `hermes-360dialog` secret,
   template `dashboard-server/.env-provider-webhook-example`, read by hermes and
   dashboard-server; rows in `documentation/secrets.md`.
 - Values in both `staging.yaml` and `production.yaml`: message-worker
-  `TURN_BASE_URL`, `TURN_RATE_PER_MINUTE`, `D360_BASE_URL`,
-  `D360_RATE_PER_MINUTE` (`"0"`, unpaced); dashboard `D360_BASE_URL`,
+  `TURN_BASE_URL`, `D360_BASE_URL` (the `_RATE_PER_MINUTE` values were
+  removed with the pacer on 2026-12-03); dashboard `D360_BASE_URL`,
   `PROVIDER_WEBHOOK_BASE_URL`, `PROVIDER_WEBHOOK_TOKEN_KEY` (secretKeyRef,
   optional); hermes `PROVIDER_WEBHOOK_TOKEN_KEY` (same). All inert until a
   `credentials` row carries a provider; with the key unset hermes answers 503

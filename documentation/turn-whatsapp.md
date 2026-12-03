@@ -76,8 +76,10 @@ Changing `account_id` later starts new conversations for everyone, because
 - 429 is always retried, waiting at least `Retry-After`. A 429 still failing after
   the retry budget is reported as 130429, which dean's blocked sweep retries.
   The rule is shared with 360dialog (`documentation/360dialog-whatsapp.md`).
-- Each Turn number is paced to `TURN_RATE_PER_MINUTE` sends per replica (default
-  60, Turn's default limit). A paced send holds a worker from the shared pool.
+- There is no client-side pacing. Turn's per-number limit (default 60 calls a
+  minute) is enforced by Turn's 429, retried on the worker's jittered backoff
+  ladder like any retriable error (`message-worker/README.md`, "Provider rate
+  limits").
 - Media goes by handle only (`MEDIA_PROVIDERS` `turn.modes = ["handle"]`).
   dashboard-server uploads each asset through Turn's `POST /v1/media` (fan-out
   on upload, the hourly reconciler, and a one-account reconcile as soon as the
@@ -123,8 +125,9 @@ pre-upload goes through Turn's `/v1/media` (`documentation/media.md`).
    hermes' host for partner webhooks, which serves only `/turn` and
    `/360dialog`. Turn's own HMAC secret for the webhook can be left as Turn
    generates it; hermes does not use it.
-5. Ask Turn to raise the number's API limit, then raise `TURN_RATE_PER_MINUTE`
-   in `devops/values/<env>.yaml` to match.
+5. Ask Turn to raise the number's API limit before a busy study: at the default
+   60/min, bursts above it are absorbed by 429 retries, and a send still refused
+   after the retry budget is BLOCKED (130429) until dean's sweep retries it.
 
 Rotating the Turn token: rerun step 2 with `--update` and the new token. Moving
 a live number to or from Turn: `documentation/360dialog-whatsapp.md`, "Moving a

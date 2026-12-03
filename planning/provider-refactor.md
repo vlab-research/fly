@@ -49,7 +49,8 @@ as one table per service rather than one `if provider ===` per call site.
 ## Not done, and why
 - N8 (token not bound to provider): note only in the review; no change.
 - N8b (jitter on unpaced 360dialog 429s): recorded decision in
-  `provider-scaling.md`; left as is.
+  `provider-scaling.md`; left as is here. Done later (2026-12-03): every
+  retry is jittered and the pacer is gone (`turn-integration.md` decisions log).
 - N10 (onboarding script): handled by the onboarding task.
 
 ## Outcome (done)

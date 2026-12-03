@@ -13,7 +13,7 @@ This is a production Go service that processes message-sending and thread-contro
 **Key Features:**
 - Kafka-driven, event-sourced architecture
 - Multiple message routing paths by command type
-- Retry logic with exponential backoff (100ms → 200ms → 400ms)
+- Retry logic with jittered exponential backoff (100ms → 200ms → 400ms, each drawn between half and all)
 - Token caching from PostgreSQL
 - Error classification (platform vs non-platform) for proper state transitions
 - Comprehensive test coverage with native and handoff tests
@@ -44,7 +44,7 @@ message-worker/
 ├── translator.go        # Messenger translation
 ├── translator_whatsapp.go  # WhatsApp translation
 ├── translator_instagram.go # Instagram translation
-├── retry.go             # Retry logic with exponential backoff
+├── retry.go             # Retry logic with jittered exponential backoff
 ├── tokenstore.go        # Token storage/caching
 ├── kafka.go             # Kafka producer
 ├── stub_clients.go      # Stub implementations for unimplemented platforms
@@ -586,8 +586,7 @@ docs: `documentation/turn-whatsapp.md`, `documentation/360dialog-whatsapp.md`.
 everything that differs between providers; `WhatsAppClient.SendMessage`
 (`whatsapp_client.go`) and `parseSendResponse` (`provider_errors.go`) are
 shared. The send looks the account's provider up **after** the token lookup and
-type check, builds the body, waits for the provider's pacer (if any), POSTs,
-and classifies the answer.
+type check, builds the body, POSTs, and classifies the answer.
 
 | | Meta (default) | Turn (`turn`) | 360dialog (`360dialog`) |
 |---|---|---|---|
@@ -595,14 +594,13 @@ and classifies the answer.
 | Auth | `Bearer <access_token>` | `Bearer <access_token>` (Turn API token) | `D360-API-KEY: <access_token>` |
 | Body | Cloud API body (`buildCloudSendBody`) | the same **without** `messaging_product` | the Cloud API body |
 | Error body | Graph `{"error":{code,message}}` | Graph, or on-prem `{"errors":[{code,title,details}]}` | `{"error":"<string>"}`, `{"code":"insufficient_balance",...}`, or Graph |
-| Pacing | none | `TURN_RATE_PER_MINUTE` (default 60, must be > 0) | `D360_RATE_PER_MINUTE` (default 0 = unpaced) |
 | 429 | classified like any status | own per-number limit, retried after `Retry-After` | same as Turn |
 
-A partner's config is read generically (`loadProviderConfigs` in `config.go`)
-from `<PREFIX>_BASE_URL` and `<PREFIX>_RATE_PER_MINUTE`, the prefix and
-defaults coming from its table entry, into `Config.Providers`; `main.go` passes
-that to `WithProviders`. `NewWhatsAppClient` starts every provider at its
-defaults, so there is no "provider not configured" state.
+A partner's API root is read generically (`LoadConfigFromEnv` in `config.go`)
+from `<PREFIX>_BASE_URL`, the prefix and default coming from its table entry,
+into `Config.Providers`; `main.go` passes that to `WithProviders`.
+`NewWhatsAppClient` starts every provider at its default, so there is no
+"provider not configured" state.
 
 **Adding a provider** is one `waProviders` entry, its spelling in
 `ParseProvider` (`tokenstore.go`) and `testdata/provider/provider-spellings.json`,
@@ -632,20 +630,29 @@ on-prem `errors[]`, a raw top-level `code`). Then:
 - anything else falls back to the HTTP status (`isRetriableHTTPStatus`: 5xx,
   408 and 429 retriable, other 4xx not).
 
-**Retry-After.** `RetryWithBackoff` waits `max(backoff, RetryAfter)` — not
-capped by `MAX_BACKOFF_MS`, bounded by `MAX_RETRY_ELAPSED` (a Retry-After that
-would overrun the budget ends the retries instead), and capped at 5 minutes
-when `MAX_RETRY_ELAPSED` is unset. Meta errors never set `RetryAfter`, so Meta
-retry timing is unchanged.
+**Jitter and Retry-After.** `RetryWithBackoff` (`retry.go`, every platform and
+provider) waits `max(jittered backoff, RetryAfter)`. The ladder delay
+(`INITIAL_BACKOFF_MS` doubling to `MAX_BACKOFF_MS`) is drawn uniformly between
+half and all of its value ("equal jitter"), so senders that failed together —
+many workers hitting one number's limit at once — do not retry in lockstep.
+Half is kept rather than drawing from zero ("full jitter") so the ladder still
+grows and the attempt count needed to span `MAX_RETRY_ELAPSED` stays
+predictable (the values files size `MAX_RETRY_ATTEMPTS` against the all-halves
+case). A `Retry-After` is a floor and is not jittered — not capped by
+`MAX_BACKOFF_MS`, bounded by `MAX_RETRY_ELAPSED` (a Retry-After that would
+overrun the budget ends the retries instead), and capped at 5 minutes when
+`MAX_RETRY_ELAPSED` is unset. Meta errors never set `RetryAfter`.
 
-**Pacing.** `pacer.go`: each paced number gets its rate spaced evenly with no
-burst — a burst-then-refill bucket could put twice the limit into one fixed
-window, and Turn does not say whether its window is fixed or sliding. In-retry
-attempts are paced too. **The limit is per replica**: N replicas can send N ×
-the rate for one number. A paced send parks its burrow worker; at 60/min a busy
-Turn number backs the pool up quickly, which is why the rate must be raised
-with Turn before any real study. 360dialog is unpaced by default because its
-limit (80 msg/s) is the Cloud API's and a paced send holds a pool worker.
+**Provider rate limits** are handled only by the 429 retry above; there is no
+client-side pacer. A provider 429 without `Retry-After` gets the same ladder as
+any retriable error: with the values files' 15s `MAX_BACKOFF_MS` and 120s
+budget, a number limited to about one call a second (Turn's default 60/min)
+sees each contending worker back off to 7.5–15s between attempts within a few
+retries, and a send still refused when the budget ends is `BLOCKED` with 130429,
+which dean's blocked sweep retries. A client-side pacer is deliberately not
+used: it holds a burrow worker while it sleeps, its limit holds per replica
+rather than per number, and it needs a rate kept in step with each provider by
+hand.
 
 **Media.** Turn is handle-only by default (`MEDIA_PROVIDERS` `turn.modes =
 ["handle"]`): `resolveMedia` looks up the handle Turn issued for this asset and
@@ -832,7 +839,6 @@ during `make dev`). Message-worker reads from `commands`; replybot publishes to
 | `BOTSERVER_URL` | `http://fly-botserver` | Error reporting via `/synthetic` |
 | `FACEBOOK_GRAPH_URL` | `http://gbv-facebot` | Points to facebot mock in dev |
 | `TURN_BASE_URL` | unset (= `https://whatsapp.turn.io`) | Turn.io API root for `provider: turn` WhatsApp accounts; point at facebot in tests |
-| `TURN_RATE_PER_MINUTE` | unset (= `60`) | Sends per minute per Turn number, **per replica**. Must be > 0 (startup error otherwise) |
 | `NUM_WORKERS` | `10` | Reduced from production default of 100 |
 
 ## Dependencies

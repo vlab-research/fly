@@ -78,9 +78,9 @@ participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}�
   (401/403, locked numbers) are VIR-133.
 - A 2xx answer that carries an error with no code is a plain error (ERROR,
   dean retries), as for every provider.
-- Pacing is off by default (`D360_RATE_PER_MINUTE=0`): 360dialog allows 80
-  msg/s per number, the same as the Cloud API, which is not paced either. A
-  positive value paces each number per replica, as `TURN_RATE_PER_MINUTE` does.
+- There is no client-side pacing: 360dialog allows 80 msg/s per number, the
+  same as the Cloud API, and a 429 is retried on the worker's jittered backoff
+  ladder, as for Turn.
 - Media goes by `link` (`MEDIA_PROVIDERS` `360dialog.modes = ["link"]`): no
   handle lookup, and dashboard-server keeps no handles for 360dialog numbers.
   Whether 360dialog accepts ids from its own `/media` upload is unprobed; the

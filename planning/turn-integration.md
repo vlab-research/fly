@@ -89,7 +89,7 @@ The webhook HMAC secret is **not** in `credentials` (hermes has no DB). See 2.2.
     the Meta code so existing retry/blocked classification keeps working.
   - **429** → retriable `PlatformError`; honour `Retry-After` if the retry machinery allows.
 - Pacing: per-account limiter for Turn accounts, env `TURN_RATE_PER_MINUTE` (default 60).
-  In-process only; document that it is per replica.
+  In-process only; document that it is per replica. *Removed 2026-12-03: see the decisions log.*
 - Media pre-upload (`mediastore`/`mediaresolve`) is **out of scope for this pass**:
   document what happens today if a Turn number sends media, and make it fail loud
   rather than silently send a Meta handle to Turn.
@@ -197,7 +197,8 @@ The sketch keeps our handle cache and swaps the uploader per provider:
   (not by `MAX_BACKOFF_MS`). A 429 with no Meta code in the body is reported as
   **130429** so an exhausted retry lands on a code in `DEAN_FB_CODES`; tests (C,
   2.5 #5) asserting a code after exhaustion should expect 130429.
-- 2026-11-19 (B): **Pacing** is even spacing (one send per 60/`TURN_RATE_PER_MINUTE` s
+- 2026-12-03: **The per-number pacer is removed.** `pacer.go`, `TURN_RATE_PER_MINUTE` and `D360_RATE_PER_MINUTE` are gone; provider limits are handled by the 429 retry on `RetryWithBackoff`, which now applies equal jitter (each ladder delay drawn between half and all of its value, `Retry-After` still a floor) to every platform's retries. `MAX_RETRY_ATTEMPTS` went 15 → 25 so the 120s budget still binds on the all-halves ladder. Why: the pacer parked a burrow worker while it slept and held its limit per replica, not per number. See `message-worker/README.md` "Provider rate limits".
+- 2026-11-19 (B), superseded 2026-12-03 (above): **Pacing** is even spacing (one send per 60/`TURN_RATE_PER_MINUTE` s
   per number, no burst), in-process, per replica. Retries are paced too.
   `TURN_RATE_PER_MINUTE <= 0` is a startup error. **For e2e (C/D):** set
   `TURN_RATE_PER_MINUTE` high in the testrunner stack (e.g. 6000) or tests will

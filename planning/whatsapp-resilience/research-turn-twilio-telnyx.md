@@ -84,8 +84,9 @@ Turn (whatsapp.turn.io/docs/api/rate_limiting):
 Direct Cloud API, Twilio and 360dialog default to 80 messages/second, about
 4,800× Turn's default. Meta raises numbers of medium quality or better to
 1,000/s at no charge. At 60/min, each survey reply waits behind other people's.
-Our pacer queues rather than erroring, so participants see a slowdown, not
-failures. Around 1,000 participants/day spread evenly is roughly the ceiling.
+We retry Turn's 429s with jittered backoff (no pacer since 2026-12-03), so a
+short burst is a slowdown; a sustained one ends some sends BLOCKED (130429)
+until dean's sweep retries them. Around 1,000 participants/day spread evenly is roughly the ceiling.
 A CTWA launch burst would build a backlog lasting minutes to hours. Turn must
 raise the limit before a real launch.
 

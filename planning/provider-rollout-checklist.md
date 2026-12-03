@@ -147,7 +147,7 @@ Do this only after UAT sign-off. Same order as staging:
 8. Run the smoke checks from 1.7 against `fly-providers.vlab.digital`.
 9. Connect the production Turn and 360dialog numbers (C1–C3), then run one
    full survey on each before any study traffic. Ask Turn to raise the
-   number's limit, then raise `TURN_RATE_PER_MINUTE` to match.
+   number's limit (no values change: 429s are retried with jittered backoff).
 
 ## 4. Watch after the production deploy (first 24h)
 
@@ -155,8 +155,8 @@ Logs are in Loki (`devops/LOGGING.md`):
 
 - message-worker errors: `media miss on a handle-only provider`,
   `account cannot send` (AccountError, error level), `no WhatsApp send path
-  for provider`, `unknown messaging provider`, `MEDIA_PROVIDERS` or
-  `_RATE_PER_MINUTE` startup errors.
+  for provider`, `unknown messaging provider`, or `MEDIA_PROVIDERS`
+  startup errors.
 - message-worker info: the `media resolved by_url` rate for Meta should stay
   at its pre-deploy level. A jump means the `provider` filter is missing
   handles, so recheck migration 38.

@@ -159,9 +159,10 @@ needs no webhook reconfiguration at Turn/360dialog/SMS vendors.
 Outbound is where providers really interfere with each other. Turn is limited
 to about 60 calls/min per number. 360dialog answers 429 at throughput limits.
 SMS gateways have their own latency. All of these share one process and one
-burrow worker pool with Meta sends. From the Turn branch's message-worker
-README: *"A paced send parks its burrow worker; at 60/min a busy number will
-back the pool up quickly."*
+burrow worker pool with Meta sends. A send backing off after a 429 parks its
+burrow worker for the jittered retry ladder (up to `MAX_RETRY_ELAPSED`); there
+is no client-side pacer (removed 2026-12-03, `message-worker/README.md`
+"Provider rate limits").
 
 **Now:** one deployment, one consumer group, every provider.
 
@@ -205,8 +206,8 @@ Every command must be sent by exactly one deployment.
 - **Lag alerting.** The partner group's lag includes the commands it skips.
   Alert on each group's own processing (sends, errors per provider), not raw
   topic lag (`documentation/kafka-consumer-lag-alerting.md`).
-- **Waiting behind a pacer.** In the partner deployment, burrow can queue other
-  users' commands behind a paced Turn send on the same worker. There they are
+- **Waiting behind a backoff.** In the partner deployment, burrow can queue other
+  users' commands behind a Turn send backing off after a 429 on the same worker. There they are
   skips or other partner traffic, which is acceptable. This queuing is the
   reason Meta must not share that pool.
 - **WhatsApp echoes.** Each deployment emits `bot_echo` onto `chat-events`,
