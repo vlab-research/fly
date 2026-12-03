@@ -743,23 +743,22 @@ hermes:
     # planning/conversation-identity.md §7.3.1.
     #
     # "false": hermes accepts a synthetic POST that is missing account_id or
-    # platform, stamps whatever it can derive, and logs the gap. "true": it
-    # returns 400 and produces nothing.
+    # platform, stamps whatever it can derive, and logs
+    # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
+    # [NO_CONVERSATION] with the poster, and produces nothing.
     #
-    # Staging is where this gets flipped to "true" FIRST, once every poster is
-    # deployed here — that is the rehearsal for the production flip, and the
-    # place a missed poster should be discovered. Declared explicitly rather
-    # than left to hermes' default so the flip is an edit to this file plus a
-    # rollout restart, never a `kubectl set env` against live state.
+    # Staging turns it on before production, as the rehearsal. The synthetic
+    # posters are dean, dinersclub, exodus, linksniffer, message-worker, replybot
+    # (grep BOTSERVER_URL in this file) and moviehouse, which posts from the
+    # browser. All send the triple; linksniffer and moviehouse assume
+    # "messenger" when a legacy URL carries no platform, so this gate checks
+    # presence only — a wrong platform still passes it.
     #
-    # There are SIX posters, not the four named in the plan. Grep the
-    # BOTSERVER_URL values in this file to enumerate them:
-    #   dean, dinersclub, message-worker, replybot  — shipped with the triple
-    #   linksniffer, exodus                         — NOT YET COMPLIANT
-    # See the production.yaml comment on this same variable for why linksniffer
-    # cannot comply without a change to how replybot builds webview URLs.
+    # Declared explicitly rather than left to hermes' default so changing it is
+    # an edit to this file plus a rollout restart, never a `kubectl set env`
+    # against live state.
     - name: SYNTHETIC_REQUIRE_CONVERSATION
-      value: "false"
+      value: "true"
 
   resources:
     requests:
