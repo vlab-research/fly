@@ -10,7 +10,7 @@ import {
   Network,
   Wait,
 } from 'testcontainers';
-import { WA_TURN, TURN_WEBHOOK_SECRET } from './seed-db';
+import { PARTNER_WEBHOOK_TOKEN_KEY } from './seed-db';
 
 interface KubeEnv {
   name: string;
@@ -498,9 +498,9 @@ export async function startStack(): Promise<Stack> {
   );
   botserverEnv.PORT = '80';
   botserverEnv.KAFKA_BROKERS = 'redpanda:9092';
-  // POST /turn/{account_id} has no unsigned mode: an account without a secret
-  // here is answered 404.
-  botserverEnv.TURN_WEBHOOK_SECRETS = JSON.stringify({ [WA_TURN]: TURN_WEBHOOK_SECRET });
+  // /turn and /360dialog have no unauthenticated mode: without this key every
+  // request to them is 503.
+  botserverEnv.PARTNER_WEBHOOK_TOKEN_KEY = PARTNER_WEBHOOK_TOKEN_KEY;
 
   // Merge in test env for secrets
   const botserverEnvWithSecrets = { ...testEnv, ...botserverEnv };

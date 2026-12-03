@@ -1,7 +1,8 @@
 use axum::{
+    async_trait,
     body::{Body, Bytes},
-    extract::{Path, Query, Request, State},
-    http::{HeaderMap, StatusCode},
+    extract::{FromRequestParts, Path, Query, Request, State},
+    http::{request::Parts, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -9,16 +10,18 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{error, warn};
 
 use crate::config::Config;
+use crate::d360::retain_account_changes;
 use crate::event::{
     messenger_account_id, stamp_event, stamp_whatsapp_event, synthetic_account_id,
     synthetic_platform, synthetic_user, validate_synthetic_request,
 };
 use crate::producer::EventProducer;
-use crate::signature::{verify_sha256, verify_turn};
+use crate::signature::{check_webhook_token, verify_sha256, TokenCheck};
 use crate::templates::handle_template_status_update;
 use crate::turn::{is_whatsapp_subscription, turn_events};
 
@@ -83,6 +86,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/whatsapp", get(verify_token_whatsapp))
         .route("/whatsapp", post(handle_whatsapp).layer(signed))
         .route("/turn/:account_id", post(handle_turn))
+        .route("/turn/:account_id/:token", post(handle_turn))
+        .route("/360dialog/:account_id", post(handle_d360))
+        .route("/360dialog/:account_id/:token", post(handle_d360))
         .route("/synthetic", post(handle_synthetic))
         .route("/health", get(health))
         .with_state(state)
@@ -130,21 +136,26 @@ pub async fn handle_whatsapp(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    produce_whatsapp_body(&state, &body).await;
+    StatusCode::OK
+}
+
+/// The Cloud API body walk shared by `/whatsapp` and `/360dialog`, so both
+/// produce byte-identical records for the same items.
+async fn produce_whatsapp_body(state: &AppState, body: &Value) {
     let entries = match body.get("entry").and_then(|e| e.as_array()) {
-        Some(e) => e.clone(),
+        Some(e) => e,
         None => {
             warn!("[DROP] whatsapp POST with no entry array: {}", body);
-            return StatusCode::OK;
+            return;
         }
     };
 
-    for entry in &entries {
-        if let Err(e) = process_whatsapp_entry(&state, entry).await {
+    for entry in entries {
+        if let Err(e) = process_whatsapp_entry(state, entry).await {
             error!("[ERR] handleWhatsAppEvents: {}", e);
         }
     }
-
-    StatusCode::OK
 }
 
 async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), String> {
@@ -200,34 +211,66 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
     Ok(())
 }
 
+/// Header carrying a partner webhook token. The same token is accepted as the
+/// last path segment (`/<provider>/{account_id}/{token}`) for providers whose
+/// webhook settings cannot add a header.
+pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
+
+/// The account of a partner-provider webhook (`/turn`, `/360dialog`), admitted
+/// only when it presents `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`
+/// in the path or the header (the path wins when both are present).
+///
+/// Status codes are chosen for provider retry policies, where a 4xx ends
+/// retries: 401 missing token, 403 wrong token. An unset key is our own
+/// misconfiguration, so it answers 503 and the provider keeps retrying while it
+/// is fixed. An unknown account cannot be told apart from a forged call.
+pub struct PartnerAccount(pub String);
+
+#[async_trait]
+impl FromRequestParts<AppState> for PartnerAccount {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, StatusCode> {
+        let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        let account_id = params.get("account_id").cloned().ok_or(StatusCode::NOT_FOUND)?;
+        let presented = params
+            .get("token")
+            .map(String::as_str)
+            .or_else(|| parts.headers.get(WEBHOOK_TOKEN_HEADER).and_then(|v| v.to_str().ok()));
+
+        let path = parts.uri.path().split('/').nth(1).unwrap_or("");
+        match check_webhook_token(
+            state.config.partner_webhook_token_key.as_deref(),
+            &account_id,
+            presented,
+        ) {
+            TokenCheck::Valid => Ok(PartnerAccount(account_id)),
+            TokenCheck::NoKey => {
+                error!("[ERR] /{} webhook for account_id {} refused: PARTNER_WEBHOOK_TOKEN_KEY is not set", path, account_id);
+                Err(StatusCode::SERVICE_UNAVAILABLE)
+            }
+            TokenCheck::Missing => {
+                error!("[ERR] /{} webhook for account_id {} has no webhook token", path, account_id);
+                Err(StatusCode::UNAUTHORIZED)
+            }
+            TokenCheck::Invalid => {
+                error!("[ERR] /{} webhook for account_id {} has a wrong webhook token", path, account_id);
+                Err(StatusCode::FORBIDDEN)
+            }
+        }
+    }
+}
+
 /// Handles Turn.io webhooks (POST /turn/{account_id}). Turn does not carry the
-/// number in the payload, so the account comes from the URL, and each account
-/// has its own HMAC secret (TURN_WEBHOOK_SECRETS). Status codes matter to Turn:
-/// any 4xx cancels its retries, so only a request we will never accept gets one.
+/// number in the payload, so the account comes from the URL.
 pub async fn handle_turn(
+    PartnerAccount(account_id): PartnerAccount,
     State(state): State<AppState>,
-    Path(account_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
-    let secret = match state.config.turn_webhook_secrets.get(&account_id) {
-        Some(s) => s,
-        None => {
-            error!("[ERR] turn webhook for unconfigured account_id {}", account_id);
-            return StatusCode::NOT_FOUND;
-        }
-    };
-
-    let signed = headers
-        .get("x-turn-hook-signature")
-        .and_then(|v| v.to_str().ok())
-        .map(|sig| verify_turn(secret, sig, &body))
-        .unwrap_or(false);
-    if !signed {
-        error!("[ERR] turn webhook signature verification failed for account_id {}", account_id);
-        return StatusCode::UNAUTHORIZED;
-    }
-
     let subscription = headers
         .get("x-turn-hook-subscription")
         .map(|v| v.to_str().unwrap_or("<non-ascii>"));
@@ -258,6 +301,36 @@ pub async fn handle_turn(
         }
     }
 
+    StatusCode::OK
+}
+
+/// Handles 360dialog webhooks (POST /360dialog/{account_id}). The body is Meta's
+/// Cloud API webhook, processed as `/whatsapp` processes it, minus any change
+/// for another account (`d360::retain_account_changes`). Mismatched changes are
+/// answered 200: 360dialog's retries cannot fix a misconfigured URL, and a
+/// growing retry queue slows the number.
+pub async fn handle_d360(
+    PartnerAccount(account_id): PartnerAccount,
+    State(state): State<AppState>,
+    body: Bytes,
+) -> StatusCode {
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            error!("[ERR] 360dialog webhook body is not JSON for account_id {}: {}", account_id, e);
+            return StatusCode::BAD_REQUEST;
+        }
+    };
+
+    let (payload, dropped) = retain_account_changes(&payload, &account_id);
+    for other in dropped {
+        error!(
+            "[DROP] 360dialog webhook for account_id {} carried a change for phone_number_id {:?}; check the number's webhook URL",
+            account_id, other
+        );
+    }
+
+    produce_whatsapp_body(&state, &payload).await;
     StatusCode::OK
 }
 

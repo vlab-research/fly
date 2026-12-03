@@ -1075,15 +1075,16 @@ hermes:
         secretKeyRef:
           name: gbv-bot-envs
           key: FACEBOOK_APP_SECRET
-    # Per-number HMAC secrets for Turn.io webhooks (POST /turn/{account_id}),
-    # a JSON object {"<account_id>": "<secret>"}. Source: hermes/.env-turn-<env>
-    # applied as the hermes-turn secret. Optional so hermes still starts before
-    # any Turn number exists; without it every /turn request returns 404.
-    - name: TURN_WEBHOOK_SECRETS
+    # The one key partner-provider webhook tokens are derived from (Turn,
+    # 360dialog): each number's token is hex(HMAC-SHA256(key, account_id)).
+    # Source: hermes/.env-partners-<env> applied as the hermes-partners secret.
+    # Optional so hermes starts without it; then every /turn and /360dialog
+    # request is 503. See documentation/turn-whatsapp.md.
+    - name: PARTNER_WEBHOOK_TOKEN_KEY
       valueFrom:
         secretKeyRef:
-          name: hermes-turn
-          key: TURN_WEBHOOK_SECRETS
+          name: hermes-partners
+          key: PARTNER_WEBHOOK_TOKEN_KEY
           optional: true
     # WHATSAPP_VERIFY_TOKEN comes from the gbv-bot-envs secret via envFrom.
     # It is NOT yet present in the vprod secret — GET /whatsapp verification

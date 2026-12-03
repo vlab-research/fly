@@ -1,6 +1,6 @@
 import r2 from 'r2';
 import crypto from 'crypto';
-import { TURN_WEBHOOK_SECRET } from './seed-db';
+import { PARTNER_WEBHOOK_TOKEN_KEY } from './seed-db';
 
 interface Message {
   source: 'synthetic' | string;
@@ -15,48 +15,64 @@ interface Response {
 
 const botserverUrl = (): string => process.env.BOTSERVER_URL || 'http://localhost:3000';
 
-/** Turn's X-Turn-Hook-Signature: base64(HMAC-SHA256(raw body, secret)). */
-export function turnSignature(rawBody: string, secret: string): string {
-  return crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
+/** The token hermes expects for a partner-provider account: hex(HMAC-SHA256(key, accountId)). */
+export function webhookToken(accountId: string, key: string = PARTNER_WEBHOOK_TOKEN_KEY): string {
+  return crypto.createHmac('sha256', key).update(accountId).digest('hex');
 }
 
-export interface TurnPostOptions {
-  /** HMAC secret to sign with. Defaults to the one hermes is configured with. */
-  secret?: string;
-  /** Send this header value verbatim instead of computing one; null omits the header. */
-  signature?: string | null;
-  /** X-Turn-Hook-Subscription; null omits the header. Defaults to 'whatsapp'. */
+export interface PartnerPostOptions {
+  /** Send this token verbatim instead of deriving one; null sends none. */
+  token?: string | null;
+  /** Where the token goes: the X-Vlab-Webhook-Token header or the last path segment. */
+  tokenAt?: 'header' | 'path';
+  /** Turn only: X-Turn-Hook-Subscription; null omits the header. Defaults to 'whatsapp'. */
   subscription?: string | null;
 }
 
-export interface TurnPostResult {
+export interface PartnerPostResult {
   status: number;
   text: string;
 }
 
-/**
- * POST a Turn-shaped webhook body to hermes' /turn/{accountId}, signed the way
- * Turn signs it. The body is serialized once and those exact bytes are both
- * signed and sent: re-serializing between the two would change the HMAC input.
- */
-export async function postTurnWebhook(
+/** POST a webhook body to hermes' /{route}/{accountId}, authenticated with the derived token. */
+async function postPartnerWebhook(
+  route: 'turn' | '360dialog',
   accountId: string,
   body: any,
-  opts: TurnPostOptions = {},
-): Promise<TurnPostResult> {
-  const raw = JSON.stringify(body);
+  opts: PartnerPostOptions,
+  defaultTokenAt: 'header' | 'path',
+): Promise<PartnerPostResult> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const token = opts.token === undefined ? webhookToken(accountId) : opts.token;
+  const tokenAt = opts.tokenAt ?? defaultTokenAt;
 
-  const signature = opts.signature === undefined
-    ? turnSignature(raw, opts.secret ?? TURN_WEBHOOK_SECRET)
-    : opts.signature;
-  if (signature !== null) headers['X-Turn-Hook-Signature'] = signature;
+  let url = `${botserverUrl()}/${route}/${encodeURIComponent(accountId)}`;
+  if (token !== null && tokenAt === 'path') url += `/${encodeURIComponent(token)}`;
+  if (token !== null && tokenAt === 'header') headers['X-Vlab-Webhook-Token'] = token;
 
-  const subscription = opts.subscription === undefined ? 'whatsapp' : opts.subscription;
-  if (subscription !== null) headers['X-Turn-Hook-Subscription'] = subscription;
+  if (route === 'turn') {
+    const subscription = opts.subscription === undefined ? 'whatsapp' : opts.subscription;
+    if (subscription !== null) headers['X-Turn-Hook-Subscription'] = subscription;
+  }
 
-  const res: any = await r2.post(`${botserverUrl()}/turn/${encodeURIComponent(accountId)}`, { body: raw, headers }).response;
+  const res: any = await r2.post(url, { body: JSON.stringify(body), headers }).response;
   return { status: res.status, text: await res.text() };
+}
+
+/**
+ * POST a Turn-shaped webhook body to /turn/{accountId}. The token goes in the
+ * path by default, the setup documentation/turn-whatsapp.md recommends.
+ */
+export function postTurnWebhook(accountId: string, body: any, opts: PartnerPostOptions = {}): Promise<PartnerPostResult> {
+  return postPartnerWebhook('turn', accountId, body, opts, 'path');
+}
+
+/**
+ * POST a Cloud API webhook body to /360dialog/{accountId}. The token goes in the
+ * header by default, the setup documentation/360dialog-whatsapp.md recommends.
+ */
+export function postD360Webhook(accountId: string, body: any, opts: PartnerPostOptions = {}): Promise<PartnerPostResult> {
+  return postPartnerWebhook('360dialog', accountId, body, opts, 'header');
 }
 
 const sendMessage = async function (message: Message): Promise<Response> {
@@ -65,13 +81,14 @@ const sendMessage = async function (message: Message): Promise<Response> {
   let url: string;
   const {source} = message;
 
-  if (source === 'turn') {
-    // Turn builders (mox.ts) produce { source, accountId, body }; only `body`
-    // goes on the wire. A rejected Turn webhook fails the test here, where the
+  if (source === 'turn' || source === '360dialog') {
+    // Partner builders (mox.ts) produce { source, accountId, body }; only `body`
+    // goes on the wire. A rejected webhook fails the test here, where the
     // cause is visible, rather than as a later poll timeout.
-    const { status, text } = await postTurnWebhook(message.accountId, message.body);
+    const post = source === 'turn' ? postTurnWebhook : postD360Webhook;
+    const { status, text } = await post(message.accountId, message.body);
     if (status !== 200) {
-      throw new Error(`POST /turn/${message.accountId} answered ${status}: ${text}`);
+      throw new Error(`POST /${source}/${message.accountId} answered ${status}: ${text}`);
     }
     return {};
   }

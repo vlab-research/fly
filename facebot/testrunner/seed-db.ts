@@ -44,9 +44,10 @@ export const WA_TURN = '108760574464144';
 // Owned by researcher A, alongside WA_A and WA_TURN.
 export const WA_D360 = '109870685575255';
 
-// Turn signs webhooks with a per-webhook HMAC secret, which hermes reads from
-// TURN_WEBHOOK_SECRETS (stack.ts) rather than from the database.
-export const TURN_WEBHOOK_SECRET = 'turn-test-hmac-secret';
+// hermes admits partner-provider webhooks (/turn, /360dialog) that carry
+// hex(HMAC-SHA256(key, account_id)) for this key (stack.ts); sender.ts derives
+// the same token.
+export const PARTNER_WEBHOOK_TOKEN_KEY = 'partner-test-token-key';
 
 // Keep WHATSAPP_PHONE_NUMBER_ID as an alias of WA_A — mox.ts:3 imports by that name.
 export const WHATSAPP_PHONE_NUMBER_ID = WA_A;

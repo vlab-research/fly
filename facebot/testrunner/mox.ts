@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM, WA_TURN } from './seed-db';
+import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM, WA_TURN, WA_D360 } from './seed-db';
 import { Conversation } from './conversation';
 
 // translate-typeform has no TypeScript types
@@ -268,6 +268,18 @@ export function makeWhatsAppReply(field: Field, userId: string, idx: number, tim
   }, phoneNumberId);
 }
 
+// Answer a field shown as a WhatsApp list (more choices than buttons allow).
+export function makeWhatsAppListReply(field: Field, userId: string, idx: number, time = Date.now(), phoneNumberId = WA_PHONE_NUMBER_ID): any {
+  const qr = choice(field, idx, 'makeWhatsAppListReply');
+  return waEnvelope(userId, {
+    from: userId,
+    id: uuidv4(),
+    timestamp: Math.floor(time / 1000),
+    type: 'interactive',
+    interactive: { type: 'list_reply', list_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
+  }, phoneNumberId);
+}
+
 export interface WhatsAppStatusError {
   code: number;
   title: string;
@@ -302,8 +314,9 @@ export function makeWhatsAppStatus(
 // is only in the URL (POST /turn/{account_id}). Message items are the same as a
 // Cloud API value.messages[] item. Samples: https://whatsapp.turn.io/docs/api/webhooks.md
 //
-// Each builder returns { source: 'turn', accountId, body }; sender.ts signs and
-// posts `body`. Use postTurnWebhook directly to send a bad or missing signature.
+// Each builder returns { source: 'turn', accountId, body }; sender.ts posts
+// `body` with the account's webhook token. Use postTurnWebhook directly to send
+// a bad or missing token.
 
 export interface TurnWebhook {
   source: 'turn';
@@ -442,4 +455,23 @@ export function makeEchoFor(message: Field, conv: Conversation, time = Date.now(
 
 export function makeSyntheticFor(conv: Conversation, event: SyntheticEvent): any {
   return makeSynthetic(conv.userId, event, conv.accountId, conv.platform);
+}
+
+// --- 360dialog webhooks ---
+//
+// 360dialog forwards Meta's Cloud API webhook unchanged, so a 360dialog body is
+// any makeWhatsApp* body whose phone_number_id is the 360dialog number. This
+// wraps one for POST /360dialog/{accountId}; `accountId` defaults to the number
+// in the body, and differs from it only to test a misrouted webhook.
+
+export interface D360Webhook {
+  source: '360dialog';
+  accountId: string;
+  body: any;
+}
+
+export function asD360(waMessage: any, accountId?: string): D360Webhook {
+  const { source: _source, ...body } = waMessage;
+  const inBody = body.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id;
+  return { source: '360dialog', accountId: accountId ?? inBody ?? WA_D360, body };
 }
