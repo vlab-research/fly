@@ -127,7 +127,7 @@ versionDean: &vdean v0.0.49
 # Bumped v0.0.32 -> v0.0.34 together with the repository move below; ghcr holds
 # only v0.0.34, so the registry change cannot ship without the version change.
 # ############################################################################
-versionScribble: &vscribble v0.0.34
+versionScribble: &vscribble v0.0.35
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and the env block below move together, never
