@@ -346,6 +346,72 @@ describe('Response queries', () => {
     });
   });
 
+  // A study's versions are separate surveys rows sharing a survey_name. Pages
+  // must interleave their answers in time order, because incremental readers
+  // resume from the last token and would skip anything sorted before it.
+  describe('all() across survey versions', () => {
+    const versionedName = 'SurveyVersioned';
+    let v1;
+    let v2;
+
+    before(async () => {
+      const user = await User.user({ email });
+      const version = (created, formid) => Survey.create({
+        created,
+        formid,
+        form: '{"form": "form detail"}',
+        messages: '{"foo": "bar"}',
+        shortcode: 555,
+        userid: user.id,
+        title: 'Versioned',
+        metadata: '{}',
+        survey_name: versionedName,
+        translation_conf: '{}',
+      });
+      v1 = await version(new Date('2022-01-01'), 'ver1');
+      v2 = await version(new Date('2022-02-01'), 'ver2');
+
+      const row = (v, userid, ts) => `('${v.id}', '555', '${v.id}', '555', 1, '${userid}', 'page1', 'ref', 1, 'text', 'r', 1, '${ts}')`;
+      await vlabPool.query(`INSERT INTO responses(parent_surveyid, parent_shortcode, surveyid, shortcode, flowid, userid, pageid, question_ref, question_idx, question_text, response, seed, timestamp)
+        VALUES ${[
+          row(v1, 'a', '2022-03-01 10:00:00+00'),
+          row(v2, 'b', '2022-03-01 10:01:00+00'),
+          row(v1, 'c', '2022-03-01 10:02:00+00'),
+          row(v2, 'a', '2022-03-01 10:02:00+00'),
+          row(v1, 'd', '2022-03-01 10:03:00+00'),
+        ].join(',')}`);
+    });
+
+    after(async () => {
+      await vlabPool.query('DELETE FROM responses WHERE surveyid = ANY($1)', [[v1.id, v2.id]]);
+    });
+
+    const walk = async (pageSize, after = null) => {
+      const seen = [];
+      for (;;) {
+        const { responses } = await Response.all(email, versionedName, after, pageSize);
+        seen.push(...responses);
+        if (responses.length < pageSize) return seen;
+        after = responses[responses.length - 1].token;
+      }
+    };
+
+    it('pages every version together in (timestamp, userid) order', async () => {
+      for (const pageSize of [1, 2, 25]) {
+        const rows = await walk(pageSize);
+        rows.map(r => `${r.surveyid === v1.id ? 'v1' : 'v2'}:${r.userid}`)
+          .should.eql(['v1:a', 'v2:b', 'v2:a', 'v1:c', 'v1:d']);
+      }
+    });
+
+    it('resumes from a token into the rows of both versions after it', async () => {
+      const [first, second] = await walk(25);
+      const rest = await walk(25, first.token);
+      rest.map(r => r.token).should.eql((await walk(25)).slice(1).map(r => r.token));
+      rest[0].token.should.equal(second.token);
+    });
+  });
+
   // Coverage for `responses.metadata->>'ad_id' AS ad_id`, added to both
   // `_all` (Response.all/GET /responses) and `responsesQuery`
   // (Response.formResponses, the CSV download path) in response.queries.js.
