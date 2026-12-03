@@ -10,13 +10,13 @@ loki:
     size: 50Gi
   # Loki is the only store of container logs (Cloud Logging excludes them), so
   # it must delete old logs itself or the disk fills and ingestion stops.
-  # At ~0.33 GB/day, 90 days is ~30 GB of the 50Gi volume.
+  # At ~0.7 GB/day, 60 days is ~41 GB of the 50Gi volume; 90 days would not fit.
   config:
     compactor:
       retention_enabled: true
       retention_delete_delay: 2h
     limits_config:
-      retention_period: 2160h
+      retention_period: 1440h
 
 
 promtail:
