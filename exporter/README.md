@@ -9,7 +9,13 @@ The exporter runs as a set of daemon worker threads that continuously poll the `
 2. Calls `process_job()` to execute the export (querying data, formatting to CSV, uploading to storage)
 3. Updates the job to `Finished` on success; on failure `run_job()` resets it to `Requested` for a retry, or marks it `Failed` when that was its last attempt or the error would recur
 
-Stale jobs (jobs stuck in `Processing` longer than `STUCK_TIMEOUT_MINUTES`) are automatically reset back to `Requested` for reprocessing.
+While a job runs, `run_job()` refreshes its `locked_at` every
+`HEARTBEAT_SECONDS` from a separate thread (`heartbeating()`). A job whose lock
+is older than `STUCK_TIMEOUT_MINUTES` has lost its worker, for example because
+the pod was OOMKilled, and is reset to `Requested` for another worker to run
+from the start. How long the export itself takes does not matter, so the
+timeout can be short: without the heartbeat it would have to outlast the
+slowest export, and a killed export would wait that long to be retried.
 
 ## Export Types & Sources
 
@@ -45,11 +51,37 @@ The exporter supports three export sources, each with its own handler:
 Both exports fetch the survey's userids once, sorted, then query and write
 `EXPORT_USER_BATCH_SIZE` users at a time, appending to a temp CSV that is
 uploaded with `save_file()` at the end. The temp file is gzip-written as it
-goes (`open_export_file()`, level 6), so it holds the compressed CSV, not the
+goes (`open_export_file()`, ISA-L at level 2: see "Compression" in
+`documentation/exports-storage.md`), so it holds the compressed CSV, not the
 whole plain-text one, and the object is `application/gzip` with no
-`Content-Encoding`. `full_messages` does the same with its
-own batch size of 500. Memory therefore depends on the batch size, not the
+`Content-Encoding`. Memory therefore depends on the batch size, not the
 survey; the temp file on the pod's disk holds the whole (compressed) export.
+
+### Full messages: streamed batches
+
+`full_messages` batches users the same way (`EXPORT_USER_BATCH_SIZE`), but a
+batch's messages are not bounded by the batch size: a user can have thousands,
+each a raw JSON payload of a couple of KB. So a batch's rows are streamed from
+the server (`db.stream()`), parsed and filtered one at a time, and written
+`FULL_MESSAGES_CHUNK_ROWS` at a time with Polars' `write_csv`. Memory depends
+on the chunk size alone. Read with a client-side cursor, a batch would be
+held whole, and two large exports in one pod can then pass its 2 Gi limit.
+
+The query is scoped to the accounts the survey's users answered on
+(`responses.pageid`, `get_survey_accounts()`) as well as to the users:
+`account_id IN (<accounts>) OR account_id IS NULL`. `messages`' only index is
+`(userid, account_id, timestamp)`, so this constraint on `account_id` is what
+lets a time window become a narrow index span rather than a filter applied after reading
+every message the users ever had. `messages_query()` explains it, and
+`test_full_messages_db_integration.py` checks the plan.
+
+Most of a large export's time is CPU, single-threaded in the worker: parsing
+each payload, writing CSV and compressing it. On a 160k-message survey (raw
+JSON, 1.6 KB payloads), Polars plus ISA-L run at about 3.3× the rate of
+`csv.DictWriter` plus zlib at level 6. Production vCPUs are about 4-5× slower
+per row than a developer machine, so measure locally and divide.
+
+Rows are written with `\n` line ends, as the other exports are.
 
 A responses batch is Polars from end to end: the query's rows go straight
 into a `pl.DataFrame` (`RESPONSE_SCHEMA`), run through the vlab-prepro
@@ -119,7 +151,9 @@ export starts (`db.snapshot_timestamp()`; about 5 s in the past). So:
   uncertainty interval, and at a closed timestamp it never waits on, or
   pushes, in-flight writes.
 - The snapshot must stay within the tables' `gc.ttlseconds` (production
-  90000 s) for the length of an attempt; `STUCK_TIMEOUT_MINUTES` bounds that.
+  90000 s, 25 h) for the length of an attempt. Nothing stops an attempt that
+  runs longer: its next read fails as below the GC threshold and the job is
+  retried with a new snapshot.
 
 psycopg runs every query in a transaction it opened, where a query's own
 `AS OF SYSTEM TIME` clause fails with "inconsistent AS OF SYSTEM TIME
@@ -164,7 +198,7 @@ Finished (successful export)
   OR
 Failed (max retries exhausted or unrecoverable error)
   OR
-[Reset to Requested if stuck > STUCK_TIMEOUT_MINUTES]
+[Reset to Requested if no heartbeat for STUCK_TIMEOUT_MINUTES]
 ```
 
 On failure, if `retry_count < MAX_EXPORT_RETRIES`, the job is reset to `Requested` for the next worker to retry, and only the worker (`run_job()`) marks a job `Failed`, so an export being retried never shows `Failed`. The error is written to `metadata.error` when the job is marked `Failed`, and claiming a job removes any `metadata.error`. Exceeding `MAX_EXPORT_RETRIES` marks it `Failed`.
@@ -183,9 +217,10 @@ message in `metadata.error` (`NON_RETRYABLE_ERRORS` in `exporter.py`).
 | `WORKER_THREADS` | 4 | Number of daemon threads polling for jobs |
 | `POLL_INTERVAL_SECONDS` | 5 | Seconds to sleep between claim attempts when no jobs are available |
 | `MAX_EXPORT_RETRIES` | 3 | Maximum attempts per job before marking Failed |
-| `STUCK_TIMEOUT_MINUTES` | 120 | Minutes a Processing job can be locked before resetting to Requested |
+| `STUCK_TIMEOUT_MINUTES` | 10 | Minutes without a heartbeat before a job in flight is reset to Requested. Must be at least three heartbeats; the exporter refuses to start otherwise |
+| `HEARTBEAT_SECONDS` | 60 | How often a running job refreshes its `locked_at` |
 | `STORAGE_BACKEND` | (no-op) | Storage backend: `google` (GCS), `s3` (MinIO), or unset for dev |
-| `EXPORT_USER_BATCH_SIZE` | 500 | Users per batch in `responses` and `chat_log` exports; peak memory grows with it (see Memory) |
+| `EXPORT_USER_BATCH_SIZE` | 500 | Users per batch in every export; peak memory of `responses` and `chat_log` grows with it (see Memory) |
 
 ### Storage-Specific Configuration
 

@@ -493,6 +493,89 @@ files = [
 ]
 
 [[package]]
+name = "isal"
+version = "1.9.1"
+description = "Faster zlib and gzip compatible compression and decompression by providing python bindings for the ISA-L ibrary."
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "isal-1.9.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:3a9098ea6bdeba3780198e6f809de15750f0ed8b69f8d1543a9495d51e128fb8"},
+    {file = "isal-1.9.1-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:f8d1dc16854078d417cbf433fc08a8a3ebf0d1931f1e5270f41f0c19a21bbf10"},
+    {file = "isal-1.9.1-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:65251ba23050eeda984100fb4d34530de23639862562474c2c10c1cd5132b029"},
+    {file = "isal-1.9.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e0bcd921fd8c573756e07a6c9fe6619b76f4ae3c29f88d7f926f08775e941be9"},
+    {file = "isal-1.9.1-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:94e7fd3bd4150d63cc6066068f5ebe3e1b58229479f1bce52adc1c60c8825a5b"},
+    {file = "isal-1.9.1-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:479856dfd92354e8bbedfb76580461c187514df891825ca828c524aac9376ddb"},
+    {file = "isal-1.9.1-cp310-cp310-win_amd64.whl", hash = "sha256:9b06b13625059da7a959065d4a787d09667174e7e201930e2020d3d5ceb8bfcd"},
+    {file = "isal-1.9.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:ff2418b001c73e6822bc287232d1fd2b9134fa29778b176edfaef36732147b3d"},
+    {file = "isal-1.9.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:f6b22c7ccdd88102394948d59603b07038dd67eecabcf72004b10956a861c205"},
+    {file = "isal-1.9.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d45e3b91209556d0575c341984a02b316200785ee9231a859979c0a81a3ab6f8"},
+    {file = "isal-1.9.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a5b2f93fc39b8be92c6547965143094ee4d6a5543ef2d762a0edb6f06201feb5"},
+    {file = "isal-1.9.1-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:1e6e038cccf81372f0587f1109e00596ffd17b43b9377ed17ac33942d52a9ba2"},
+    {file = "isal-1.9.1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:1811804095c5773191dc8d9ba2134b42f21b3d1d43be0af5b3ae89d54ea0a1a9"},
+    {file = "isal-1.9.1-cp311-cp311-win_amd64.whl", hash = "sha256:85456c25150cb3608901641d355ee1f7b34f16c24db268e5b54a529b7a8e3c2d"},
+    {file = "isal-1.9.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:b644b707d2de0450f6640c1bb909278a9694c1578686b7dc88bb8a80232070c1"},
+    {file = "isal-1.9.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:71a8e992ed4da6f2fbf5e03885d2e80727204c499208d3fbca2c6d35291fe97d"},
+    {file = "isal-1.9.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:640565f20d258b2d04134e11ffd0da3f57bce62aa1ba87b45176186c6d61e57f"},
+    {file = "isal-1.9.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:98cc2ca8a16fbdb5d088df3496e3fe3fd1780635f51fe15774e6712c69b9bfe8"},
+    {file = "isal-1.9.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:d6d7c7fd3381a060f94886c6d989c8924859c2f9072195f860c8dde956bfaf6a"},
+    {file = "isal-1.9.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:4fd37751129ea989bb055121549832b2ccf055c07c35536bba5ac3cf2ad9577a"},
+    {file = "isal-1.9.1-cp312-cp312-win_amd64.whl", hash = "sha256:0646bbf6f95bf440971b0dca81f008c5cd539db1dd252fb3eff9716128588c2f"},
+    {file = "isal-1.9.1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:a89b29c2c2994b01d47b6332ae7c0c30cf2e23a0cf7957a21cda7ee87f943955"},
+    {file = "isal-1.9.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a2059238d509c871d181c13dd3e027936b2cec0275838aa2b12fd8deddbb2af8"},
+    {file = "isal-1.9.1-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:bfc756a47cf2bb08286ee9073a3b6b9227e1cb17c4988c2492ad550c68a4802b"},
+    {file = "isal-1.9.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5ba6b5c13fb97e7c3c04677725177c40283fbd6c620c169070b231c4cb0cf4b3"},
+    {file = "isal-1.9.1-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:389a345162a5423d53706be8fc1ad51e6cd5d733ddaf1ffd20908e114298717e"},
+    {file = "isal-1.9.1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:8a55c3b1314447ba41254d61a827cae9ae105f4f7b8919ad161708eaaf8d9a7e"},
+    {file = "isal-1.9.1-cp313-cp313-win_amd64.whl", hash = "sha256:2ddd321a6b61745220fa0371fe99ec6a0e397e3520994add5ef0755b363a01ce"},
+    {file = "isal-1.9.1-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:11f31e8e57a059a3f6e812d2977820fcf10ec5da3f334cee13f5821ddfd428fe"},
+    {file = "isal-1.9.1-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:6e4d805424994065b74f1d382e19085c0e3920d1a3860d769d1152fe12bc8b98"},
+    {file = "isal-1.9.1-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:8e320e4c1a8989f84292b6a3f27a7267f319503cbd858942f4fd2da299d78230"},
+    {file = "isal-1.9.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9f412f2d9f7102f09387a92217c41cbe073697431c97188b3c9b2e1fb022b18e"},
+    {file = "isal-1.9.1-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:d7aca5258b2abe11f2fe9a508e772037a6ad30d39f020160b52fb56b6260728a"},
+    {file = "isal-1.9.1-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:f606ea7f78b9ecbf350c4931f8eba16a7424add16ff0975e7471745c4c91cc64"},
+    {file = "isal-1.9.1-cp314-cp314-win_amd64.whl", hash = "sha256:242b472da5e9613acdbb51c4b42e15f62c64758c600fd094196c2b83ad5e461f"},
+    {file = "isal-1.9.1-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:2b05bb8b78bb9ad81ed040be5a0a570cae41385a0c859fd7a5a8c818f9dd1ab5"},
+    {file = "isal-1.9.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:f891ff8ec9bb5596e6af7e37fc1acf0874542f03d4ab3942f988077f6663e25f"},
+    {file = "isal-1.9.1-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:106ea839feb84ace28a043cea09e46505f38a039cf8c4b38b1c1f409e6420858"},
+    {file = "isal-1.9.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4537a733841de9b30866adaf7f4a040c53585571d1a7431e7a5163ebc0fe2132"},
+    {file = "isal-1.9.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:684c2d295e9815b566da14b150bec252df1deff3a5b80ad420a35edfe8ca2c80"},
+    {file = "isal-1.9.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:98015aa2ec5ba2f816e4a22a2263d83f285ffa6f21c4a8ff44470f940e329493"},
+    {file = "isal-1.9.1-cp314-cp314t-win_amd64.whl", hash = "sha256:ed91c946db077412164575eab440d74b20d194f9316eb5f94b318190324e5254"},
+    {file = "isal-1.9.1-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:5475851364e3c0c42fb3b23a9228698a0c5ee177450fabbfa95f770af7e1a485"},
+    {file = "isal-1.9.1-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:84c785d80874b79e401f10e38fc65e204ba33b15ff705bddf24c0c9c94fc9f51"},
+    {file = "isal-1.9.1-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5e5ea909579d0ef0ebcb19b745e759c3939b882128a888d5501895a158351490"},
+    {file = "isal-1.9.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e27445db176b96a10e41db95f9f2669a1f73ebd3d08d1c98264aab7b9d1dfd97"},
+    {file = "isal-1.9.1-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:dd678b395cee4c9b6f703f9aabb0d9a87afd6d41ca8a85e935a6ea77a137ab1c"},
+    {file = "isal-1.9.1-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:cce72f4e76b1e1b055aed595a0dfcaf06c72a0772fb14c3fe933d90bdb8b2d29"},
+    {file = "isal-1.9.1-cp315-cp315-win_amd64.whl", hash = "sha256:c95c65186c4317f9ae49d3364e98a9d9cd0b63530145f50d95444f8218c80305"},
+    {file = "isal-1.9.1-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:3d409a52ada66a2be1849c16f9b12afc173d8da5f9b1541e3da981daf73abe0b"},
+    {file = "isal-1.9.1-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:80cf805cc8c5f3ad18517280bcc313ae2e4d45168bdc76684f617ba647c9ea07"},
+    {file = "isal-1.9.1-cp315-cp315t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:c8e7263fe1ccf2e4cc5592c260eb0271ce88f27e048eb73e8298b2ca0e282b3b"},
+    {file = "isal-1.9.1-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:92ad1a453db58811203e433e5a65cfd7614aa56e6be6b6e968e9da0ca80cc6d7"},
+    {file = "isal-1.9.1-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:0d8ff121bf826e9892731cffc947cd512b0a4e813c4b4f40cfbdb9c9d1a8fd22"},
+    {file = "isal-1.9.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:61169f6418b6193ffb237d4ca4c631364f2e7c20280be2b548b63e01ff7f58a7"},
+    {file = "isal-1.9.1-cp315-cp315t-win_amd64.whl", hash = "sha256:e4ebbd5e31ca9064d9c0410c154ce69c0ef083d7a7dc1e397be72f88fd458ddc"},
+    {file = "isal-1.9.1-cp39-cp39-macosx_10_9_x86_64.whl", hash = "sha256:a6a91d5258040eca637fcfbaa42e89063eebacae155abe17bd506012b51f3fb1"},
+    {file = "isal-1.9.1-cp39-cp39-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1ba167139ed85d3a6c036cf393d5ed7e6a0854cf0085bec27e7706be07ca59a4"},
+    {file = "isal-1.9.1-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:27d7472b1fb02b8d9aa31273a735aae739a0b35349948e1630ce3e8910e4f674"},
+    {file = "isal-1.9.1-cp39-cp39-musllinux_1_2_aarch64.whl", hash = "sha256:58007efad0f82299992623b637687a9f2eddf7725571a0b5cb92d2730d7d923b"},
+    {file = "isal-1.9.1-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:1f331fdcc7ab52c9ab8922e4bcfaccd383d011cf1091bac19e344c6689141f79"},
+    {file = "isal-1.9.1-cp39-cp39-win_amd64.whl", hash = "sha256:46b389eaea2072a9bcd9a12adae37e64e3197b0df0603707fd500d62dc9923e2"},
+    {file = "isal-1.9.1-pp311-pypy311_pp80-macosx_10_15_x86_64.whl", hash = "sha256:c3edd009bac730a06bd19bdc17374b97f1128165dfc5d80392559571dfee4730"},
+    {file = "isal-1.9.1-pp311-pypy311_pp80-macosx_11_0_arm64.whl", hash = "sha256:98895b7385ab7c5fdf397d1a6cfa680ffc541541b62f26d4d2f2604a79efe503"},
+    {file = "isal-1.9.1-pp311-pypy311_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7b03867197819e642047729a2f6c91e2941a0d2c4cc59e27860b3c1e8b607ecf"},
+    {file = "isal-1.9.1-pp311-pypy311_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:596f8cdc8582340776728a0d32ec08488225757b55ce21f8b9373e16d529285a"},
+    {file = "isal-1.9.1-pp311-pypy311_pp80-win_amd64.whl", hash = "sha256:2cb783b82229d6ca517112d721a820d360bdc25d211f54bfa7da2ad032c6ed82"},
+    {file = "isal-1.9.1-pp312-pypy312_pp80-macosx_10_15_x86_64.whl", hash = "sha256:868a844c5ebb2d8c1bae21e9b5bfcff4b087d583d32dffd19f2b14b2afd0a9cc"},
+    {file = "isal-1.9.1-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:25751a9bb0e8eaabc09a1afd6abf5280cc447298025c0d57c44bce86088dc9e4"},
+    {file = "isal-1.9.1-pp312-pypy312_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:cdc97119d6e740eb501197fd1aa4d31e8ee304d61020bb129c906503233988db"},
+    {file = "isal-1.9.1-pp312-pypy312_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:62869c6cc61216b61cd05b0aa977dced41a183cc9ac3a64d99320e7709694485"},
+    {file = "isal-1.9.1-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:5d7d08aacb02a9d5ec185d7345bba43c5c85003fb314d2853d8eec0c0f55a65c"},
+    {file = "isal-1.9.1.tar.gz", hash = "sha256:d210dca02a689ef2af709d2c62d2daac2e36b5d2fa06e6dc0d023c83fee77e91"},
+]
+
+[[package]]
 name = "minio"
 version = "7.2.0"
 description = "MinIO Python SDK for Amazon S3 Compatible Cloud Storage"
@@ -1390,4 +1473,4 @@ toolz = ">=0.11.1"
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.11"
-content-hash = "11f34658ed5845401ef4fb0f1aa309142a0f69a9adc1959b9a7bd79aa06ef5f2"
+content-hash = "b5cf5d1c90a6471283d99f0a37af6d75422c83a97a630f917ce1469775393ebd"

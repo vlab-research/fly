@@ -1,5 +1,4 @@
 import csv
-import gzip
 import itertools
 import json
 import os
@@ -7,6 +6,7 @@ import tempfile
 from typing import NamedTuple
 
 import polars as pl
+from isal import igzip
 from pydantic import BaseModel
 from vlab_prepro import PreprocessingError, Preprocessor
 
@@ -16,9 +16,10 @@ from .keys import chat_log_key, full_messages_key, responses_key
 from .log import log
 
 
-# Level 6 is zlib's default trade-off; 9 is markedly slower on multi-GB files
-# for a few percent.
-EXPORT_GZIP_LEVEL = 6
+# ISA-L (Intel's gzip implementation) at its default level writes standard gzip
+# several times faster than zlib at level 6, and no larger: compression was most
+# of a large export's CPU time. ISA-L's levels run 0-3.
+EXPORT_GZIP_LEVEL = 2
 
 # Users per batch for responses and chat_log exports. Peak memory grows with
 # this, not with the survey; see "Memory" in exporter/README.md.
@@ -457,7 +458,7 @@ def open_export_file(mode):
     """
     fd, path = tempfile.mkstemp(suffix=".csv.gz")
     os.close(fd)
-    return gzip.open(path, mode, compresslevel=EXPORT_GZIP_LEVEL, newline="" if "t" in mode else None)
+    return igzip.open(path, mode, compresslevel=EXPORT_GZIP_LEVEL, newline="" if "t" in mode else None)
 
 
 def append_csv(fh, df, header):
@@ -679,12 +680,73 @@ def get_form_data(cnf, user, survey, *, as_of):
     return pl.DataFrame(rows, schema=FORM_SCHEMA, orient="row")
 
 
-def export_full_messages(cnf, export_id, user, survey, full_messages_options):
+# Message rows handed to Polars at a time to be written. Rows are Python dicts
+# until then, carrying the raw JSON when it is exported.
+FULL_MESSAGES_CHUNK_ROWS = 5000
+
+
+def get_survey_accounts(cnf, user, survey, *, as_of):
+    """The accounts (responses.pageid) the survey's users answered on, sorted."""
+    q = f"SELECT DISTINCT r.pageid {_SURVEY_RESPONSES} ORDER BY r.pageid"
+    return [row[0] for row in query(cnf, q, vals=(user, survey), as_of=as_of)]
+
+
+def messages_query(n_users, n_accounts, start_time, end_time):
     """
-    Export full message history for a survey as CSV.
-    Streams rows through a generator — never loads all messages into memory.
-    Event type filtering happens in the generator before rows hit disk.
-    Every read is at one snapshot, as in export_data.
+    The query for a batch of users' messages, and the order its values follow:
+    the userids, the accounts, then whichever time bounds are set.
+
+    messages' only index is (userid, account_id, timestamp), so the time bounds
+    narrow the scan only when account_id is constrained too; on userid alone
+    every message the users ever had is read and filtered afterwards. NULL is
+    one more account value to the index, so rows with no account_id are still
+    read at the same cost.
+    """
+    users = ",".join(["%s"] * n_users)
+    accounts = ",".join(["%s"] * n_accounts)
+    q = (
+        "SELECT m.userid, m.timestamp::string AS timestamp, m.content "
+        "FROM messages m "
+        f"WHERE m.userid IN ({users}) "
+        f"AND (m.account_id IN ({accounts}) OR m.account_id IS NULL)"
+    )
+    if start_time is not None:
+        q += " AND m.timestamp >= %s"
+    if end_time is not None:
+        q += " AND m.timestamp < %s"
+    return q + " ORDER BY m.userid, m.timestamp ASC"
+
+
+def get_messages(cnf, userids, accounts, start_time, end_time, *, as_of):
+    """Yields the messages of `userids` on `accounts` as dicts, as the server sends them."""
+    q = messages_query(len(userids), len(accounts), start_time, end_time)
+    bounds = tuple(t for t in (start_time, end_time) if t is not None)
+    columns = ("userid", "timestamp", "content")
+    for row in stream(cnf, q, vals=(*userids, *accounts, *bounds), as_of=as_of):
+        yield dict(zip(columns, row))
+
+
+def write_message_rows(fh, rows, columns):
+    """
+    Appends `rows` (dicts with `columns` as keys) to an open binary CSV, without
+    a header, FULL_MESSAGES_CHUNK_ROWS at a time. Returns how many were written.
+    """
+    schema = {c: pl.String for c in columns}
+    n = 0
+    while chunk := list(itertools.islice(rows, FULL_MESSAGES_CHUNK_ROWS)):
+        pl.DataFrame(chunk, schema=schema, strict=False).write_csv(fh, include_header=False)
+        n += len(chunk)
+    return n
+
+
+def export_full_messages(cnf, export_id, user, survey, full_messages_options,
+                         batch_size=None):
+    """
+    Export a survey's messages as CSV, batch_size users at a time. Each batch's
+    rows are streamed from the database and written in chunks, so memory does
+    not grow with the survey or with a user's history. Event type filtering
+    happens before rows are written. Every read is at one snapshot, as in
+    export_data.
     """
     log.info(f"starting full messages export for survey: {survey}")
     set_export_status(cnf, export_id, status="Querying")
@@ -714,52 +776,33 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options):
     as_of = snapshot_timestamp(cnf)
     log.info(f"export {export_id} reads as of {as_of}")
     userids = get_survey_userids(cnf, user, survey, as_of=as_of)
+    accounts = get_survey_accounts(cnf, user, survey, as_of=as_of)
+    batches = batched(userids, batch_size or EXPORT_USER_BATCH_SIZE)
     log.info(
-        f"full messages export {export_id}: found {len(userids)} users"
+        f"full messages export {export_id}: found {len(userids)} users "
+        f"on {len(accounts)} accounts"
     )
-    set_metadata(cnf, export_id, users=len(userids))
+    set_metadata(
+        cnf, export_id, users=len(userids), rows=0,
+        batches_done=0, batches=len(batches),
+    )
 
     stats = {"total": 0, "json_errors": 0, "filtered": 0, "yielded": 0}
 
-    # Step 2: query messages in batches of userids to force index usage
-    # and avoid full table scan on the 101M-row messages table
-    def _batched_message_rows():
-        batch_size = 500
-        for i in range(0, len(userids), batch_size):
-            batch = userids[i : i + batch_size]
-            placeholders = ",".join(["%s"] * len(batch))
-            q = (
-                f"SELECT m.userid, m.timestamp::string AS timestamp, m.content "
-                f"FROM messages m "
-                f"WHERE m.userid IN ({placeholders})"
-            )
-            extra_vals = []
-            if start_time is not None:
-                q += " AND m.timestamp >= %s"
-                extra_vals.append(start_time)
-            if end_time is not None:
-                q += " AND m.timestamp < %s"
-                extra_vals.append(end_time)
-            q += " ORDER BY m.userid, m.timestamp ASC"
-            yield from query(
-                cnf, q, vals=tuple(batch) + tuple(extra_vals), as_dict=True, as_of=as_of
-            )
-
-    rows = _iter_messages(_batched_message_rows(), allowed_types, include_raw, stats)
-
     set_export_status(cnf, export_id, status="Writing")
-    tmp = open_export_file("wt")
+    tmp = open_export_file("wb")
     try:
-        writer = csv.DictWriter(tmp, fieldnames=columns)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow(row)
+        tmp.write((",".join(columns) + "\n").encode())
+        for i, batch in enumerate(batches, 1):
+            messages = get_messages(cnf, batch, accounts, start_time, end_time, as_of=as_of)
+            write_message_rows(tmp, _iter_messages(messages, allowed_types, include_raw, stats), columns)
+            set_metadata(cnf, export_id, rows=stats["yielded"], batches_done=i)
         tmp.close()
 
-        set_metadata(cnf, export_id, rows=stats["yielded"])
         set_export_status(cnf, export_id, status="Uploading")
         storage_backend.save_file(tmp.name)
     finally:
+        tmp.close()
         os.unlink(tmp.name)
 
     log.info(
