@@ -1,7 +1,8 @@
 # Faster exports: audit and options
 
-Status: **A, B and C built on `feature/export-speedup` (2026-12-03), not yet
-deployed. D waits until A-C are measured in production.** See section 8. Sources: production
+Status: **A, B and C deployed as exporter v0.8.2: staging (helm revision 130)
+and production (revision 699) on 2026-12-03. D waits until a large production
+export has been measured on v0.8.2.** See sections 8 and 9. Sources: production
 `export_status` (vprod), exporter logs in Loki, kube-state-metrics in
 Prometheus, `EXPLAIN` on `messages`. Window: 2026-10-21 → 2026-12-02 (6 weeks).
 Production exporter is v0.8.1 (gzip exports): 2 replicas × `WORKER_THREADS=2`, 2 Gi limit.
@@ -216,3 +217,27 @@ with messages per user.
 
 **Next:** deploy, re-run a Kenya export, and compare with the 12-01 run
 (70 min, 9.58M rows). Then decide on D.
+
+## 9. Deploy, 2026-12-03
+
+- Staging smoke test, full messages with raw JSON and a start bound: 2,073
+  rows. The file is valid gzip, `\n` line ends, raw JSON intact, rows ordered,
+  bot and user sides both present.
+- The test also exercised recovery for real. The outgoing v0.8.1 pod claimed
+  the request moments before Kubernetes stopped it, leaving the job in
+  `Writing`. The new pod reset it once the lock was 10 minutes old and finished
+  it (`retry_count` 2). Under the old 120-minute timeout it would have waited
+  two hours.
+- Production: no export was in flight at deploy time. The old pod exited
+  without claiming a job.
+
+**A pod that is shutting down still claims jobs.** The exporter does not handle
+SIGTERM, so for the 30 s grace period it keeps polling, then dies mid-export.
+The heartbeat bounds the cost at about 10 minutes. Stopping claims on SIGTERM
+would remove it.
+
+**To verify on the next large export** (Kenya's run every few days):
+- run time against 12-01 (70 min, 9.58M rows): about 3× faster expected
+- peak memory well under 2 Gi (it was 994-2,024 MB)
+- no OOMKilled restarts
+- the `batches_done` progress moves steadily
