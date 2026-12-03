@@ -470,10 +470,19 @@ type MachineReportValue struct {
 // fails we log it and still return a *HandledError, because retrying the
 // command risks re-sending a message that was already delivered. The command
 // still failed either way, so it must never be reported as a success.
+// MediaNotInLibraryTag marks a media message that can never be sent: a
+// third-party URL on a provider that sends media only by handle.
+const MediaNotInLibraryTag = "MEDIA_NOT_IN_LIBRARY"
+
 func (w *Worker) reportError(cmd types.SendMessageCommand, err error) error {
 	tag := "STATE_ACTIONS"
 	code := 0
-	if IsPlatformError(err) {
+	var miss *mediaresolve.MissError
+	if errors.As(err, &miss) && miss.Permanent() {
+		// Not in DEAN_ERROR_TAGS, so ERROR without retries; an unrecognised
+		// tag is classed as the study's error (documentation/study-error-alerting.md).
+		tag = MediaNotInLibraryTag
+	} else if IsPlatformError(err) {
 		tag = "FB"
 		var platformErr *PlatformError
 		if errors.As(err, &platformErr) {

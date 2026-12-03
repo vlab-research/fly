@@ -26,15 +26,24 @@ const (
 )
 
 // MissError is a miss on a provider that cannot send by link. It is a plain
-// error on purpose: the conversation goes to ERROR and dean retries it, by
-// which time the reconciler has usually created the handle. A platform error
-// code here would strand the conversation in BLOCKED.
+// error on purpose: the conversation goes to ERROR, and for a miss the
+// reconciler can heal, dean retries it. A platform error code here would
+// strand the conversation in BLOCKED.
 type MissError struct {
 	Reason MissReason
 }
 
 func (e *MissError) Error() string {
+	if e.Permanent() {
+		return "media URL is not from the media library, and this number's provider sends media only by an id it issued: upload the file in the media tab and use its URL"
+	}
 	return fmt.Sprintf("no usable media handle for this provider (%s) and the provider does not send media by link", e.Reason)
+}
+
+// Permanent reports a miss no retry can heal: a third-party URL never gets a
+// handle, so retrying it only spends the participant's retry budget.
+func (e *MissError) Permanent() bool {
+	return e.Reason == MissNotLibraryURL
 }
 
 // Lookup is what the shell found for one asset on one account and provider.

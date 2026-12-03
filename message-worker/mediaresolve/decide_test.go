@@ -66,3 +66,14 @@ func TestDecide(t *testing.T) {
 		})
 	}
 }
+
+func TestMissError_OnlyAThirdPartyURLIsPermanent(t *testing.T) {
+	for _, r := range []MissReason{MissLookupFailed, MissNoHandle, MissHandleDead, MissHandleExpiring} {
+		if (&MissError{Reason: r}).Permanent() {
+			t.Errorf("%s must be retried: the reconciler can heal it", r)
+		}
+	}
+	if !(&MissError{Reason: MissNotLibraryURL}).Permanent() {
+		t.Error("not_library_url can never heal")
+	}
+}

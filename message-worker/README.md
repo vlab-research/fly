@@ -619,15 +619,13 @@ one number. A paced send parks its burrow worker; at 60/min a busy number will
 back the pool up quickly, which is why the rate must be raised with Turn before
 any real study (planning §5).
 
-**Media.** Two cases, decided before any request is made:
-- *By media id* — refused with `ErrTurnMediaHandle`, a plain error (→ `ERROR`,
-  not `BLOCKED`). Our ids come from `media_handle`, which holds **Meta** Cloud
-  API ids; Turn cannot resolve them. With `MEDIA_HANDLE_USE=true` (production)
-  a Turn account gets an id whenever the dashboard fan-out has written a handle
-  under its account id. Turn media upload (`POST /v1/media`) is not implemented.
-- *By link* — passed through. Turn documents `link` only for interactive
-  headers and template parameters, not for plain media messages; this is an
-  open assumption until tested against a live number.
+**Media.** Turn is handle-only by default (`MEDIA_PROVIDERS` `turn.modes =
+["handle"]`): `resolveMedia` looks up the handle Turn issued for this asset and
+number (`provider = 'turn'`), and a miss is a plain error (→ `ERROR`, dean
+retries) while dashboard-server uploads the asset through Turn's `/v1/media`.
+A Meta id is never sent to Turn: the lookup is by provider. Whether Turn
+accepts `link` for plain media is unprobed; adding `"link"` to its modes is the
+switch if it does. See "Media handle layer" below.
 
 **Not configured.** A Turn account on a client without `WithTurn` fails with a
 plain error naming `TURN_BASE_URL`; `main.go` always wires it.
@@ -673,50 +671,53 @@ with the same `Pacer` Turn uses; the default `0` leaves them unpaced, as the
 Cloud API path is, because 360dialog's limit (80 msg/s) is the Cloud API's and
 a paced send holds a pool worker.
 
-**Media (interim).** `media_link_only.go`: `Worker.WithAccounts(tokenStore)`
-lets `resolveMedia` read the account's provider, and a 360dialog account skips
-the `media_handle` lookup, so media goes by `link`. Cached handles are Meta
-media ids, assumed unusable through 360dialog. This is replaced by the
-provider-aware lookup of `planning/provider-media.md` §9 phase 4. A failed
-account lookup is treated as Meta (the send then fails on the same lookup).
+**Media.** 360dialog is link-only by default (`MEDIA_PROVIDERS`
+`360dialog.modes = ["link"]`): no handle lookup, media goes by `link`. Whether
+360dialog accepts ids from its own `/media` upload is unprobed; adding
+`"handle"` to its modes (in both services) turns uploads and lookups on.
 
 **Not configured.** A 360dialog account on a client without `WithD360` fails
 with a plain error naming `D360_BASE_URL`; `main.go` always wires it.
 
 ## Media handle layer
 
-See `planning/media-abstraction.md` for the full design (§8.3 resolution rules, §13 failure
-modes). Summary of how it plugs into this service:
+Feature doc: `documentation/media.md` (§4 the send path, §6 providers). Design:
+`planning/media-abstraction.md`, `planning/provider-media.md`.
 
-- `mediaresolve/mediaresolve.go` is the pure, clock-injected core: `Resolve(now, url, handle,
-  margin) MediaSendable` decides `MediaByID` vs `MediaByURL`; `ParseAssetID(url)` extracts the
-  asset UUID from a `/a/<uuid>` path, host-independent, and reports `false` for any
-  third-party URL (no lookup is attempted for those).
-- `mediastore.go` (`MediaStore` interface, `PostgresMediaStore` impl) is the sole IO: a
-  read-only, uncached primary-key lookup of `(asset_id, account_id)` against
+- `mediaresolve/` is the pure, clock-injected core. `ParseAssetID(url)` extracts
+  the asset UUID from a `/a/<uuid>` path, host-independent, and reports `false`
+  for any third-party URL. `Decide(now, url, modes, lookup, margin)` returns by
+  id (a handle with an id, not expiring within `margin`; NULL `expires_at` is
+  not expiring), else by link when `modes.Link`, else a `*MissError` with a
+  `MissReason` (`not_library_url`, `lookup_failed`, `no_handle`, `handle_dead`,
+  `handle_expiring`).
+- `mediaconfig.go`: `MEDIA_PROVIDERS` → `MediaProviders` (provider → `Modes`).
+  Unset or a provider left out → defaults (meta handle+link, turn handle,
+  360dialog link). `handle_ttl` is accepted and ignored (dashboard-server reads
+  it). Unknown provider, key or mode, or empty modes, stop the worker at
+  startup, as does a leftover `MEDIA_HANDLE_USE`. Provider names go through
+  `ParseProvider` (`tokenstore.go`), tested against
+  `testdata/provider/provider-spellings.json`.
+- `mediastore.go` (`MediaStore`, `PostgresMediaStore`) is the sole IO: a
+  read-only, uncached lookup of `(asset_id, account_id, provider)` in
   `chatroach.media_handle`. The worker never writes media state.
-- `Worker.resolveMedia` (in `worker.go`) is the impure shell that runs once at the top of
+- `Worker.resolveMedia` (`worker.go`) runs once at the top of
   `processSendMessage`, before the platform switch, and sets
-  `SendMessageCommand.ResolvedMedia` (`json:"-"`, never serialised — a derived translation
-  input, not wire data). It implements the three order-sensitive resolution rules:
-  1. A legacy `media_attachment_id` (Messenger only) wins outright — resolver never runs,
-     `ResolvedMedia` stays nil, and the translator's existing byte-for-byte-pinned branch
-     handles it (`translator_attachment_id_test.go`).
-  2. Otherwise, default `ResolvedMedia` to `MediaByURL`. If the handle layer is enabled
-     (`WithMediaStore(..., use=true, ...)`) and the URL parses as one of our asset URLs, look
-     up the handle and let `mediaresolve.Resolve` decide. **A store lookup error is logged
-     and treated as a miss** — degrading to `MediaByURL`, never surfaced as a send failure.
-     This is the design's core invariant: the handle layer can fail entirely (CRDB down, no
-     handle yet, expired with the margin not yet caught by the reconciler) and messages still
-     send.
-  3. Neither URL nor attachment id present — existing validation error, unchanged.
-- The URL fallback is unconditional: every miss sends by link, on every platform and
-  provider. Resolution also runs **before the worker knows the account's provider**: the
-  provider comes from `GetAccount` inside `WhatsAppClient.SendMessage`, after
-  `ResolvedMedia` is set, and the handle lookup is by `(asset_id, account_id)` only. So a
-  Turn account is handed whatever handle exists under its account id (a Meta id), which
-  the Turn path then refuses with `ErrTurnMediaHandle`; with no handle it sends by link.
-  The agreed per-provider design is `planning/provider-media.md` (not built).
+  `SendMessageCommand.ResolvedMedia` (`json:"-"`, a derived translation input):
+  1. A legacy `media_attachment_id` (Messenger only) wins outright; resolution
+     never runs.
+  2. A URL: the default is by link. With `WithMedia(store, accounts, providers,
+     margin)` wired, it reads the account through `AccountLookup` (the
+     `TokenStore`, cached) — a failure is a plain error — then, when the
+     provider has the `handle` mode and the URL is ours, looks the handle up for
+     that provider and lets `Decide` choose. A store error is a miss: by link
+     where the provider allows it, otherwise an error.
+  3. A miss on a provider without `link` returns a plain error (not a
+     `PlatformError`), logged as `media miss on a handle-only provider` with
+     asset, account, provider and reason; it is reported as `STATE_ACTIONS`, so
+     the conversation goes to `ERROR` and dean's errored sweep retries it.
+  Without `WithMedia` (no database at startup) everything goes by link, which
+  fails on a handle-only provider rather than stopping the worker.
 - The three translators (`translateMessengerMedia`, `translateWhatsAppMedia`,
   `translateInstagramMedia`) take `resolved *types.MediaSendable` as an added parameter and
   branch on `resolved.Kind` when no legacy attachment id is present. The exported
@@ -725,17 +726,18 @@ modes). Summary of how it plugs into this service:
   translator test call sites did not need touching.
 - `types.WhatsAppMedia` (`types/whatsapp.go`) gained an `ID` field alongside `Link`, both
   `omitempty`, so exactly one of `{"link": ...}` / `{"id": ...}` is ever sent.
-- **Config**: `MEDIA_HANDLE_USE` (bool, default `false` — ships dark) and
-  `MEDIA_HANDLE_MARGIN` (duration, default `1h`, e.g. `MEDIA_HANDLE_MARGIN=90m`). Wired in
-  `cmd/message-worker/main.go` via `worker.WithMediaStore(mediaStore, config.MediaHandleUse,
-  config.MediaHandleMargin)`; a `PostgresMediaStore` construction failure at startup logs a
-  warning and leaves the worker on URL-only sends rather than failing to start — consistent
-  with "the handle layer is an optimisation, never a requirement."
+- **Config**: `MEDIA_PROVIDERS` (JSON, one Helm value `mediaProviders` shared with
+  dashboard-server) and `MEDIA_HANDLE_MARGIN` (duration, default `1h`). Wired in
+  `cmd/message-worker/main.go` via `worker.WithMedia(mediaStore, tokenStore,
+  config.MediaProviders, config.MediaHandleMargin)`; a `PostgresMediaStore`
+  construction failure at startup logs an error and leaves the worker on
+  link-only sends.
 - **Metrics**: message-worker has no `promauto`/`client_golang` metrics infrastructure today
   (checked: no import of either anywhere in this module or its siblings). The by-URL health
   signal from §8.5 ("a by-URL send for dashboard-uploaded media is an anomaly and should sit
   near zero") is therefore emitted as a structured log line
-  (`w.logger.Info("media resolved by_url", ...)`) rather than a counter. Wiring this into
+  (`w.logger.Info("media resolved by_url", ...)`, only for providers that use handles)
+  rather than a counter. Wiring this into
   real metrics is an open follow-up — see the implementation notes in
   `planning/media-abstraction-build-notes.md`.
 

@@ -365,19 +365,38 @@ func TestResolveMedia_HandleOnlyMiss_IsPlainErrorAndNotSent(t *testing.T) {
 }
 
 // A third-party URL can never have a handle, so on a handle-only provider it
-// fails without a lookup.
-func TestResolveMedia_HandleOnlyThirdPartyURL_Fails(t *testing.T) {
+// fails without a lookup, and is reported under a tag dean does not retry:
+// no retry could heal it.
+func TestResolveMedia_HandleOnlyThirdPartyURL_FailsWithoutRetry(t *testing.T) {
 	store := &stubMediaStore{}
 	sender := &capturingMessageSender{}
-	w := newProviderMediaWorker(t, sender, store, turnAccounts(), DefaultMediaProviders())
+	mockBot := newMockBotserver()
+	defer mockBot.Close()
+	clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
+	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop()).
+		WithMedia(store, turnAccounts(), DefaultMediaProviders(), time.Hour)
 
 	err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, "https://i.imgur.com/x.png"))
 	var miss *mediaresolve.MissError
-	if !errors.As(err, &miss) || miss.Reason != mediaresolve.MissNotLibraryURL {
-		t.Fatalf("expected a not_library_url miss, got %v", err)
+	if !errors.As(err, &miss) || miss.Reason != mediaresolve.MissNotLibraryURL || !miss.Permanent() {
+		t.Fatalf("expected a permanent not_library_url miss, got %v", err)
 	}
 	if store.calls != 0 || sender.calls != 0 {
 		t.Fatalf("expected no lookup and no send, got %d lookups %d sends", store.calls, sender.calls)
+	}
+	if len(mockBot.requests) != 1 {
+		t.Fatalf("expected one machine_report, got %d", len(mockBot.requests))
+	}
+	var event SyntheticEvent
+	if err := json.Unmarshal(mockBot.requests[0], &event); err != nil {
+		t.Fatal(err)
+	}
+	var report MachineReportValue
+	if err := json.Unmarshal(*event.Event.Value, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Error.Tag != MediaNotInLibraryTag || !strings.Contains(report.Error.Message, "media tab") {
+		t.Fatalf("expected tag %s naming the fix, got %+v", MediaNotInLibraryTag, report.Error)
 	}
 }
 
