@@ -498,7 +498,7 @@ Sizes are build effort including tests, assuming the Turn seam as it stands.
 | 1 | **built** (signature not built, see decisions log 2026-12-03) — hermes `POST /360dialog/{account_id}`: header token, optional signature, `phone_number_id` check, constant-time fix; Rust unit and router tests | S (1–2 days) | yes |
 | 2 | worker: `ProviderD360`, `d360.go`, shared 429 rule, lenient error decoding, `insufficient_balance`, media by link for 360dialog accounts; Go tests with `-race` | S (1–2 days) | yes |
 | 3 | facebot mock and e2e suite (below) | S–M (2 days) | yes |
-| 4 | IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the provider-move runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
+| 4 | **built** — IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the provider-move runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
 | 5 | dashboard: `fanOutHandles` skips non-Meta accounts; health via `/health_status`; register guard | S (1 day) | no, but before a second customer. **Built 2026-12-03 except `fanOutHandles`** (media files belong to the provider-media work) |
 | 6 | dashboard template CRUD for 360dialog | M (2–3 days) | no; the Hub works meanwhile. **Built 2026-12-03** |
 | 7 | media pre-upload through 360dialog `/media`: built as part of `planning/provider-media.md` §9, not separately | — | no |
@@ -586,6 +586,40 @@ testrunner (`seed-db.ts`, `stack.ts`, `sender.ts`, `test.tc.ts`):
 
 ## IaC and secrets (nothing applied by this plan)
 
+**As built (phase 4, 2026-12-03).** The design below was superseded by the
+derived-token decision: there is no `hermes-360dialog` secret,
+`D360_WEBHOOK_TOKEN_KEY` or `D360_PLATFORM_SECRETS`. What exists:
+
+- One optional secret, `provider-webhook` (`PROVIDER_WEBHOOK_TOKEN_KEY`),
+  template `dashboard-server/.env-provider-webhook-example`, read by hermes and
+  dashboard-server; rows in `documentation/secrets.md`.
+- Values in both `staging.yaml` and `production.yaml`: message-worker
+  `TURN_BASE_URL`, `TURN_RATE_PER_MINUTE`, `D360_BASE_URL`,
+  `D360_RATE_PER_MINUTE` (`"0"`, unpaced); dashboard `D360_BASE_URL`,
+  `PROVIDER_WEBHOOK_BASE_URL`, `PROVIDER_WEBHOOK_TOKEN_KEY` (secretKeyRef,
+  optional); hermes `PROVIDER_WEBHOOK_TOKEN_KEY` (same). All inert until a
+  `credentials` row carries a provider; with the key unset hermes answers 503
+  on `/turn` and `/360dialog` and the dashboard's connect form 503.
+  `helm template` renders for both.
+- Partner webhooks on their own host (decision 1): hermes' ingress has a second
+  rule, `fly-providers.vlab.digital` / `staging.fly-providers.vlab.digital`,
+  routing only `/turn` and `/360dialog`, TLS from cert-manager
+  (`fly-providers-cert`, `staging-fly-providers-cert`).
+  `PROVIDER_WEBHOOK_BASE_URL` names it. The DNS CNAMEs (to
+  `vlab-cluster.vlab.digital`, Netlify zone, `documentation/staging.md`) are
+  not code and must exist before this deploys, or 360dialog webhooks set by the
+  form point at a name that does not resolve.
+- `devops/associate-whatsapp-number.sh` is committed and takes
+  `--provider meta|turn|360dialog`, `--update` (provider moves, rotations) and
+  `--dry-run`. It only writes the row: for 360dialog the dashboard form stays
+  the one implementation of route A steps 1 to 3 (after a move the owner
+  submits the key there, which then updates their 360dialog row and sets the
+  webhook); for Turn it prints the webhook URL. The runbook below now lives in
+  `documentation/360dialog-whatsapp.md`, "Moving a live number to another
+  provider".
+
+The original design, kept for the record:
+
 - `devops/values/{staging,production}.yaml`:
   - message-worker: `D360_BASE_URL: "https://waba-v2.360dialog.io"`.
   - hermes: `D360_WEBHOOK_TOKEN_KEY` and `D360_PLATFORM_SECRETS` from a new
@@ -610,6 +644,9 @@ testrunner (`seed-db.ts`, `stack.ts`, `sender.ts`, `test.tc.ts`):
   `--provider` and an update mode for provider moves.
 
 ## Provider-move runbook (a live number moves provider)
+
+Now maintained in `documentation/360dialog-whatsapp.md`, "Moving a live number
+to another provider"; this is the design it came from.
 
 One runbook for every move: Turn or direct Cloud → 360dialog, and any later
 move between providers. It collects the steps from "Number migration",
@@ -787,7 +824,7 @@ Items 1 and 2 were fixed in the documentation pass of 2026-12-03
    with `==`.
 4. `documentation/whatsapp-onboarding.md` points at
    `devops/associate-whatsapp-number.sh`, which is not committed on this branch
-   (it is untracked in the main worktree).
+   (it is untracked in the main worktree). **Resolved in phase 4:** committed and extended.
 5. `documentation/whatsapp-onboarding.md` and `whatsapp-templates.md` predate
    Meta's account model change. "WABA" now means the per-provider Messaging
    account, and a number can have several, each with its own templates and

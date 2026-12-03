@@ -101,19 +101,32 @@ number. The agreed media design for providers is
 
 1. In Turn, for the number: create an API token; make sure no journeys or
    automations are active (they would answer participants too).
-2. Choose `account_id`; insert the `credentials` row above for the researcher.
-3. Compute the number's webhook token:
-   `bash devops/provider-webhook-token.sh dashboard-server/.env-provider-webhook-<env> <account_id>`.
-   Nothing changes in hermes. (Once per environment only: generate
+2. Choose `account_id`, then write the `credentials` row and get the webhook URL:
+   ```bash
+   WHATSAPP_ACCESS_TOKEN=<turn token> bash devops/associate-whatsapp-number.sh \
+     --provider turn <namespace> <researcher email> <account_id>
+   ```
+   It checks the researcher exists and the id is free, writes the row above,
+   and prints `https://<providers host>/turn/<account_id>/<token>`, the token
+   computed by `devops/provider-webhook-token.sh` from
+   `dashboard-server/.env-provider-webhook-<env>`.
+3. Nothing changes in hermes. (Once per environment only: generate
    `PROVIDER_WEBHOOK_TOKEN_KEY` into `dashboard-server/.env-provider-webhook-<env>`,
    apply with `devops/secrets.sh <ns> provider-webhook dashboard-server/.env-provider-webhook-<env>`,
    then restart `deployment/gbv-hermes` and `deployment/gbv-dashboard`. The
    same secret serves 360dialog.)
-4. In Turn, point the webhook at `https://<hermes host>/turn/<account_id>/<token>`,
-   subscription `whatsapp`. Turn's own HMAC secret for the webhook can be left
-   as Turn generates it; hermes does not use it.
+4. In Turn, point the webhook at the printed URL, subscription `whatsapp`.
+   The host is `PROVIDER_WEBHOOK_BASE_URL` in `devops/values/<env>.yaml`
+   (`fly-providers.vlab.digital`, staging `staging.fly-providers.vlab.digital`),
+   hermes' host for partner webhooks, which serves only `/turn` and
+   `/360dialog`. Turn's own HMAC secret for the webhook can be left as Turn
+   generates it; hermes does not use it.
 5. Ask Turn to raise the number's API limit, then raise `TURN_RATE_PER_MINUTE`
    in `devops/values/<env>.yaml` to match.
+
+Rotating the Turn token: rerun step 2 with `--update` and the new token. Moving
+a live number to or from Turn: `documentation/360dialog-whatsapp.md`, "Moving a
+live number to another provider".
 
 ## Tests
 

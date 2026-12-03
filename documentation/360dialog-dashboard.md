@@ -34,7 +34,7 @@ group's own Fly user owns its rows (decision 8 in
 | template create | `POST {graph}/{waba_id}/message_templates` | `POST {D360}/message_templates`, same payload, no `waba_id` | `400`, nothing called |
 | template status refresh (PENDING rows) | `GET …/message_templates?name=` | `GET {D360}/message_templates/{fb_template_id}` per row, since no `name` filter is documented | skipped |
 | template delete | `DELETE …?hsm_id=&name=`; code 100 = already gone | `DELETE {D360}/message_templates?hsm_id=&name=`; code 100 or HTTP 404 = already gone | `400` |
-| connect | Embedded Signup | `POST /whatsapp/360dialog/connect` (below) | by script (`turn-whatsapp.md`) |
+| connect | Embedded Signup | `POST /whatsapp/360dialog/connect` (below) | `devops/associate-whatsapp-number.sh --provider turn` (`turn-whatsapp.md`) |
 
 Every 360dialog answer is normalised to Graph's shape
 (`utils/d360/d360.core.js#normaliseResponse`): a Graph `{"error":{…}}` passes
@@ -64,7 +64,8 @@ browser ──POST /whatsapp/360dialog/connect {api_key}──▶ dashboard-serv
   (row written, webhook refused).
 - A number already connected through Meta or Turn is refused (`409`). Moving a
   live number between providers is the provider-move runbook in
-  `planning/360dialog-integration.md`, done by Virtual Lab, because its steps
+  `documentation/360dialog-whatsapp.md`, done by Virtual Lab with
+  `devops/associate-whatsapp-number.sh --update`, because its steps
   (templates, media, Meta's conversation routing) have an order.
 - A number owned by another Fly user is refused (`409`), by
   `unique_messaging_account` (migration 20).
@@ -77,7 +78,7 @@ browser ──POST /whatsapp/360dialog/connect {api_key}──▶ dashboard-serv
 | env | default | meaning |
 |---|---|---|
 | `D360_BASE_URL` | `https://waba-v2.360dialog.io` | 360dialog Messaging API; tests point it at a local server |
-| `PROVIDER_WEBHOOK_BASE_URL` | unset | hermes' public origin (`https://fly-botserver.vlab.digital` in production) |
+| `PROVIDER_WEBHOOK_BASE_URL` | unset | hermes' host for partner webhooks (`https://fly-providers.vlab.digital` in production, `https://staging.fly-providers.vlab.digital` in staging; that ingress host serves only `/turn` and `/360dialog`) |
 | `PROVIDER_WEBHOOK_TOKEN_KEY` | unset | the Virtual Lab webhook token key, from the optional `provider-webhook` secret. **Must be the same value hermes derives the token from**, or every 360dialog webhook gets 403 |
 
 With the last two unset, the connect endpoint answers `503` and calls nothing;

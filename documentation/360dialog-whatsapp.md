@@ -8,8 +8,8 @@ ordinary WhatsApp account to everything past the two edges: platform
 connecting a number: `documentation/360dialog-dashboard.md`) know the
 provider. Everything that leaves them is Meta-shaped, error codes included.
 
-Design, open assumptions and the provider-move runbook:
-`planning/360dialog-integration.md`.
+Design and open assumptions: `planning/360dialog-integration.md`. Moving a live
+number between providers: "Moving a live number to another provider" below.
 
 ## The account
 
@@ -98,15 +98,20 @@ Configuration lives in `devops/values/{staging,production}.yaml` under
 
 The dashboard's "WhatsApp through 360dialog" form writes the `credentials` row
 and sets the webhook with the right token (`documentation/360dialog-dashboard.md`).
-Nothing changes in hermes. By hand, for example after the form's webhook call
-failed:
+Nothing changes in hermes. It is the only path that checks the key against
+`/health_status` and sets the webhook, so it is the way to connect a number, to
+rotate its key (regenerating the key in 360dialog deletes the webhook; submit
+the new key) and to retry after its webhook call failed (`502`).
 
-1. Compute the number's token:
-   `bash devops/provider-webhook-token.sh dashboard-server/.env-provider-webhook-<env> <phone_number_id>`.
-2. Set the number's webhook with its own key:
-   `POST https://waba-v2.360dialog.io/v1/configs/webhook`,
-   `{"url": "https://<hermes host>/360dialog/<phone_number_id>", "headers": {"X-Vlab-Webhook-Token": "<token>"}}`.
-   Regenerating the API key deletes this webhook; set it again after.
+`devops/associate-whatsapp-number.sh --provider 360dialog` only writes the row.
+It exists for what the form refuses, a provider move (below): after it, the
+owner submits the same key in the form, which then finds a 360dialog row of
+theirs, updates it and sets the webhook.
+
+Webhook URLs use hermes' partner-webhook host, `fly-providers.vlab.digital`
+(staging `staging.fly-providers.vlab.digital`), which routes only `/turn` and
+`/360dialog`, so those routes can later move to their own hermes release without
+re-pointing any number.
 
 `PROVIDER_WEBHOOK_TOKEN_KEY` is set up once per environment in the
 `provider-webhook` secret, which dashboard-server (sets tokens) and hermes
@@ -115,6 +120,54 @@ failed:
 (`dashboard-server/.env-provider-webhook-example`), apply with
 `bash devops/secrets.sh <ns> provider-webhook dashboard-server/.env-provider-webhook-<env>`,
 then restart both `deployment/gbv-hermes` and `deployment/gbv-dashboard`.
+
+## Moving a live number to another provider
+
+One procedure for every move: Turn or direct Cloud API to 360dialog, and any
+later move between providers. Rare, done by Virtual Lab by hand. The order
+matters, because Meta switches routing in one step.
+
+1. **New provider on the number.** The customer adds the new provider to the
+   number (Embedded Signup, existing number). The old provider is not removed.
+2. **Check the `phone_number_id` is unchanged.** It must equal our
+   `credentials.key` (for 360dialog, the dashboard form shows the key's
+   `phone_number_id`; 360dialog's Hub shows it too). If it differs, stop: the move would start new
+   conversations for every participant, because `states` is keyed on
+   `(userid, pageid)`.
+3. **Templates.** They do not carry over to the new Messaging account. Until
+   they are duplicated there (360dialog support does this on request) and
+   APPROVED, template sends fail with **132001**, although our
+   `message_templates` rows still say APPROVED.
+4. **Credentials row and webhook.** Rewrite the existing row; a second row is
+   refused by `unique_messaging_account`:
+   ```bash
+   WHATSAPP_ACCESS_TOKEN=<new provider's token or key> bash devops/associate-whatsapp-number.sh \
+     --update --provider <turn|360dialog|meta> <namespace> <owner email> <phone_number_id> [waba_id]
+   ```
+   It replaces `provider`, `access_token` and `waba_id` (the old provider's
+   Messaging account id; required again only for `meta`) and keeps the rest.
+   For 360dialog the owner then submits the same key in the dashboard form,
+   which sets the webhook; for Turn the script prints the URL to paste into
+   Turn. Then wait `TOKEN_CACHE_TTL` (300 s by default) so every
+   message-worker replica sends through the new provider.
+5. **Media.** Cached `media_handle` ids belong to the old provider. Until
+   `planning/provider-media.md` §6 (per-provider handles and a reconcile) is
+   built: a number moved to 360dialog skips the handle lookup and sends media
+   by link, so it needs nothing; a number moved to Turn from the Cloud API
+   keeps its Meta handles under the same `account_id`, and the worker refuses
+   those sends (`ErrTurnMediaHandle`, conversation to ERROR;
+   `documentation/turn-whatsapp.md`). Do not move a number whose live surveys
+   send media to Turn until that is built.
+6. **Conversation routing.** Only now does the customer switch Conversation
+   routing to the new provider in Business Suite.
+
+   Between steps 4 and 6, free-form sends fail with **131070** ("another app
+   is controlling this thread"), which is not in `DEAN_FB_CODES`, so those
+   participants stay BLOCKED. Either do 4 to 6 within minutes of each other at
+   a quiet hour and re-drive the BLOCKED ones by hand, or add 131070 to
+   `DEAN_FB_CODES` (`devops/values/<env>.yaml`) for the move.
+7. **Old provider.** Keep its flows off (Turn). Remove it only after a day of
+   clean traffic.
 
 ## Not covered yet
 

@@ -78,6 +78,16 @@ WHATSAPP_ACCESS_TOKEN=EAAB... bash devops/associate-whatsapp-number.sh \
   vprod researcher@example.com 1023456789 2098765432 "+1-555-1234"
 ```
 
+It reaches the database the way every devops script does (`kubectl exec` into
+`gbv-cockroachdb-0`), and needs only `jq` besides. `--dry-run` runs the checks
+and prints the write. The same script writes Turn and 360dialog rows
+(`--provider turn|360dialog`, `documentation/turn-whatsapp.md`,
+`documentation/360dialog-whatsapp.md`; a new 360dialog number is connected in
+the dashboard instead) and, with `--update`, rewrites an
+existing row: a token rotation, or the credentials step of a provider move
+(`documentation/360dialog-whatsapp.md`, "Moving a live number to another
+provider").
+
 ### Production Prerequisites (Track A)
 
 Everything below `credentials` is already deployed and migrated in `vprod` —

@@ -94,9 +94,17 @@ check is the `PartnerAccount` extractor in `handlers.rs`, built on the pure
 has no database, no credentials lookup and no per-number configuration: it needs
 only `PROVIDER_WEBHOOK_TOKEN_KEY` and Kafka. Connecting a number therefore needs no
 hermes deploy, restart or secret change; the operator computes the number's token
-with `devops/provider-webhook-token.sh` and pastes it into the provider. Keep it
+with `devops/provider-webhook-token.sh` (which `devops/associate-whatsapp-number.sh
+--provider turn|360dialog` calls) and pastes it into the provider. Keep it
 that way: a lookup here would put a database on the ingest path of every partner
 message.
+
+**Partner webhooks have their own public host**, `fly-providers.vlab.digital`
+(staging `staging.fly-providers.vlab.digital`), a second rule on hermes' ingress
+that routes only `/turn` and `/360dialog`. Providers store the URL per number, so
+a host of its own lets the partner routes move to a separate hermes release
+later without re-pointing every number. dashboard-server's
+`PROVIDER_WEBHOOK_BASE_URL` names it.
 
 | Outcome | Status |
 |---|---|
