@@ -66,8 +66,13 @@ Changing `account_id` later starts new conversations for everyone, because
 
 - `POST {TURN_BASE_URL}/v1/messages`, `Authorization: Bearer <token>`. The body is
   the Cloud API body without `messaging_product`.
+- Turn is one entry of message-worker's provider table (`waProviders`,
+  `message-worker/README.md` "WhatsApp providers"); the send and the error
+  mapping are shared with Meta and 360dialog.
 - Turn's error bodies (`errors[]`) and Graph bodies (`error{}`) are mapped to the
-  Meta error code, so retries and BLOCKED handling match the Cloud API path.
+  Meta error code, so retries and BLOCKED handling match the Cloud API path. An
+  error with no code, including one in a 2xx body, is a plain error: the
+  conversation goes to ERROR, which dean retries, not BLOCKED.
 - 429 is always retried, waiting at least `Retry-After`. A 429 still failing after
   the retry budget is reported as 130429, which dean's blocked sweep retries.
   The rule is shared with 360dialog (`documentation/360dialog-whatsapp.md`).

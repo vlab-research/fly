@@ -576,108 +576,83 @@ any other value is an error
 conversation goes to `ERROR` (dean retries) rather than `BLOCKED`.
 `StaticTokenStore.WithProvider` sets the provider in tests.
 
-## Turn.io provider (WhatsApp)
+## WhatsApp providers (Meta, Turn, 360dialog)
 
-A Turn-connected number is still platform `whatsapp`; the provider is a property
-of the account. Design and contracts: `planning/turn-integration.md` §2.3.
-`WhatsAppClient.SendMessage` branches on the account's provider **after** the
-token lookup and type check; the Meta Cloud API path is unchanged.
+A Turn- or 360dialog-connected number is still platform `whatsapp`; the
+provider is a property of the account (`credentials.details.provider`). Feature
+docs: `documentation/turn-whatsapp.md`, `documentation/360dialog-whatsapp.md`.
 
-| | Meta (default) | Turn (`details.provider = "turn"`) |
-|---|---|---|
-| URL | `POST {WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `POST {TURN_BASE_URL}/v1/messages` (number implied by the token) |
-| Auth | `Bearer <access_token>` | `Bearer <access_token>` (Turn API token) |
-| Body | `messaging_product`, `recipient_type`, `to`, type body | same, **without** `messaging_product` |
-| Success | `{"messages":[{"id"}]}` | same |
-| Error body | Graph `{"error":{code,message}}` | Graph `{"error":{}}` or on-prem `{"errors":[{code,title,details}]}` |
+**One table, one send.** `waProviders` (`whatsapp_providers.go`) holds
+everything that differs between providers; `WhatsAppClient.SendMessage`
+(`whatsapp_client.go`) and `parseSendResponse` (`provider_errors.go`) are
+shared. The send looks the account's provider up **after** the token lookup and
+type check, builds the body, waits for the provider's pacer (if any), POSTs,
+and classifies the answer.
 
-Pure helpers live in `turn.go` (`turnMessagesURL`, `buildTurnSendBody`,
-`classifyTurnError`, `parseTurnSuccess`, `parseRetryAfter`); `sendTurn` in
-`whatsapp_client.go` is the IO shell.
+| | Meta (default) | Turn (`turn`) | 360dialog (`360dialog`) |
+|---|---|---|---|
+| URL | `{WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `{TURN_BASE_URL}/v1/messages` (number implied by the token) | `{D360_BASE_URL}/messages` (number implied by the key) |
+| Auth | `Bearer <access_token>` | `Bearer <access_token>` (Turn API token) | `D360-API-KEY: <access_token>` |
+| Body | Cloud API body (`buildCloudSendBody`) | the same **without** `messaging_product` | the Cloud API body |
+| Error body | Graph `{"error":{code,message}}` | Graph, or on-prem `{"errors":[{code,title,details}]}` | `{"error":"<string>"}`, `{"code":"insufficient_balance",...}`, or Graph |
+| Pacing | none | `TURN_RATE_PER_MINUTE` (default 60, must be > 0) | `D360_RATE_PER_MINUTE` (default 0 = unpaced) |
+| 429 | classified like any status | own per-number limit, retried after `Retry-After` | same as Turn |
 
-**Errors.** A Turn error becomes a `*PlatformError` carrying the **Meta** error
-code from the body, so `reportError` (FB → BLOCKED), `WHATSAPP_RETRY_CODES` and
-dean's `DEAN_FB_CODES` treat it exactly like the same code from the Cloud API. A
-body with no code falls back to the HTTP status, as the Meta path does.
+A partner's config is read generically (`loadProviderConfigs` in `config.go`)
+from `<PREFIX>_BASE_URL` and `<PREFIX>_RATE_PER_MINUTE`, the prefix and
+defaults coming from its table entry, into `Config.Providers`; `main.go` passes
+that to `WithProviders`. `NewWhatsAppClient` starts every provider at its
+defaults, so there is no "provider not configured" state.
 
-**429.** Turn's own per-number limit. Always retriable. The `Retry-After`
-header (seconds, or an HTTP-date) is carried on `PlatformError.RetryAfter`, and
-`RetryWithBackoff` waits `max(backoff, RetryAfter)` before the next attempt —
-not capped by `MAX_BACKOFF_MS`, but still bounded by `MAX_RETRY_ELAPSED` (a
-Retry-After that would overrun the budget ends the retries instead). Meta
-errors never set `RetryAfter`, so Meta retry timing is unchanged. A 429 whose
-body carries no code is reported as `130429` (Cloud API throughput limit): if
-retries are exhausted the conversation lands on a code dean's blocked sweep
-already retries, instead of a bare `429` it does not know.
+**Adding a provider** is one `waProviders` entry, its spelling in
+`ParseProvider` (`tokenstore.go`) and `testdata/provider/provider-spellings.json`,
+its media modes default (`mediaconfig.go`), and its values-file env vars.
 
-**Pacing.** `pacer.go`: each Turn number is limited to `TURN_RATE_PER_MINUTE`
-sends (default 60, Turn's documented default), spaced evenly with no burst — a
-burst-then-refill bucket could put twice the limit into one fixed window, and
-Turn does not say whether its window is fixed or sliding. In-retry attempts are
-paced too. **The limit is per replica**: N replicas can send N × the rate for
-one number. A paced send parks its burrow worker; at 60/min a busy number will
-back the pool up quickly, which is why the rate must be raised with Turn before
-any real study (planning §5).
+**Errors leave Meta-shaped** (`parseSendResponse`). The body is decoded
+leniently (`sendResponse`: `error` as a Graph object or a bare string, an
+on-prem `errors[]`, a raw top-level `code`). Then:
+- a 2xx body with an error is that error; with no code it is a **plain error**
+  (`STATE_ACTIONS` → `ERROR`, dean retries), since a code-less
+  `*PlatformError` would leave the conversation `BLOCKED` where no retry
+  reaches it;
+- the provider's `accountError` (360dialog: `insufficient_balance`) returns an
+  `AccountError`: not a `*PlatformError`, so the conversation goes to `ERROR`,
+  and `main.go` logs any `AccountError` at error level because every send on
+  the number fails until a person acts. Account-level 401/403 and locked
+  numbers belong here too (VIR-133);
+- a 429 from a provider with `ownRateLimit` is `rateLimitError`: always
+  retriable, `Retry-After` carried on `PlatformError.RetryAfter`, and reported
+  as `130429` (`throughputLimitCode`) when the body has no code, so exhausted
+  retries land on a code dean's blocked sweep already retries. Meta's 429s are
+  not: its account-wide limits are deliberately left out of in-worker retry
+  (`WHATSAPP_RETRY_CODES` in the values files);
+- a Meta code in the body becomes a `*PlatformError` with that code, so
+  `reportError` (FB → `BLOCKED`), `WHATSAPP_RETRY_CODES` and dean's
+  `DEAN_FB_CODES` treat it exactly as the same code from the Cloud API;
+- anything else falls back to the HTTP status (`isRetriableHTTPStatus`: 5xx,
+  408 and 429 retriable, other 4xx not).
+
+**Retry-After.** `RetryWithBackoff` waits `max(backoff, RetryAfter)` — not
+capped by `MAX_BACKOFF_MS`, bounded by `MAX_RETRY_ELAPSED` (a Retry-After that
+would overrun the budget ends the retries instead), and capped at 5 minutes
+when `MAX_RETRY_ELAPSED` is unset. Meta errors never set `RetryAfter`, so Meta
+retry timing is unchanged.
+
+**Pacing.** `pacer.go`: each paced number gets its rate spaced evenly with no
+burst — a burst-then-refill bucket could put twice the limit into one fixed
+window, and Turn does not say whether its window is fixed or sliding. In-retry
+attempts are paced too. **The limit is per replica**: N replicas can send N ×
+the rate for one number. A paced send parks its burrow worker; at 60/min a busy
+Turn number backs the pool up quickly, which is why the rate must be raised
+with Turn before any real study. 360dialog is unpaced by default because its
+limit (80 msg/s) is the Cloud API's and a paced send holds a pool worker.
 
 **Media.** Turn is handle-only by default (`MEDIA_PROVIDERS` `turn.modes =
 ["handle"]`): `resolveMedia` looks up the handle Turn issued for this asset and
 number (`provider = 'turn'`), and a miss is a plain error (→ `ERROR`, dean
 retries) while dashboard-server uploads the asset through Turn's `/v1/media`.
-A Meta id is never sent to Turn: the lookup is by provider. Whether Turn
-accepts `link` for plain media is unprobed; adding `"link"` to its modes is the
-switch if it does. See "Media handle layer" below.
-
-**Not configured.** A Turn account on a client without `WithTurn` fails with a
-plain error naming `TURN_BASE_URL`; `main.go` always wires it.
-
-## 360dialog provider (WhatsApp)
-
-A 360dialog-connected number is platform `whatsapp` with
-`credentials.details.provider = "360dialog"`; its `access_token` is the
-number's 360dialog API key. Design: `planning/360dialog-integration.md`
-("Outbound"). Feature doc: `documentation/360dialog-whatsapp.md`.
-
-| | Meta (default) | 360dialog |
-|---|---|---|
-| URL | `POST {WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `POST {D360_BASE_URL}/messages` (number implied by the key) |
-| Auth | `Bearer <access_token>` | `D360-API-KEY: <access_token>`, no `Authorization` |
-| Body | Cloud API body (`buildCloudSendBody`) | the same bytes; 360dialog requires `messaging_product`, `recipient_type` and `type` |
-| Error body | Graph `{"error":{code,message}}` | `{"error":"<string>"}`, `{"code":"insufficient_balance","error":...}`, or Graph |
-
-Pure helpers live in `d360.go` (`d360MessagesURL`, `classifyD360Error`,
-`parseD360Success`); `sendD360` in `whatsapp_client.go` is the IO shell, and it
-shares `postProvider` (the POST, body read and `Retry-After` parse) with
-`sendTurn`.
-
-**Errors leave Meta-shaped.** `error` is decoded leniently (`providerError` in
-`provider_errors.go`: Graph object or bare string). A Meta code in the body
-becomes a `*PlatformError` with that code, so 131047/131026/131056 behave as on
-the Cloud API. A string error has no code and falls back to the HTTP status
-(`isRetriableHTTPStatus`: 5xx retriable, other 4xx not, which is also
-360dialog's guidance).
-
-**429.** `rateLimitError` (`provider_errors.go`), shared with Turn: always
-retriable after `max(backoff, Retry-After)`; reported as `130429`
-(`throughputLimitCode`) when the body has no code.
-
-**`insufficient_balance`.** Returns `ErrD360InsufficientBalance`, a plain
-error: the participant did nothing, so `reportError` tags it `STATE_ACTIONS`
-and the conversation goes to `ERROR`, which dean retries, not `BLOCKED`.
-`main.go` logs it at error level, since every send on the number fails until
-the account owner tops up.
-
-**Pacing.** Optional. `D360_RATE_PER_MINUTE` > 0 paces each 360dialog number
-with the same `Pacer` Turn uses; the default `0` leaves them unpaced, as the
-Cloud API path is, because 360dialog's limit (80 msg/s) is the Cloud API's and
-a paced send holds a pool worker.
-
-**Media.** 360dialog is link-only by default (`MEDIA_PROVIDERS`
-`360dialog.modes = ["link"]`): no handle lookup, media goes by `link`. Whether
-360dialog accepts ids from its own `/media` upload is unprobed; adding
-`"handle"` to its modes (in both services) turns uploads and lookups on.
-
-**Not configured.** A 360dialog account on a client without `WithD360` fails
-with a plain error naming `D360_BASE_URL`; `main.go` always wires it.
+A Meta id is never sent to Turn: the lookup is by provider. 360dialog is
+link-only by default. See "Media handle layer" below.
 
 ## Media handle layer
 

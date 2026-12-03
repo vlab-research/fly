@@ -73,8 +73,11 @@ participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}�
 - 403 `{"code":"insufficient_balance"}` (the customer's prepaid balance is
   empty) is not a participant failure: the conversation goes to **ERROR**, which
   dean retries, and message-worker logs it at error level. Every send on that
-  number fails until the account owner tops up. Account-level failures in
-  general are VIR-133.
+  number fails until the account owner tops up. In message-worker this is an
+  `AccountError`, the provider-neutral kind; other account-level failures
+  (401/403, locked numbers) are VIR-133.
+- A 2xx answer that carries an error with no code is a plain error (ERROR,
+  dean retries), as for every provider.
 - Pacing is off by default (`D360_RATE_PER_MINUTE=0`): 360dialog allows 80
   msg/s per number, the same as the Cloud API, which is not paced either. A
   positive value paces each number per replica, as `TURN_RATE_PER_MINUTE` does.
@@ -91,8 +94,10 @@ replybot ─▶ commands ─▶ message-worker ── credentials.details.provid
                               └─POST {D360_BASE_URL}/messages, D360-API-KEY ─▶ 360dialog ─▶ WhatsApp ─▶ participant
 ```
 
-Configuration lives in `devops/values/{staging,production}.yaml` under
-`message-worker`. Neither value does anything until an account carries
+360dialog is one entry of message-worker's provider table (`waProviders`,
+`message-worker/README.md` "WhatsApp providers"); the send and the error
+mapping are shared with Meta and Turn. Configuration lives in
+`devops/values/{staging,production}.yaml` under `message-worker`. Neither value does anything until an account carries
 `provider = "360dialog"`.
 
 ## Connecting a number (webhook)
@@ -184,7 +189,7 @@ the 360dialog key to Graph. Switching 360dialog to handles is a
 
 ## Tests
 
-- Unit: `message-worker/d360_test.go` (`go test -race ./...`);
+- Unit: `message-worker/provider_test.go` (`go test -race ./...`);
   `hermes/tests/handlers.rs` for the token (header, path, missing, wrong, unset
   key), byte-identity with `/whatsapp` and the `phone_number_id` check.
 - e2e: `describe('360dialog WhatsApp provider')` in
