@@ -1246,24 +1246,23 @@ message-worker:
     # topic through hermes, this one guards events message-worker writes to it
     # directly.
     #
-    #   "false" (here) -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
-    #   "true"         -> refuse to publish an event lacking account_id/platform
+    #   "false"       -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
+    #   "true" (here) -> log, then refuse to publish an event lacking
+    #                    account_id/platform
     #
-    # MUST STAY "false" IN PRODUCTION FOR NOW. Refusing cannot break message
-    # delivery — the message is sent before the echo is emitted, and the echo's
-    # error is already logged and swallowed — but it DOES drop the echo, and on
-    # WhatsApp the echo is the only thing that advances the conversation. So
-    # "true" converts a producer bug into a full stall of every WhatsApp survey,
-    # whereas "false" degrades replybot to an unscoped replay, which still
-    # advances the conversation. Degraded-but-moving beats stopped.
+    # A refusal cannot break message delivery — the message is sent before the
+    # echo is emitted, and the echo's error is logged and swallowed — but it
+    # DOES drop the echo, and on WhatsApp the echo is the only thing that
+    # advances the conversation. So any CHAT_EVENTS_ENVELOPE_MISSING line here
+    # (it carries strict=true) is a stalled WhatsApp participant, not a warning:
+    # treat a non-zero count as an incident. Turning it back to "false" degrades
+    # replybot to an unscoped replay instead, which still advances.
     #
-    # Rollout: flip it in staging.yaml first, confirm
-    # CHAT_EVENTS_ENVELOPE_MISSING reads zero for 24h, then flip it here.
-    #
-    # Declared explicitly rather than left to config.go's default so turning it
-    # on is a reviewable committed diff plus a rollout restart — never a
-    # `kubectl set env` against live state.
-    value: "false"
+    # Declared explicitly rather than left to config.go's default so changing it
+    # is a reviewable committed diff plus a rollout restart — never a
+    # `kubectl set env` against live state. Rationale and rollout record:
+    # planning/multi-platform-plan.md Phase 2.1.
+    value: "true"
   - name: KAFKA_GROUP_ID
     # Env-scoped: the Kafka cluster is shared with staging. Mirrors the
     # vlab-<env>-* topic convention. See documentation/kafka-consumer-lag-alerting.md

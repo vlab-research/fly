@@ -890,19 +890,14 @@ message-worker:
     # failure, while the same stall in production is a participant left hanging
     # mid-survey.
     #
-    # NOT YET APPLIED as of this commit. Committing the value is half the change;
-    # it takes effect on
-    #   helm upgrade gbv vlab -f devops/values/staging.yaml -n vstag
-    #   kubectl rollout restart deployment/gbv-message-worker -n vstag
-    #
     # Turned on deliberately for the account_id migration: a silent envelope
     # omission that merely logs is one nobody chases, and the whole point of the
     # migration window is to surface producer bugs immediately, while there is
     # someone watching. A stalled staging survey is exactly the loud failure we
     # want.
     #
-    # PRODUCTION STAYS "false" until CHAT_EVENTS_ENVELOPE_MISSING reads zero here
-    # for 24h. Then flip production.yaml — as its own reviewed diff.
+    # Production runs it "true" as well; a change to production.yaml stays its
+    # own reviewed diff, made only after this environment has shown the effect.
     #
     # Declared explicitly rather than left to config.go's default so turning it
     # on is a reviewable committed diff plus a rollout restart — never a
