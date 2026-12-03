@@ -15,7 +15,8 @@ nor the node pool is in Terraform.
   Google backfilled it from 2026-10-31. See [The real bill](#the-real-bill-november-2026).
 - **A. Cloud Logging** — ✅ applied 2026-12-01. Exclusion
   `k8s-container-logs-in-loki` on the `_Default` sink (`infra/envs/prod/logging.tf`).
-  Loki retention set to 90 days (`devops/loki.yaml`, helm revision 2).
+  Loki retention 60 days (`devops/loki.yaml`, helm revision 3, 2026-12-03;
+  90 days would have filled its 50Gi disk at the measured ~0.68 GB/day).
   Ingestion fell from 1–2.7 GiB/hour to ~0.02 GiB/hour at 2026-12-01 18:00 UTC:
   ~15 GiB/month, inside the 50 GiB free tier, so **~$0/month** (was $306).
 - **B. Backups** — ✅ applied 2026-12-01. Weekly full + daily incremental

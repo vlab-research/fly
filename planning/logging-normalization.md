@@ -338,19 +338,21 @@ promtail:
 
 ### 4.3 Retention and disk
 
-Retention of 90 days is being set on `docs/gcp-cost-review`. That change must
-be **committed**, or the next `helm upgrade` from `main` silently reverts it.
-Sizing:
+Retention is **60 days** (`devops/loki.yaml`, Loki helm revision 3,
+2026-12-03). It was 90 days from 2026-12-01, sized on ~0.33 GB/day, but the week
+to 2026-12-03 measured **~0.68 GB/day** (`kubelet_volume_stats_used_bytes`
+18.2 → 22.9 GB). At that rate 90 days is ~61 GB, more than the volume, and the
+disk would have filled around early February. Sizing:
 
-| Scenario | Compressed GB/day | 90 days | 50 Gi lasts |
+| Scenario | Compressed GB/day | 60 days | 90 days |
 |---|---:|---:|---:|
-| Today | ~0.33 | ~30 GB | ~150 days |
-| After replybot (step 1) | ~0.12 (estimate) | ~11 GB | ~1 year |
-| After steps 1–4 | ~0.08 (estimate; CockroachDB becomes the largest source) | ~7 GB | ~1.7 years |
+| Today | ~0.68 | ~41 GB | ~61 GB (does not fit) |
+| After replybot (step 1) | ~0.25 (estimate) | ~15 GB | ~23 GB |
+| After steps 1–4 | ~0.16 (estimate; CockroachDB becomes the largest source) | ~10 GB | ~15 GB |
 
 The estimates assume compression stays at ~8×. JSON with repeated keys usually
-compresses better than that. **Recommendation:** keep 50 Gi and 90 days. After
-step 4, measure again and decide whether to lengthen retention (90 days is the
+compresses better than that. **Recommendation:** keep 50 Gi and 60 days. After
+step 4, measure again and decide whether to lengthen retention (60 days is the
 decision for now, §7 decision 2) rather
 than shrink the disk. Add an alert on `kubelet_volume_stats_available_bytes`
 for `storage-loki-0`, in the same shape as the MinIO one in
@@ -455,8 +457,8 @@ before each step:
    pseudonym (for WhatsApp the user id is the phone number) is tracked as its own
    Linear ticket and is not part of this rollout. Field names stay the same, so
    the switch changes values, not queries.
-2. **Retention: 90 days.** Applied 2026-12-01 (`devops/loki.yaml`, Loki helm
-   revision 2).
+2. **Retention: 60 days.** Applied 2026-12-03 (`devops/loki.yaml`, Loki helm
+   revision 3); 90 days (revision 2) would not fit the 50 Gi volume at ~0.68 GB/day.
 3. **Node logger: pino.** Use its `redact` option for the §3.4 never-log fields,
    with `messageKey: 'msg'`, `timestamp` as ISO 8601 under `ts`, and `level` as
    the label string, so its lines match the Go and Python ones. One shared
@@ -493,7 +495,7 @@ Not applied. These durable facts should outlive the plan.
 
 The labels also include `component`, `node_name` and `filename`.
 
-Retention is 90 days (`loki.config.limits_config.retention_period` in
+Retention is 60 days (`loki.config.limits_config.retention_period` in
 `loki.yaml`), enforced by the compactor. One query returns at most 5000
 lines (`max_entries_limit_per_query`).
 ```
