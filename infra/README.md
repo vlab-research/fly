@@ -1,6 +1,6 @@
 # `infra/` — Terraform-managed GCP resources
 
-Scope is deliberately narrow: this directory manages only off-cluster backup targets — the bucket for CockroachDB's native scheduled BACKUP and the bucket for the MinIO media mirror — each with its GSA, bucket IAM and Workload Identity binding. It is the seed for future Terraform usage, not a full infra rewrite. Most GCP resources (the GKE cluster itself, Cloud SQL, Artifact Registry, the legacy `vlab-research-backups` bucket) remain managed by hand and are explicitly out of scope.
+Scope is deliberately narrow: this directory manages off-cluster storage and logging — the bucket for CockroachDB's native scheduled BACKUP and the bucket for the MinIO media mirror (each with its GSA, bucket IAM and Workload Identity binding), the Cloud Logging exclusion (`logging.tf`), the audit-log archive (`audit.tf`, `documentation/audit-logs.md`) and the old research buckets kept in Archive storage (`research.tf`, `documentation/research-buckets.md`). It is the seed for future Terraform usage, not a full infra rewrite. Most GCP resources (the GKE cluster itself, Cloud SQL, Artifact Registry, the legacy `vlab-research-backups` bucket) remain managed by hand and are explicitly out of scope.
 
 **DNS is not here either, and not in Cloud DNS at all** — the project has zero managed zones. `vlab.digital` is hosted on **NS1**, and records (`alerts`, `grafana`, `ntfy` → `vlab-cluster.vlab.digital`) are added there by hand.
 
