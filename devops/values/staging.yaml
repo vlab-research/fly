@@ -1129,6 +1129,17 @@ messagesBackfill:
     limits:
       memory: 256Mi
 
+# Phase 3.2 sentinel pass: devops/backfill --mode=sentinel. Defaults and the
+# meaning of each key are in devops/vlab/values.yaml; the runbook is
+# planning/multi-platform-phase3-execution.md. Off except for the run in hand.
+messagesSentinel:
+  enabled: false
+  dryRun: true
+  image:
+    repository: ghcr.io/vlab-research/backfill
+    tag: v0.2.0
+  cursorKey: ""
+
 cockroachdb:
   image:
     tag: v24.1.28

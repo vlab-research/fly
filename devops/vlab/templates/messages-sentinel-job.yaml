@@ -1,0 +1,28 @@
+{{- if .Values.messagesSentinel.enabled }}
+{{- $cfg := .Values.messagesSentinel }}
+# Phase 3.2: devops/backfill --mode=sentinel. With dryRun it is migration 26's
+# REMOVAL GATE, exact and resumable; without, it sets every NULL
+# messages.account_id to the derived account or ''. Runbook:
+# planning/multi-platform-phase3-execution.md.
+#
+# The cursor key is part of the Job's name, so each run is its own Job: changing
+# cursorKey in the values file and upgrading replaces the previous run's Job
+# (pruning it, with its pods and their logs -- capture them first) rather than
+# failing on an immutable spec. The key must therefore be a valid name suffix.
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$" ($cfg.cursorKey | default "")) }}
+{{- fail "messagesSentinel.cursorKey is required: lowercase letters, digits and '-', at most 40 characters, one key per run" }}
+{{- end }}
+{{- $modeArgs := list "--mode=sentinel" (printf "--slices=%d" ($cfg.slices | int)) (printf "--write-batch=%d" ($cfg.writeBatch | int)) (printf "--as-of=%s" $cfg.asOf) }}
+{{- if $cfg.dryRun }}
+{{- $modeArgs = append $modeArgs "--dry-run" }}
+{{- end }}
+{{- if $cfg.maxSlices }}
+{{- $modeArgs = append $modeArgs (printf "--max-slices=%d" ($cfg.maxSlices | int)) }}
+{{- end }}
+{{ include "vlab.backfillJob" (dict
+      "root" .
+      "cfg" $cfg
+      "name" (printf "messages-sentinel-%s" $cfg.cursorKey)
+      "component" "messages-sentinel"
+      "modeArgs" $modeArgs) }}
+{{- end }}

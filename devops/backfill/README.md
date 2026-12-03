@@ -281,9 +281,150 @@ revisited. Removing the dry-run/rehearse guard on the cursor save fails two;
 moving the save ahead of its batch fails with rows left NULL — the same
 silent-skip signature.
 
+## `--mode=sentinel`: the removal gate and the sentinel pass (Phase 3.2)
+
+The backfill leaves NULL wherever the rule finds no account, and `SET NOT NULL`
+cannot proceed while any NULL exists. `--mode=sentinel` finds those rows and,
+for each one, writes what the rule derives or, where it derives nothing, the
+sentinel `''`. With `--dry-run` it writes nothing and is migration 26's REMOVAL
+GATE: exact, sliced and resumable. Plan, decisions and production runbook:
+`planning/multi-platform-phase3-execution.md`.
+
+```bash
+go run ./devops/backfill --mode=sentinel --dry-run --dsn "$DSN" --sql-dir devops/sql --cursor-key gate-1
+go run ./devops/backfill --mode=sentinel           --dsn "$DSN" --sql-dir devops/sql --cursor-key live-1
+```
+
+### Why it does not reuse the batch loop
+
+The backfill loop rewrote almost every row it visited, and paid ~33 s per
+20,000-row batch for it. Here almost nothing is written (~55k rows of ~118M on
+production), so the cost is reading, and the loop is built around that:
+
+1. **Read, without locks.** The `hsh` keyspace (`fnv64a(content)`, uniform over
+   int64) is cut into `--slices` equal ranges, 1024 by default. Each slice is
+   one `AS OF SYSTEM TIME '-30s'` primary-key range scan of `messages@primary`
+   for `account_id IS NULL`, evaluating the rule server-side on the rows found.
+   An historical read holds no locks and cannot conflict with scribble. Measured
+   on vprod: 3.24 s per slice at peak.
+2. **Decide, purely** (`sentinel.go`). Each row is classified `derived` (the
+   rule attributes it), `no_account` (valid JSON naming no account) or
+   `bad_json`, and gets the derived account or `''`. A derived row gets exactly
+   what the backfill would have written (decision D4). `platform` is filled from
+   the rule when the row has none, and never overwritten.
+3. **Write, small.** Primary-key point UPDATEs of at most `--write-batch` (100)
+   rows, each carrying `AND account_id IS NULL`. That re-check is what makes the
+   stale read safe and every write idempotent: a row filled since the read is
+   left alone, so a restart mid-slice or a concurrent writer changes nothing that
+   is already set.
+4. **Record** the position and the counts, then log the slice.
+
+The `@primary` hint is forced. The only other index leads with `userid`, and a
+plan that chose it would scan the whole table once per slice.
+
+### Counts and the summary
+
+Every slice logs `null`, `derived`, `no_account`, `bad_json` and `written`, and
+the run ends with a `SUMMARY` block that also breaks the rows down by shape
+(`source:event.type`, e.g. `synthetic:external`). Rows classified `derived` are
+listed individually (the first 200) as `DERIVED hsh=... userid=... account=...`,
+because the gate expects zero of them and any that appear need a human look.
+
+- **Dry run:** `derived` is the REMOVAL GATE's numerator, and `null_found` is the
+  exact number of rows the live run will touch.
+- **Live run:** `written` is exact. `null_found` can over-count if a pod restarts
+  within 30 s of writing a slice, because the historical read may still see the
+  rows it just filled; the writes themselves are not repeated. The gate after a
+  live run is a second **dry** run under a new key, which must report
+  `null_found 0`.
+
+### The durable cursor, without a schema change
+
+Progress lives in `chatroach.backfill_cursor` (migration 31) under
+`--cursor-key`, as in backfill mode, with two differences:
+
+- **A dry run records progress too.** That is what makes the gate resumable. The
+  key's own row holds the position: `hsh` is the lower bound of the next slice,
+  so every primary key below `(hsh, '')` is done.
+- **Each count is its own row**, `<key>#null_found`, `<key>#derived`,
+  `<key>#label:<shape>` and so on, with the value in `rows_updated`. One
+  multi-row `UPSERT` writes the position and every count, so a restart never sees
+  them disagree. Keys under `<key>#` are read with a range scan, `[key#, key$)`.
+
+```sql
+SELECT cursor_key, hsh, batches AS slices_done, rows_updated, done
+  FROM chatroach.backfill_cursor WHERE cursor_key LIKE 'gate-1%' ORDER BY 1;
+```
+
+Three refusals keep a key from being misused, all at startup:
+
+- a **live run on a dry run's key** (or the reverse): it would skip every slice
+  the other run recorded;
+- a **different `--slices`** from the one the key was written with;
+- a key **written by `--mode=backfill`**, which has no counts.
+
+A key that records a finished run prints its stored summary and exits. **Use a
+new key for each run**: the first dry run, the live run and the confirming dry
+run are three keys.
+
+### Flags
+
+| Flag | Default | |
+|---|---|---|
+| `--mode` | `backfill` | `sentinel` selects this mode |
+| `--dry-run` | false | count and classify, write nothing to `messages` (the cursor is still recorded) |
+| `--slices` | 1024 | equal `hsh` slices, a power of two from 2 to 2^20 |
+| `--write-batch` | 100 | rows per UPDATE |
+| `--max-slices` | 0 | stop after this many slices in this process; 0 runs to the end |
+| `--as-of` | `-30s` | `AS OF SYSTEM TIME` for the reads; empty reads current data. Validated, because it is interpolated |
+| `--cursor-key`, `--statement-timeout`, `--yes`, `--sql-dir`, `--dsn` | | as in backfill mode |
+
+`--rehearse` and `--start-hsh`/`--start-userid` are backfill-mode flags and are
+refused here.
+
+### In the cluster
+
+`devops/vlab/templates/messages-sentinel-job.yaml`, configured by the
+`messagesSentinel` block in `devops/values/<env>.yaml` (defaults and comments in
+`devops/vlab/values.yaml`). Both Jobs render from one named template,
+`templates/_backfill-job.tpl`, so the sentinel Job connects as `root` for the
+same reason the backfill Job does.
+
+The Job is named `gbv-messages-sentinel-<cursorKey>`, and the chart refuses to
+render without a key. Each run is therefore its own Job: changing `cursorKey`
+and upgrading replaces the previous run's Job instead of failing on an immutable
+spec. **The replaced Job is pruned with its pods and their logs, so capture the
+summary before the next upgrade.**
+
+### Tests
+
+`sentinel_test.go` covers the pure core: slices tile the signed keyspace with no
+gap or overlap, slice index and stored position invert each other, `--as-of`
+validation, every JSON cast in the read is guarded, classification and the
+decided write, chunking, the UPDATE's re-check and platform rule, and the
+progress round trip through the cursor table's rows.
+
+`sentinel_integration_test.go` runs against the real schema: the dry run is the
+exact gate and writes nothing; the live run writes derived accounts or `''`
+(D4) and a second dry run then reads 0; idempotency; full coverage at 2, 16 and
+1024 slices; a row filled after the read is not overwritten; an existing
+platform is kept; the `AS OF SYSTEM TIME` form runs; a run stopped after five
+slices and resumed from the stored progress reaches the same table and totals,
+dry and live; a dry run's key refuses a live run; and counts do not disturb a
+neighbouring key.
+
+Mutation-checked: removing the UPDATE's `account_id IS NULL` fails two tests,
+making the slice upper bound inclusive fails one, and saving progress before a
+slice's writes fails two. CI runs the whole package against `make test-db`
+(`.github/workflows/backfill-test.yml`), and treats a skipped integration test
+as a failure.
+
 ## Not done here
 
-`account_id` is still **nullable**. Roughly 3,000 production rows are synthetic
-events carrying no account in any field, so the rule returns NULL for them and
-that is the honest answer. Getting to `NOT NULL` needs a sentinel decision for
-those rows (`''`, as `chat_log.pageid` already uses) — see migration 26 §4.
+`account_id` is still **nullable** until `devops/migrations/gated/39-messages-account-not-null.sql`
+is applied. Roughly 55,000 production rows (not the ~3,000 an early sample
+suggested) carry no account in any field; the backfill leaves them NULL, which
+is the honest answer, and `--mode=sentinel` sets them to `''`, the convention
+`chat_log.pageid` already uses (migration 26 §4). Migration 39 lives outside the
+top-level glob because five test suites still insert NULL `account_id`
+(`planning/multi-platform-phase3-execution.md` §2.6).

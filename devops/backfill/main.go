@@ -27,6 +27,12 @@ type config struct {
 	assumeYes   bool
 	statementTO time.Duration
 	cursorKey   string
+
+	mode       string
+	slices     int
+	writeBatch int
+	maxSlices  int
+	asOf       string
 }
 
 func main() {
@@ -54,7 +60,34 @@ func parseFlags() (config, error) {
 	flag.StringVar(&c.cursorKey, "cursor-key", os.Getenv("BACKFILL_CURSOR_KEY"),
 		"persist the resume cursor in "+CursorTable+" under this key, and resume from it automatically. Empty (the default) keeps the cursor on stdout only. Defaults to $BACKFILL_CURSOR_KEY.")
 	flag.DurationVar(&c.statementTO, "statement-timeout", 10*time.Minute, "per-statement timeout")
+	flag.StringVar(&c.mode, "mode", "backfill",
+		"backfill: fill account_id where the rule derives one. sentinel: find every row still NULL, classify it, and set it to the derived account or ''; with --dry-run, migration 26's REMOVAL GATE")
+	flag.IntVar(&c.slices, "slices", 1024, "sentinel: number of equal hsh slices the keyspace is read in (a power of two)")
+	flag.IntVar(&c.writeBatch, "write-batch", 100, "sentinel: rows per UPDATE")
+	flag.IntVar(&c.maxSlices, "max-slices", 0, "sentinel: stop after this many slices in this process (0 = no limit)")
+	flag.StringVar(&c.asOf, "as-of", "-30s", "sentinel: AS OF SYSTEM TIME for the slice reads; empty reads current data")
 	flag.Parse()
+
+	if c.mode != "backfill" && c.mode != "sentinel" {
+		return c, fmt.Errorf("--mode must be backfill or sentinel, got %q", c.mode)
+	}
+	if c.mode == "sentinel" {
+		if c.rehearse {
+			return c, fmt.Errorf("--rehearse is a backfill-mode flag; --mode=sentinel has --dry-run")
+		}
+		if startHsh != 0 || startUserID != "" {
+			return c, fmt.Errorf("--start-hsh/--start-userid are backfill-mode flags; a sentinel run resumes from its --cursor-key")
+		}
+		if err := ValidateSliceCount(c.slices); err != nil {
+			return c, err
+		}
+		if err := ValidateAsOf(c.asOf); err != nil {
+			return c, err
+		}
+		if c.writeBatch < 1 || c.maxSlices < 0 {
+			return c, fmt.Errorf("--write-batch must be positive and --max-slices non-negative")
+		}
+	}
 
 	if c.dsn == "" {
 		return c, fmt.Errorf("no --dsn and no $BACKFILL_DSN")
@@ -83,6 +116,9 @@ func run() error {
 	cfg, err := parseFlags()
 	if err != nil {
 		return err
+	}
+	if cfg.mode == "sentinel" {
+		return runSentinel(cfg)
 	}
 
 	acctExpr, err := ReadExpr(filepath.Join(cfg.sqlDir, "messages-account-id-expr.sql"))
