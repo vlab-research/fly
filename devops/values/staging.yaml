@@ -1127,12 +1127,12 @@ messagesBackfill:
 # meaning of each key are in devops/vlab/values.yaml; the runbook is
 # planning/multi-platform-phase3-execution.md. Off except for the run in hand.
 messagesSentinel:
-  enabled: false
+  enabled: true
   dryRun: true
   image:
     repository: ghcr.io/vlab-research/backfill
     tag: v0.2.0
-  cursorKey: ""
+  cursorKey: "stag-gate-1"
 
 cockroachdb:
   image:
