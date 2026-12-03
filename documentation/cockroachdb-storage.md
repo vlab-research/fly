@@ -114,6 +114,44 @@ Pre-Phase-1 these were ~624 GB / ~37 GB / ~10.5 GB against a ~672 GB total.
 
 `messages` is the entire cost story. Schema: `devops/migrations/01-init.sql:17-27`.
 
+## SSTable compression
+
+Pebble compresses each SSTable data block with the algorithm in
+`storage.sstable.compression_algorithm` (`snappy` or `zstd` on v24.1; the
+`_backup_storage` / `_backup_transport` variants arrive in v24.2). The cluster
+ran on the `snappy` default until migration 37 set `zstd` on staging and
+production (2026-12-03 12:45 UTC on production).
+
+- **Applies to new files only.** Flushes and compactions write zstd from the
+  moment the setting commits (confirmed with `cockroach debug pebble sstable
+  properties` on files written minutes later). Existing files stay snappy until
+  a compaction rewrites them, so hot data converts in days and cold
+  bottom-level data can take much longer. There is no step change to wait for.
+- **Baseline with snappy:** ~3.0–3.1 logical live bytes per physical byte on
+  every store (100.5–108.5 GiB used for 310–328 GiB live). The data is text and
+  JSON; zstd typically does 20–35% better than snappy on that, but the gain
+  here is not yet measured.
+- **CPU:** compression runs in background flushes/compactions, decompression on
+  block-cache misses (the cache holds uncompressed blocks).
+- **Money:** a smaller store is only cheaper once the PVCs are re-provisioned
+  smaller. GCE persistent disks cannot shrink in place; that happens with the
+  operator migration.
+
+Measure the ratio (rising = zstd taking effect; compare the ratio, since
+`livebytes` moves with the data):
+
+```sql
+SELECT node_id,
+       round((metrics->>'capacity.used')::float/1024/1024/1024, 1) AS used_gib,
+       round((metrics->>'livebytes')::float/1024/1024/1024, 1) AS live_gib,
+       round((metrics->>'livebytes')::float
+             / (metrics->>'capacity.used')::float, 2) AS live_per_disk
+  FROM crdb_internal.kv_store_status ORDER BY node_id;
+```
+
+Rollback is `SET CLUSTER SETTING storage.sstable.compression_algorithm =
+'snappy'`; zstd files remain readable and convert back as they are compacted.
+
 ## Why `messages` is so large: index amplification
 
 `messages` stores the big `content` (raw event JSON) column, and **every secondary
