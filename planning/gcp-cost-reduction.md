@@ -4,46 +4,37 @@
 `bigpool` of 4 × `e2-highmem-4`, GKE 1.35, REGULAR channel. Neither the cluster
 nor the node pool is in Terraform.
 
-**Status (2026-12-02):**
+**Status (2026-12-03):**
 
 - Quick wins 1–3 (`dropboxer`, ingress IP, Loki disk) — ✅ done 2026-10-01.
   Runbooks are under [Quick wins](#quick-wins-2026-10).
 - Quick win 4 (orphaned PVCs) — not approved; ~$1/month, hygiene only.
-- **Billing export** — standard and detailed usage cost switched on
+- **Billing export** — standard and detailed usage cost, switched on
   2026-12-02 (Console, billing account `01CA2F-134945-38E431`, into
-  `toixotoixo:billing_export`). It has no API, so it is not in Terraform. Until
-  its tables fill, every number below is list price × measured usage, not the
-  bill.
-- **New on 2026-12-01:** about half of the estimated spend is outside the
-  cluster (log ingestion, backup and log buckets), and it is cheaper to cut than
-  the cluster. See [Off-cluster](#off-cluster-the-cheapest-money).
+  `toixotoixo:billing_export`). It has no API, so it is not in Terraform.
+  Google backfilled it from 2026-10-31. See [The real bill](#the-real-bill-november-2026).
 - **A. Cloud Logging** — ✅ applied 2026-12-01. Exclusion
   `k8s-container-logs-in-loki` on the `_Default` sink (`infra/envs/prod/logging.tf`).
-  Loki retention set to 90 days (`devops/loki.yaml`, helm revision 2). Replybot's
-  log volume is the subject of `planning/logging-normalization.md`.
+  Loki retention set to 90 days (`devops/loki.yaml`, helm revision 2).
+  Ingestion fell from 1–2.7 GiB/hour to ~0.02 GiB/hour at 2026-12-01 18:00 UTC:
+  ~15 GiB/month, inside the 50 GiB free tier, so **~$0/month** (was $306).
 - **B. Backups** — ✅ applied 2026-12-01. Weekly full + daily incremental
   (`devops/migrations/prod/16-chatroach-weekly-full-backup.sql`), bucket
-  lifecycle 90 → 42 days. Soft delete kept (7 days): with weekly fulls it costs
-  ~$3/month and protects backups against deletion. First weekly full
-  2026-12-02 00:00 UTC.
+  lifecycle 90 → 42 days. Soft delete kept (7 days): in steady state it holds
+  ~0.1 TiB (~$2/month) and protects backups against deletion. First weekly full
+  2026-12-02 (2¼ h); first incremental 2026-12-03 (4½ min).
 - **C. `gbv-logs`** — ✅ deleted 2026-12-02. Its three sinks were deleted and
   a lifecycle rule (`age: 0`) emptied it; the empty bucket was then deleted by
-  hand (it was never in Terraform). Soft delete bills its 8.84 TiB for one more
-  week (~$50, once). It held the only copy of GCP audit logs older than 400
-  days; long-term audit logs now go to `gs://vlab-research-audit-logs`
+  hand (it was never in Terraform). Soft delete bills its ~9 TiB until about
+  2026-12-09. It held the only copy of GCP audit logs older than 400 days;
+  long-term audit logs now go to `gs://vlab-research-audit-logs`
   (`documentation/audit-logs.md`).
-- **Checked 2026-12-02:**
-  - Cloud Logging ingestion is ~20 MiB/hour (~15 GiB/month), inside the
-    50 GiB free tier.
-  - The first weekly full backup succeeded (00:00–02:14 UTC). The daily
-    incremental runs next at 2026-12-03 00:00 and the next full at 2026-12-06.
-  - The backups bucket is down from 10.75 TiB to 5.3 TiB under the 42-day
-    lifecycle. It keeps shrinking as the old daily fulls age out, to roughly
-    1 TiB (~$20/month) by mid-January.
-  - The audit archive receives ~0.9 GiB/day, all of it Admin Activity: about
-    $1–2/month even at its 3-year size.
-  - Estimated run-rate: **~$940/month now, ~$860 from mid-January**, down from
-    ~$1,570. The rest is nodes ($581) and disks.
+- **D. Research buckets** — ✅ moved to Archive 2026-12-03 (`infra/envs/prod/research.tf`).
+- **Where storage lands:** ~$480/month in November → ~$180 once `gbv-logs`
+  and the switch-over's soft-deleted backups clear (~2026-12-09) → **~$50**
+  once the last old daily full (2026-12-01) ages out at 42 days and its soft
+  delete passes (~2027-01-19). Deleting old daily fulls early would save ~$50
+  once, at the cost of restore points; not done.
 - **Cluster shrink:** the recommended first move is 4 → 3 nodes, not
   `highmem` → `standard`. It saves the same money and is gated only on the
   range-size work already in flight. See [Shrinking the cluster](#shrinking-the-cluster).
@@ -52,6 +43,40 @@ CockroachDB has its own plans. Start at
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md).
 The priority order for CockroachDB work is in
 [`cockroachdb-memory-and-topology-plan.md`](./cockroachdb-memory-and-topology-plan.md).
+
+## The real bill (November 2026)
+
+From the billing export, project `toixotoixo`, after credits:
+
+| Service | November | 2026-11-28 | 2026-12-01 |
+|---|---:|---:|---:|
+| Compute Engine | $556 | $18.71/day | $17.68/day |
+| Cloud Storage | $466 | $15.86/day | $15.87/day |
+| Cloud Logging | $306 | $17.14/day | $5.13/day¹ |
+| Networking | $19 | $0.61/day | $0.63/day |
+| Kubernetes Engine | $0 (free-tier credit) | | |
+| **Total** | **~$1,350** | **~$52/day** | **~$39/day** |
+
+¹ The first eight hours of December UTC: the billing month starts at midnight
+Pacific, so they still counted against November's spent free tier. $0 after.
+
+Expected from mid-January: **~$620/month** (~$20/day): compute ~$550 (VMs,
+disks and the commitment fee), storage ~$50, networking ~$20, logging ~$0.
+Down ~$730/month from November. The "~$1,570" estimate below was list price
+and over-counted; use the export.
+
+Two things the estimate could not see:
+
+- **The billing account is shared.** `newpress-ai` ($269 net in November) and
+  `gen-lang-client-0960368275` ($195) are Gemini API spend, not Fly or vlab.
+  Every spike in the account's daily cost is Gemini. Filter on
+  `project.id = 'toixotoixo'`.
+- **Compute has a 3-year Flexible Committed Use Discount.** A $306/month fee,
+  fully offset by usage credits (`FEE_UTILIZATION_OFFSET`), so it is fully used.
+  VMs cost ~$311/month, so 4 → 3 nodes saves at most ~$78/month, and less if
+  usage falls below the commitment. Check its size and end date (Console →
+  Billing → Commitments; `gcloud compute commitments list` cannot see it)
+  before counting on node savings.
 
 ## The bill, estimated from measured usage (2026-12-01)
 
@@ -178,12 +203,14 @@ Decide what the bucket is for, then pick one:
 Either way, delete the two dead sinks. The bucket and sinks are not in
 Terraform, so import them first.
 
-### D. Old research buckets — ~$30/month
+### D. Old research buckets — ✅ moved to Archive 2026-12-03
 
-`agrius-tweethouse` (716 GiB, EU multi-region), `agrius-tweethouse-test`,
-`agrius-outputs`, `bgse-datawarehousing-*`, `corona-tweets-*`, `indeed-scrapes`.
-They are unrelated to Fly. This is small money; the job is to ask the owners
-whether they can go.
+Thirteen buckets (`agrius-*`, `bgse-datawarehousing-*`, `corona-tweets-*`,
+`nandan-tweets-*`, `indeed-scrapes`), ~1.4 TiB. Unused, kept rather than
+deleted. Imported into `infra/envs/prod/research.tf` with Archive as the
+default class and a lifecycle rule moving every object to Archive:
+~$30 → ~$3/month, plus ~$3.40 once for ~67,000 class changes. See
+`documentation/research-buckets.md`.
 
 ## Shrinking the cluster
 
