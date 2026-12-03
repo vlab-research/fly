@@ -50,6 +50,11 @@ nor the node pool is in Terraform.
   memory and CPU work before then, so the cluster can change shape and the
   commitment can be resized at that date. 4 → 3 nodes remains the first move.
   See [Shrinking the cluster](#shrinking-the-cluster).
+- **Disks** — the lever until 2027-09-22: ~$120–135/month, mostly the
+  CockroachDB SSDs once the storage work shrinks their data. See
+  [Disks](#disks-the-lever-until-2027-09).
+- **Where the whole bill goes:** ~$600 (2027-01) → ~$470 (disks done) →
+  ~$330–430 (after 2027-09-22). See [The road from here](#the-road-from-here).
 
 CockroachDB has its own plans. Start at
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md).
@@ -72,9 +77,9 @@ From the billing export, project `toixotoixo`, after credits:
 ¹ The first eight hours of December UTC: the billing month starts at midnight
 Pacific, so they still counted against November's spent free tier. $0 after.
 
-Expected from mid-January: **~$620/month** (~$20/day): compute ~$550 (VMs,
-disks and the commitment fee), storage ~$50, networking ~$20, logging ~$0.
-Down ~$730/month from November. The "~$1,570" estimate below was list price
+Expected from mid-January: **~$600/month** (~$20/day): VMs ~$311 (the
+commitment), disks ~$228, networking ~$35, storage ~$25 once the backup
+savings settle, logging ~$0. Down ~$750/month from November. The "~$1,570" estimate below was list price
 and over-counted; use the export.
 
 Two things the estimate could not see:
@@ -143,6 +148,100 @@ What it means:
 Before 2027-09-22: finish the memory and CPU work and settle the next shape.
 At 2027-09-22: change the node pool, then buy a new commitment (1-year is the
 safer term) sized to the new floor, or none.
+
+## The road from here
+
+Monthly, after credits, steady state. Temporary costs (soft-deleted backups,
+`gbv-logs`) left out.
+
+| When | VMs | Disks | Networking | Storage | ≈ Total |
+|---|---:|---:|---:|---:|---:|
+| From 2027-01 | 311 (commitment) | 228 | 35 | 25 | **~600** |
+| Disks done (MinIO → GCS, CockroachDB disks replaced) | 311 | ~95–110 | 35 | 25 | **~470** |
+| After 2027-09-22, 3 × `e2-highmem-4`, 1-year resource CUD | ~275 | ~95 | 35 | 25 | **~430** |
+| After 2027-09-22, 3 × `e2-standard-4`, 3-year Flexible CUD | ~175 | ~95 | 35 | 25 | **~330** |
+
+1. **Now to 2027-09-22: disks.** Move MinIO to GCS (VIR-134) and replace the
+   CockroachDB disks once the storage work has shrunk their data. See
+   [Disks](#disks-the-lever-until-2027-09). Logging, backups, `gbv-logs` and
+   the research buckets are done.
+2. **Same period: memory and CPU.** Kafka heap, Cruise Control, CockroachDB
+   range size, honest requests. This saves nothing yet; it decides how small
+   the pool can be on 2027-09-22. Measure CPU over at least a week: the
+   2026-12-01 reading was ~9.4 cores in use, a 2026-12-03 snapshot ~5.3.
+3. **2027-09-22: change the node pool, then recommit.** Import the node pool
+   into Terraform first. See [Shrinking the cluster](#shrinking-the-cluster).
+
+**Renewal is where node savings can disappear.** Today's ~$311 is list price
+less ~46% (3-year Flexible CUD). The same discount is not on offer for a
+shorter term:
+
+| Shape | List | 1-year resource CUD (~37%) | 3-year Flexible CUD (~46%) |
+|---|---:|---:|---:|
+| 4 × `e2-highmem-4` (today) | 581 | ~366 | ~314 |
+| 3 × `e2-highmem-4` | 436 | ~275 | ~235 |
+| 4 × `e2-standard-4` | 430 | ~271 | ~232 |
+| 3 × `e2-standard-4` | 323 | ~203 | ~174 |
+
+3 × `highmem-4` on a 1-year commitment saves only ~$36 against today. Real
+savings need a smaller shape, a 3-year term, or both. A resource-based
+commitment is for vCPU and GB in the region, so it stays valid if the shape
+changes again within the term; a Flexible one is for dollars and follows usage
+anywhere on the billing account. Check the discount rates at renewal: these
+are the 2026 rates.
+
+## Disks: the lever until 2027-09
+
+The commitment fixes the VM bill until 2027-09-22. Disks are not covered by
+it, and can come down now.
+
+Persistent volumes on 2026-12-03 (`kubectl get pv`; node boot disks are
+`pd-standard`, size not readable without `compute.disks.list`):
+
+| Disks | Size | Type | ≈ $/month | Plan |
+|---|---|---|---:|---|
+| `vprod` CockroachDB | 4 × 240 Gi, 110–119 GB used each | `pd-ssd` | **~163** | Replace, below |
+| MinIO | 4 × 50 Gi | `pd-balanced` | ~20 | Removed by VIR-134 (`planning/minio-to-gcs.md`) |
+| Node boot disks | 4 × ? | `pd-standard` | ~10–18 | Only by recreating the node pool: do it with the 2027-09-22 change |
+| Kafka | 3 × 100 Gi, ~36 GB used each (31-day topic retention) | `pd-standard` | ~13 | Leave: resizing means migrating each broker, for ~$8 |
+| ZooKeeper, Loki, Redis, Umami, Grafana, Alertmanager, ntfy, staging | ~150 Gi | mixed | ~15 | Leave |
+| **Total** | ~2,000 GB | | **~228** | |
+
+### CockroachDB disks
+
+At ~$0.17/GiB-month for `pd-ssd` and ~$0.10 for `pd-balanced`:
+
+| Shape | ≈ $/month | Saves |
+|---|---:|---:|
+| Today: 4 × 240 GB `pd-ssd` | 163 | — |
+| 4 × 240 GB `pd-balanced` | ~96 | ~67 |
+| 4 × 160 GB `pd-ssd` | ~109 | ~54 |
+| 4 × 160 GB `pd-balanced` | ~64 | ~99 |
+| 4 × 120 GB `pd-balanced`, if the storage work about halves the data | ~48 | ~115 |
+
+With MinIO gone too, disks fall from ~$228 to ~$95–110: about half.
+
+Two conditions decide the shape:
+
+1. **`pd-balanced` must keep up.** Its IOPS scale with size: ~3,000 + 6/GB,
+   so ~3,700–4,000 at 120–160 GB, against ~7,200 for today's 240 GB `pd-ssd`
+   (30/GB). Measure first: a week of read and write IOPS and throughput per
+   CockroachDB disk, from Prometheus (`node_disk_*` or kubelet volume metrics)
+   or Cloud Monitoring, with the weekly full backup inside the window. If the
+   peak does not fit with headroom, keep `pd-ssd` and only shrink (~$55–80).
+2. **Size for 3 nodes, not 4.** At RF3 on 3 nodes every store holds a replica
+   of every range, ~4/3 of today's per-store data. Choose a size that fits
+   that with ~40% free, so the disks are replaced once, not again on
+   2027-09-22.
+
+**How:** a persistent disk cannot shrink, and changing its type needs a new
+disk, so each CockroachDB node gets a fresh one, one node at a time, after the
+storage work has landed. To shrink, decommission the node, recreate its PVC
+at the new size from a new StorageClass (in a repo file, per the IaC rule) and
+let it re-replicate. A snapshot restore works only for a type change at the
+same size: a snapshot cannot be restored onto a smaller disk. Wait for zero
+under-replicated ranges between nodes. This is independent of the commitment
+and can happen any time before 2027-09-22.
 
 ## Billing export to BigQuery
 
