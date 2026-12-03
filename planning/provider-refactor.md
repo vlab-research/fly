@@ -51,3 +51,31 @@ as one table per service rather than one `if provider ===` per call site.
 - N8b (jitter on unpaced 360dialog 429s): recorded decision in
   `provider-scaling.md`; left as is.
 - N10 (onboarding script): handled by the onboarding task.
+
+## Outcome (done)
+
+| finding | result |
+|---|---|
+| S1 | `message-worker/whatsapp_providers.go` `waProviders` (Meta, Turn, 360dialog); one `SendMessage`, one `parseSendResponse`; `turn.go`, `d360.go` deleted |
+| S2 | a codeless error in a 2xx body is a plain error for every provider (`TestParseSendResponse_ErrorIn2xx`) |
+| S3 | facebot `/faults` store, `providerSendMock`, `queueSend` for all four send routes |
+| S4 | `dashboard-server/utils/providers` `CAPABILITIES` + `providerCapabilities`; health, registration, templates look it up |
+| S6 | `AccountError` (provider, reason, message); `main.go` checks it |
+| S7 | planning pointers replaced; `GET /credentials` drops messaging secrets (`credentials.core.js`) |
+| S8 | `asTurn`; one `waitForState(userId, accountId, predicate)` |
+| S9 | `utils/provider-webhook`, `utils/db` |
+| N1 | hermes `produce_stamped`, `parse_json_body` (the d360 `only_account` walk skipped: not smaller) |
+| N2 | Retry-After capped at 5 min without `MAX_RETRY_ELAPSED`; injectable retry sleep |
+| N3 | unknown-provider rows cached |
+| N4 | per-provider config read generically; "not configured" guards gone; unused `DEFAULT_BASE_URL` gone |
+| N5, N6, N7 | done |
+| cold `-g` failure | not a consumer-readiness gap: WhatsApp timestamps are whole seconds, so a first message sent within the seed's second predated its survey (`FORM_NOT_FOUND`). Seeded surveys are created a minute in the past (`seed-db.ts`). |
+
+Meta behaviour differences (only where Graph sends what it never sends): an
+`error` without a code, an `errors[]` array, or a string `error` are now read;
+on a 2xx a codeless error is a plain error rather than a code-0
+`*PlatformError`, and on a 4xx it falls back to the HTTP status.
+
+Decision (user): the `keepMoving` media gap on Turn numbers gets no code fix
+yet; authors are told not to use `keepMoving: true` on media questions on Turn
+numbers and to run the one-account reconcile before going live.
