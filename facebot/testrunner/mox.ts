@@ -268,6 +268,34 @@ export function makeWhatsAppReply(field: Field, userId: string, idx: number, tim
   }, phoneNumberId);
 }
 
+export interface WhatsAppStatusError {
+  code: number;
+  title: string;
+  message?: string;
+}
+
+// A Cloud API status item: the recipient is at the top-level recipient_id.
+export function makeWhatsAppStatus(
+  userId: string,
+  status: 'sent' | 'delivered' | 'read' | 'failed',
+  opts: { errors?: WhatsAppStatusError[]; time?: number } = {},
+  phoneNumberId = WA_PHONE_NUMBER_ID,
+): any {
+  const item: any = {
+    id: `wamid.${uuidv4()}`,
+    status,
+    timestamp: String(Math.floor((opts.time ?? Date.now()) / 1000)),
+    recipient_id: userId,
+  };
+  if (opts.errors) item.errors = opts.errors;
+  const env = waEnvelope(userId, null, phoneNumberId);
+  const value = env.entry[0].changes[0].value;
+  delete value.messages;
+  delete value.contacts;
+  value.statuses = [item];
+  return env;
+}
+
 // --- Turn.io webhook builders ---
 // Turn delivers the on-premise WhatsApp shape: top-level contacts[], messages[]
 // and statuses[], with no entry/changes envelope and no metadata, so the account

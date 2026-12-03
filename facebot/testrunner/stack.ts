@@ -479,6 +479,8 @@ export async function startStack(): Promise<Stack> {
     // The per-account limiter is not under test here; at the production default
     // of 60/min it would only add latency to the Turn flows.
     TURN_RATE_PER_MINUTE: '6000',
+    // 360dialog-connected accounts send to facebot's POST /d360/messages.
+    D360_BASE_URL: 'http://facebot:3000/d360',
   };
 
   const messageWorker = await new GenericContainer(messageWorkerImageName)

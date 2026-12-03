@@ -194,6 +194,143 @@ app.post('/v1/media', express.json(), async (req, res) => {
   res.json({ media: [{ id: mediaId }] })
 });
 
+// --- 360dialog (planning/360dialog-integration.md, "e2e tests") ------------
+//
+// 360dialog's send API is POST {base}/messages with the Cloud API body; the
+// account is identified only by its D360-API-KEY header, resolved through
+// tokenRegistry. The stack sets D360_BASE_URL=http://facebot:3000/d360. Sends
+// join the shared per-user FIFO tagged provider:'360dialog'.
+//
+// Faults are queued per key, optionally narrowed to one recipient, as for Turn.
+// Kinds and the bodies they answer with (360dialog's documented shapes, plus a
+// Graph body for a forwarded Meta rejection):
+//   rate_limit            429, Retry-After: <retryAfter>, {"error":"Too many requests"}
+//   graph_error           <status|400>, {"error":{"code":<code>,"message":...}}
+//   string_error          <status|400>, {"error":<message>}
+//   insufficient_balance  403, {"code":"insufficient_balance","error":...}
+const D360_FAULT_KINDS = ['rate_limit', 'graph_error', 'string_error', 'insufficient_balance']
+const d360Faults = []
+const d360FaultsServed = []
+
+const takeD360Fault = (key, to) => {
+  const idx = d360Faults.findIndex(f => f.key === key && (!f.to || f.to === to))
+  if (idx === -1) return null
+  const fault = d360Faults[idx]
+  fault.remaining -= 1
+  if (fault.remaining === 0) d360Faults.splice(idx, 1)
+  return fault
+}
+
+const d360FaultResponse = (fault) => {
+  switch (fault.kind) {
+    case 'rate_limit':
+      return { status: 429, headers: { 'Retry-After': String(fault.retryAfter) }, body: { error: 'Too many requests' } }
+    case 'graph_error':
+      return { status: fault.status || 400, body: { error: { code: fault.code, message: fault.message || `(#${fault.code}) graph error`, type: 'OAuthException' } } }
+    case 'string_error':
+      return { status: fault.status || 400, body: { error: fault.message || 'Bad request' } }
+    case 'insufficient_balance':
+      return { status: 403, body: { code: 'insufficient_balance', error: 'Insufficient balance' } }
+  }
+}
+
+// Body: {key, to?, count?, kind, retryAfter?, status?, code?, message?}
+app.post('/d360/faults', express.json(), async (req, res) => {
+  const body = req.body || {}
+  const count = body.count === undefined ? 1 : Number(body.count)
+  if (!body.key || !D360_FAULT_KINDS.includes(body.kind) || !(count > 0)) {
+    return res.status(400).json({ error: `Need key, kind in {${D360_FAULT_KINDS.join(', ')}}, and count > 0` })
+  }
+  if (body.kind === 'graph_error' && !body.code) {
+    return res.status(400).json({ error: 'kind=graph_error needs a code' })
+  }
+  d360Faults.push({
+    key: body.key,
+    to: body.to || null,
+    kind: body.kind,
+    remaining: count,
+    retryAfter: body.retryAfter === undefined ? 1 : body.retryAfter,
+    status: body.status,
+    code: body.code,
+    message: body.message,
+  })
+  res.json({ queued: count })
+});
+
+app.get('/d360/faults', express.json(), async (req, res) => {
+  res.json({ pending: d360Faults, served: d360FaultsServed })
+});
+
+app.post('/d360/faults/reset', express.json(), async (req, res) => {
+  d360Faults.length = 0
+  d360FaultsServed.length = 0
+  res.json({ reset: true })
+});
+
+// Registered ahead of /:phoneNumberId/messages, which would otherwise match it
+// with phoneNumberId="d360".
+app.post('/d360/messages', express.json(), async (req, res) => {
+  const data = req.body
+  const key = req.get('D360-API-KEY') || null
+  const rec = data && data.to
+
+  if (!key) {
+    return res.status(401).json({ error: 'Missing D360-API-KEY' })
+  }
+  if (!rec || !data.messaging_product || !data.recipient_type || !data.type) {
+    console.error('BAD 360DIALOG SEND: ', data)
+    return res.status(400).json({ error: 'messaging_product, recipient_type, type and to are required' })
+  }
+
+  const fault = takeD360Fault(key, rec)
+  if (fault) {
+    const out = d360FaultResponse(fault)
+    d360FaultsServed.push({ key, to: rec, kind: fault.kind, status: out.status, timestamp: new Date().toISOString() })
+    if (out.headers) res.set(out.headers)
+    return res.status(out.status).json(out.body)
+  }
+
+  let sent
+
+  // Tests ack with flowMaster's {res: 'success'}, which becomes 360dialog's
+  // success body. Anything else is a string error body with a 400.
+  const cb = (response) => {
+    if (sent) return
+    sent = true
+    if (response && response.res === 'success') {
+      return res.json({
+        messaging_product: 'whatsapp',
+        contacts: [{ input: rec, wa_id: rec }],
+        messages: [{ id: `wamid.${shortid.generate()}`, message_status: 'accepted' }],
+      })
+    }
+    res.status(400).json(response)
+  }
+
+  setTimeout(() => {
+    if (sent) return
+    console.error('Timed out (360dialog) in response to: ', util.inspect(data, null, 6))
+    sent = true
+    res.status(400).json({ error: 'Facebot has no answer to give.' })
+  }, 10000)
+
+  const account = tokenRegistry[key]
+  const entry = {
+    data,
+    cb,
+    accountId: account ? account.accountId : null,
+    platform: 'whatsapp',
+    provider: '360dialog',
+    token: key,
+  }
+
+  if (!messages[rec]) {
+    messages[rec] = [entry]
+  } else {
+    messages[rec].push(entry)
+  }
+});
+
 app.get('/:id', (req, res) => res.send(getUser(req.params.id)))
 
 app.post('/me/messages', express.json(), async (req, res) => {

@@ -38,6 +38,12 @@ export const WA_B = '107650463353033';
 // so one researcher holding a Meta number and a Turn number is covered.
 export const WA_TURN = '108760574464144';
 
+// A WhatsApp number connected through 360dialog
+// (planning/360dialog-integration.md). Still platform 'whatsapp'; only its
+// credentials row says provider '360dialog', and its token is the D360-API-KEY.
+// Owned by researcher A, alongside WA_A and WA_TURN.
+export const WA_D360 = '109870685575255';
+
 // Turn signs webhooks with a per-webhook HMAC secret, which hermes reads from
 // TURN_WEBHOOK_SECRETS (stack.ts) rather than from the database.
 export const TURN_WEBHOOK_SECRET = 'turn-test-hmac-secret';
@@ -52,6 +58,7 @@ export const ACCOUNT_TOKENS: Record<string, string> = {
   [WA_A]: 'tok-wa-a',
   [WA_B]: 'tok-wa-b',
   [WA_TURN]: 'tok-wa-turn',
+  [WA_D360]: 'tok-wa-d360',
 };
 
 // Maps from account id to which researcher owns it.
@@ -61,6 +68,7 @@ export const ACCOUNT_OWNER: Record<string, 'A' | 'B'> = {
   [WA_A]: 'A',
   [WA_B]: 'B',
   [WA_TURN]: 'A',
+  [WA_D360]: 'A',
 };
 
 // Maps from account id to platform.
@@ -70,11 +78,13 @@ export const ACCOUNT_PLATFORM: Record<string, 'messenger' | 'whatsapp'> = {
   [WA_A]: 'whatsapp',
   [WA_B]: 'whatsapp',
   [WA_TURN]: 'whatsapp',
+  [WA_D360]: 'whatsapp',
 };
 
 // Which API message-worker sends through for an account. Absent => 'meta'.
-export const ACCOUNT_PROVIDER: Record<string, 'meta' | 'turn'> = {
+export const ACCOUNT_PROVIDER: Record<string, 'meta' | 'turn' | '360dialog'> = {
   [WA_TURN]: 'turn',
+  [WA_D360]: '360dialog',
 };
 
 async function getUserIds(pool: Pool): Promise<{ userIdA: string; userIdB: string }> {
@@ -191,6 +201,17 @@ async function media(pool: Pool, userIdA: string): Promise<void> {
     [MEDIA_ASSET_WHATSAPP_HANDLE, WA_A, WHATSAPP_PLATFORM_MEDIA_ID],
   );
 
+  // The same asset with a live handle for WA_D360, so the 360dialog media test
+  // proves a cached handle is skipped rather than merely absent.
+  await pool.query(
+    `INSERT INTO media_handle(asset_id, account_id, platform, platform_media_id, expires_at)
+     VALUES($1, $2, 'whatsapp', $3, now() + INTERVAL '30 days')
+     ON CONFLICT (asset_id, account_id) DO UPDATE SET
+       platform_media_id = EXCLUDED.platform_media_id,
+       expires_at = EXCLUDED.expires_at`,
+    [MEDIA_ASSET_WHATSAPP_HANDLE, WA_D360, WHATSAPP_PLATFORM_MEDIA_ID],
+  );
+
   // MEDIA_ASSET_NO_HANDLE deliberately gets no handle row on either account.
 }
 
@@ -240,6 +261,7 @@ export async function seed(chatbase: Chatbase): Promise<void> {
   await pages(pool, userIdA, PAGE_A, ACCOUNT_TOKENS[PAGE_A]);
   await whatsapp(pool, userIdA, WA_A, ACCOUNT_TOKENS[WA_A]);
   await whatsapp(pool, userIdA, WA_TURN, ACCOUNT_TOKENS[WA_TURN], { provider: 'turn' });
+  await whatsapp(pool, userIdA, WA_D360, ACCOUNT_TOKENS[WA_D360], { provider: '360dialog' });
   await reloadly(pool, userIdA);
   await media(pool, userIdA);
 

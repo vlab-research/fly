@@ -9,7 +9,7 @@
 // handle defined here rather than passing a bare user id around.
 
 import {
-  PAGE_A, PAGE_B, WA_A, WA_B, WA_TURN,
+  PAGE_A, PAGE_B, WA_A, WA_B, WA_TURN, WA_D360,
   ACCOUNT_PLATFORM, ACCOUNT_OWNER, ACCOUNT_TOKENS,
 } from './seed-db';
 
@@ -44,6 +44,7 @@ export const onPageB = (userId: string): Conversation => conversation(userId, PA
 export const onWaA = (userId: string): Conversation => conversation(userId, WA_A);
 export const onWaB = (userId: string): Conversation => conversation(userId, WA_B);
 export const onWaTurn = (userId: string): Conversation => conversation(userId, WA_TURN);
+export const onWaD360 = (userId: string): Conversation => conversation(userId, WA_D360);
 
 /** Which researcher owns the account this conversation runs on. */
 export const ownerOf = (conv: Conversation): 'A' | 'B' => ACCOUNT_OWNER[conv.accountId];
