@@ -12,7 +12,7 @@ the map below to the plan you need.
 | [`planning/cockroachdb-memory-and-topology-plan.md`](../planning/cockroachdb-memory-and-topology-plan.md) | 🔴 **Live availability risk** (two CRDB pods on one GKE node) + the **memory** reduction plan. Contains the overall priority order across all this work. | Before *any* cluster change |
 | [`planning/cockroachdb-cost-reduction-plan.md`](../planning/cockroachdb-cost-reduction-plan.md) | The **disk / index-drop** work log. Tier 1 (`messages`), Tier 1b (`states`), Tier 2–4. Tracks what's applied. | Doing index work |
 | [`planning/cockroachdb-operator-and-v25-v26-migration.md`](../planning/cockroachdb-operator-and-v25-v26-migration.md) | Operator adoption + v25.4/v26 upgrades. **Its Phase 1 is cancelled.** | Planning upgrades |
-| [`planning/messages-single-copy-plan.md`](../planning/messages-single-copy-plan.md) | Plan to store `messages.content` once instead of twice (new primary key, drop the covering index). Not applied. | Before any `messages` schema or disk work |
+| [`planning/messages-single-copy-plan.md`](../planning/messages-single-copy-plan.md) | Plan to store `messages.content` once instead of twice: primary key `(userid, account_id, timestamp, hsh)`, drop the covering index. Runs after multi-platform Phase 3.2. Not applied. | Before any `messages` schema or disk work |
 
 GCP costs outside CockroachDB (disks, IPs, compute discounts) are in
 [`planning/gcp-cost-reduction.md`](../planning/gcp-cost-reduction.md).

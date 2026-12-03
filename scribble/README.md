@@ -141,7 +141,8 @@ builds both run against both schemas, in either order. That is the opposite of
 
 The conflict target needs **a unique index on exactly `(hsh, userid)`**. It does
 not need that index to be the primary key. `planning/messages-single-copy-plan.md`
-(not applied) changes the primary key to `(userid, timestamp, hsh)`. CockroachDB's
+(not applied; runs after multi-platform Phase 3.2) changes the primary key to
+`(userid, account_id, timestamp, hsh)`. CockroachDB's
 `ALTER PRIMARY KEY` keeps the old key as `UNIQUE INDEX messages_hsh_userid_key`,
 and that index becomes the `ON CONFLICT` arbiter. Verified locally on v24.1.28.
 `message.go` needs no change for that.
