@@ -255,14 +255,23 @@ entity-specific behaviour here.
 Embedded Signup verifies a WhatsApp number but does not register it with the Cloud
 API; `POST /whatsapp/register` (MCP `register_whatsapp_number`) does, storing the
 number's two-step PIN as a `whatsapp_registration_pin` credential that `GET
-/credentials` never returns. See `documentation/agent-api.md` §6.
+/credentials` never returns. `GET /credentials` also leaves out the access token
+or API key of every `facebook_page` and `whatsapp_business` row
+(`api/credentials/credentials.core.js`): the browser never uses them. Reloadly
+and Secrets rows keep their values, which their forms read back to edit. See `documentation/agent-api.md` §6.
 
 A `whatsapp_business` row may be reached through a provider instead of Meta
 (`details.provider`: `360dialog`, `turn`). `utils/providers` reads that field
-and `utils/d360` is 360dialog's Messaging API client (pure core plus a thin
-`node-fetch` shell, base URL from `D360_BASE_URL`). Health, registration and
-template CRUD dispatch on the provider, and a provider's key is never sent to
-Graph: Turn and unknown providers are refused with a clear error. Media
+and holds `CAPABILITIES`, one entry per provider: which health reader and which
+template API it has (or none), whether Fly registers its numbers, and the
+operator advice shown when it cannot. Health, registration and template CRUD
+look the provider up there instead of branching on its name, so a new provider
+is one entry plus its API client; an unknown provider gets no capabilities and
+is refused with a clear error, so its key is never sent to Graph. `utils/d360`
+is 360dialog's Messaging API client (pure core plus a thin `node-fetch` shell,
+base URL from `D360_BASE_URL`); `utils/provider-webhook` is the webhook token
+hermes checks on every partner route; `utils/db` holds database error
+predicates (`isUniqueViolation`). Media
 pre-upload is provider-aware too (`TURN_BASE_URL`, `D360_BASE_URL`,
 `MEDIA_PROVIDERS`; see the media section).
 `POST /whatsapp/360dialog/connect` connects a number from its 360dialog API key

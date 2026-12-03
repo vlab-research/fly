@@ -69,9 +69,9 @@ browser ──POST /whatsapp/360dialog/connect {api_key}──▶ dashboard-serv
   (templates, media, Meta's conversation routing) have an order.
 - A number owned by another Fly user is refused (`409`), by
   `unique_messaging_account` (migration 20).
-- The key is never returned to the browser by this call or logged.
-  `GET /credentials` returns `details` to the row's owner, as it already does
-  for Meta tokens.
+- The key is never returned to the browser or logged: not by this call, and
+  not by `GET /credentials`, which leaves out the token or key of every
+  messaging account (Meta tokens included).
 
 ## Configuration
 
