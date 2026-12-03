@@ -29,10 +29,11 @@ One `credentials` row, `entity = 'whatsapp_business'`, `key = <account_id>`:
 |---|---|
 | `details.provider` | `"turn"`. Absent or `"meta"` means the Cloud API. Any other value makes sends fail (conversation goes to ERROR). |
 | `details.access_token` | The Turn API token for this number (Turn: Settings → API & Webhooks). Turn tokens expire; rotate before the date Turn shows. |
-| `key` / `details.id` | `account_id`: an opaque, globally unique id we choose (the number's Meta `phone_number_id` when the owner can read it from Business Manager). It is also the path segment of the webhook URL. |
+| `key` / `details.id` | `account_id`: the number's Meta `phone_number_id` (digits, read from the provider's number settings or Meta's WhatsApp Manager), as for every WhatsApp provider. `devops/associate-whatsapp-number.sh` refuses anything else. It is also the path segment of the webhook URL. |
 
-Changing `account_id` later starts new conversations for everyone, because
-`states` is keyed on `(userid, pageid)`.
+`account_id` identifies the number, not the provider relationship: `states` is
+keyed on `(userid, pageid)`, so keeping the `phone_number_id` is what lets the
+number move to Meta or 360dialog later without restarting every conversation.
 
 ## Inbound (hermes)
 
@@ -73,6 +74,10 @@ Changing `account_id` later starts new conversations for everyone, because
   Meta error code, so retries and BLOCKED handling match the Cloud API path. An
   error with no code, including one in a 2xx body, is a plain error: the
   conversation goes to ERROR, which dean retries, not BLOCKED.
+- A 401 or 403 with no Meta code (an expired or revoked token) is an
+  `AccountError`: the conversation goes to ERROR, dean retries it, and
+  message-worker logs it at error level. Every send on the number fails until
+  the token is rotated (`associate-whatsapp-number.sh --update`).
 - 429 is always retried, waiting at least `Retry-After`. A 429 still failing after
   the retry budget is reported as 130429, which dean's blocked sweep retries.
   The rule is shared with 360dialog (`documentation/360dialog-whatsapp.md`).
@@ -105,7 +110,8 @@ pre-upload goes through Turn's `/v1/media` (`documentation/media.md`).
 
 1. In Turn, for the number: create an API token; make sure no journeys or
    automations are active (they would answer participants too).
-2. Choose `account_id`, then write the `credentials` row and get the webhook URL:
+2. Find the number's `phone_number_id` (its `account_id`), then write the
+   `credentials` row and get the webhook URL:
    ```bash
    WHATSAPP_ACCESS_TOKEN=<turn token> bash devops/associate-whatsapp-number.sh \
      --provider turn <namespace> <researcher email> <account_id>

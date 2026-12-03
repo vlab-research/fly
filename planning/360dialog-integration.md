@@ -319,10 +319,10 @@ details = {
 }
 ```
 
-- `key` must be the real `phone_number_id`. Turn allowed an opaque id, but
-  hermes takes the account from `metadata.phone_number_id` in the body. Using
-  the real id is also what keeps state continuous for a number moved from Turn
-  (whose `account_id` is its `phone_number_id`) or from direct Cloud.
+- `key` must be the real `phone_number_id`, as for every WhatsApp provider,
+  Turn included: hermes takes the account from `metadata.phone_number_id` in
+  the body, and the real id is what keeps state continuous for a number moved
+  from Turn or from direct Cloud.
 - `unique_messaging_account` (migration 20) is a unique index on `key` alone
   for messaging entities, so a number cannot have two rows. Moving a number to
   another provider is therefore an `UPDATE` of `details` on the existing row,

@@ -6,7 +6,9 @@ ordinary WhatsApp account to everything past the two edges: platform
 `whatsapp`, conversation identity `(whatsapp, account_id, user_id)`. Only hermes
 (inbound), message-worker (outbound) and dashboard-server (health, templates,
 connecting a number: `documentation/360dialog-dashboard.md`) know the
-provider. Everything that leaves them is Meta-shaped, error codes included.
+provider. Inbound events leave hermes in WhatsApp's own (Cloud API) shape and
+send failures leave message-worker as Meta error codes, the interim shared error
+language (`planning/provider-scaling.md`).
 
 Design and open assumptions: `planning/360dialog-integration.md`. Moving a live
 number between providers: "Moving a live number to another provider" below.
@@ -66,16 +68,18 @@ participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}�
   - a Graph body `{"error":{"code":131047,...}}` keeps its Meta code, so BLOCKED,
     `WHATSAPP_RETRY_CODES` and dean's `DEAN_FB_CODES` behave as on the Cloud API;
   - 360dialog's own `{"error":"<string>"}` has no code and is reported as the
-    HTTP status: 5xx retried in the worker, other 4xx not (a bad key is 401, a
-    blocked number 403, both BLOCKED);
+    HTTP status: 5xx retried in the worker, other 4xx not; except 401 and 403
+    (a bad key, a blocked number), which are `AccountError`s (below);
   - 429 is always retried, waiting at least `Retry-After`, and is reported as
     130429 once the retry budget is spent. This rule is shared with Turn.
 - 403 `{"code":"insufficient_balance"}` (the customer's prepaid balance is
   empty) is not a participant failure: the conversation goes to **ERROR**, which
   dean retries, and message-worker logs it at error level. Every send on that
   number fails until the account owner tops up. In message-worker this is an
-  `AccountError`, the provider-neutral kind; other account-level failures
-  (401/403, locked numbers) are VIR-133.
+  `AccountError`, the provider-neutral kind. So is any 401 or 403 without a
+  Meta code (a revoked key): ERROR, dean retries, logged at error level.
+  Account-level alerting beyond that (locked numbers, one alert per number
+  instead of a retry per participant) is VIR-133.
 - A 2xx answer that carries an error with no code is a plain error (ERROR,
   dean retries), as for every provider.
 - There is no client-side pacing: 360dialog allows 80 msg/s per number, the

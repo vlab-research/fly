@@ -23,13 +23,15 @@ Exactly three components know providers:
 
 | edge | provider-specific work |
 |---|---|
-| hermes | one route and signature check per provider; emits Meta-shaped events |
+| hermes | one route and signature check per provider; emits the platform's own event shape (Meta's, for WhatsApp) in the neutral envelope |
 | message-worker | client, pacing, retry and error decoding per provider, chosen from the credentials row it already reads for the token (`GetAccount`) |
 | dashboard-server | connecting a number, template CRUD, media pre-upload, health reads |
 
 replybot, dean, formcentral, exodus, `states` and `messages` never see a
-provider. That holds only while every edge translates into Meta's shapes,
-including error codes (next section).
+provider. That holds while every edge translates into *its platform's* shape:
+inbound, a neutral envelope around the platform's message shape; outbound,
+commands are already neutral. Errors are the weak point: Meta error codes
+serve as the shared error language only as a stopgap (next section).
 
 ## Edge contract: errors
 
@@ -43,7 +45,15 @@ list, tagged `FB`, is **stranded**: BLOCKED with no retry path (the
 2026-08-25 token-lookup incident, `message-worker/token_error_classification_test.go`).
 
 So every provider failure must leave message-worker as one of: a Meta code
-with Meta's meaning, or a plain error (→ ERROR, retried).
+with Meta's meaning, or a plain error / `AccountError` (→ ERROR, retried).
+
+This is a stopgap. Even Meta is not one code space (Messenger and WhatsApp use
+different codes for the same failure), and mapping another provider's codes
+onto Meta's is lossy. The planned follow-up is a provider-neutral error class
+(`transient`, `rate_limited`, `window_closed`, `recipient_unreachable`,
+`recipient_opted_out`, `account`, `rejected`, `unknown`) assigned at the edge,
+with the provider's own code kept for display. Not built yet; until then, do
+not invent Meta codes for a non-Meta platform.
 
 | failure | Meta direct | Turn (built) | 360dialog (planned) |
 |---|---|---|---|
@@ -53,21 +63,20 @@ with Meta's meaning, or a plain error (→ ERROR, retried).
 | out of prepaid balance | n/a | n/a | 403 `insufficient_balance` → plain error → ERROR |
 | media id the provider cannot use | n/a | `ErrTurnMediaHandle` → ERROR | send by link (see `planning/provider-media.md`) |
 | unknown `details.provider` | `ErrUnknownProvider` → ERROR | same | same |
-| expired / revoked credential | **190** (in `DEAN_FB_CODES`) | **gap** | **gap** |
+| expired / revoked credential | **190** (in `DEAN_FB_CODES`) | codeless 401/403 → `AccountError` → ERROR | same rule, shared |
 
-**Gap: revoked or expired provider credentials strand conversations.** A Meta
-token failure arrives as 190 and recovers. Turn tokens have expiry dates, and
-a group can revoke its 360dialog key at any time. If either answers 401/403
-without a Meta code in the body (UNVERIFIED for both), the "bare HTTP status"
-row applies: `FB` code 401, BLOCKED, not in `DEAN_FB_CODES`, never retried.
-Every participant on the number is stranded. Fix at the edge: map a provider
-authentication failure to 190, or to a plain error. Which one depends on how
-account-level failures are handled (open, below).
+**Revoked or expired provider credentials (closed).** A Meta token failure
+arrives as 190 and recovers. Turn tokens have expiry dates, and a group can
+revoke its 360dialog key at any time. A partner 401/403 without a Meta code in
+the body (whether either sends one is UNVERIFIED) is an `AccountError`
+(`partnerCredentialError` in message-worker): ERROR, dean retries, logged at
+error level. It no longer falls to the "bare HTTP status" row, which would
+leave it BLOCKED outside `DEAN_FB_CODES` and strand every participant on the
+number.
 
 **Account-level failures** (401/403 auth, `insufficient_balance`, 131031 and
 similar fail every participant on a number at once, but each is handled per
-participant) are tracked separately in Linear VIR-133, including the
-stranding gap above.
+participant) are tracked separately in Linear VIR-133.
 
 ## Provider credentials and webhook authentication
 

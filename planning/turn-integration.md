@@ -37,7 +37,7 @@ Turn ──webhook──▶ hermes POST /turn/{account_id}   (verify X-Turn-Hook
 ### 2.1 credentials row for a Turn number
 ```
 entity  = 'whatsapp_business'           -- unchanged entity
-key     = <account_id>                   -- opaque, globally unique (unique_messaging_account)
+key     = <phone_number_id>              -- the number's Meta id, globally unique (unique_messaging_account)
 details = {
   "provider": "turn",                    -- absent or "meta" => Meta Cloud API (today's behaviour)
   "access_token": "<turn api token>",    -- testrunner uses "token"; both are read
@@ -45,9 +45,11 @@ details = {
   "display_phone_number": "+..."         -- informational
 }
 ```
-`account_id` [ASSUMPTION]: the number's Meta `phone_number_id` if the World Bank
-can read it from their Business Manager; otherwise the E.164 digits. Code must
-treat it as an opaque string.
+`account_id` is the number's Meta `phone_number_id`, as for every WhatsApp
+provider (settled in the architecture review, 2026-12). It identifies the
+number, not the provider relationship, so the number can move provider without
+restarting conversations; `associate-whatsapp-number.sh` refuses a non-numeric
+id. Earlier drafts allowed an opaque id or the E.164 digits; that is withdrawn.
 
 The webhook HMAC secret is **not** in `credentials` (hermes has no DB). See 2.2.
 

@@ -602,11 +602,19 @@ into `Config.Providers`; `main.go` passes that to `WithProviders`.
 `NewWhatsAppClient` starts every provider at its default, so there is no
 "provider not configured" state.
 
-**Adding a provider** is one `waProviders` entry, its spelling in
+**Messenger has no provider seam.** `MessengerClient.metaToken` reads the
+account with `GetAccount` and refuses any provider but Meta with an
+`AccountError` (reason `provider_not_supported`) before calling Graph, so a
+partner's credential on a `facebook_page` row is never sent to Meta. This is
+the worker-side twin of dashboard-server's rule that a provider's key never
+goes to Graph.
+
+**Adding a provider** is one `waProviders` entry (its `name` equal to its key), its spelling in
 `ParseProvider` (`tokenstore.go`) and `testdata/provider/provider-spellings.json`,
 its media modes default (`mediaconfig.go`), and its values-file env vars.
 
-**Errors leave Meta-shaped** (`parseSendResponse`). The body is decoded
+**Errors leave as Meta codes** (`parseSendResponse`), the interim shared error
+language (`planning/provider-scaling.md`, "Edge contract: errors"). The body is decoded
 leniently (`sendResponse`: `error` as a Graph object or a bare string, an
 on-prem `errors[]`, a raw top-level `code`). Then:
 - a 2xx body with an error is that error; with no code it is a **plain error**
@@ -616,8 +624,14 @@ on-prem `errors[]`, a raw top-level `code`). Then:
 - the provider's `accountError` (360dialog: `insufficient_balance`) returns an
   `AccountError`: not a `*PlatformError`, so the conversation goes to `ERROR`,
   and `main.go` logs any `AccountError` at error level because every send on
-  the number fails until a person acts. Account-level 401/403 and locked
-  numbers belong here too (VIR-133);
+  the number fails until a person acts;
+- a partner (any provider but Meta) 401 or 403 with no Meta code is an
+  `AccountError` with reason `credential_rejected` (`partnerCredentialError`):
+  an expired Turn token or revoked 360dialog key would otherwise be a
+  `*PlatformError` carrying the bare status, BLOCKED and outside
+  `DEAN_FB_CODES`, stranding every conversation on the number. Meta's auth
+  failures carry Graph codes (190) and are unaffected. Locked numbers and
+  per-number alerting are VIR-133;
 - a 429 from a provider with `ownRateLimit` is `rateLimitError`: always
   retriable, `Retry-After` carried on `PlatformError.RetryAfter`, and reported
   as `130429` (`throughputLimitCode`) when the body has no code, so exhausted

@@ -37,8 +37,13 @@ Record these where step 2 says. Do not re-litigate them.
    per-provider topics.
 3. **Platform is the channel, provider belongs to the account**
    (`credentials.details.provider`). Providers live only in hermes,
-   message-worker and dashboard-server; everything leaving them is Meta-shaped,
-   including error codes.
+   message-worker and dashboard-server, and each translates into *its
+   platform's* own shape (for WhatsApp and Messenger that is Meta's). Inbound:
+   a neutral envelope around the platform's message shape. Outbound commands
+   are already neutral (`MessageContent`). Errors: Meta error codes are the
+   shared error language only as a stopgap; a provider-neutral error class
+   replaces them (planned follow-up, not built). A non-Meta platform gets that
+   class, never made-up Meta codes.
 4. **Provider credentials are per account in `credentials`,** brought by each
    survey user. No platform-wide connection with any provider.
 5. **Hermes authenticates partner webhooks with a token derived from one

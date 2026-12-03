@@ -268,7 +268,8 @@ The root `before` still boots the whole stack.
 ### 360dialog provider tests
 
 `describe('360dialog WhatsApp provider')` holds tests 1 to 10 of
-`planning/360dialog-integration.md` ("e2e tests"). `WA_D360` is seeded under researcher A
+`planning/360dialog-integration.md` ("e2e tests"), plus D360-11: a codeless 401 (a rejected
+key) is an `AccountError` and goes to ERROR, not BLOCKED. `WA_D360` is seeded under researcher A
 with `details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
 `media_handle` row for the WhatsApp test asset, so the media test proves a cached handle is
 skipped rather than absent. hermes gets `PROVIDER_WEBHOOK_TOKEN_KEY`; message-worker gets
