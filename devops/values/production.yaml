@@ -1065,36 +1065,24 @@ hermes:
     # planning/conversation-identity.md §7.3.1.
     #
     # "false": hermes accepts a synthetic POST that is missing account_id or
-    # platform, stamps whatever it can derive, and logs the gap. "true": it
-    # returns 400 and produces nothing.
+    # platform, stamps whatever it can derive, and logs
+    # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
+    # [NO_CONVERSATION] with the poster, and produces nothing — so every
+    # [NO_CONVERSATION] line is a lost event (a tracked-link click, a video
+    # event, a bail, a payment, a timeout) and a non-zero count is an incident.
     #
-    # This MUST stay "false" until every synthetic poster is deployed with the
-    # triple AND the canary has read zero missing components for 24h. Flipping
-    # it early 400s in-flight posters mid-rollout — message-worker posts a
-    # machine_report on every send failure and replybot on every report, so the
-    # blast radius is the whole error-reporting path, not an edge case.
+    # The synthetic posters are dean, dinersclub, exodus, linksniffer,
+    # message-worker, replybot (grep BOTSERVER_URL in this file) and moviehouse,
+    # which posts from the browser. All send the triple; linksniffer and
+    # moviehouse assume "messenger" when a legacy URL carries no platform, so
+    # this gate checks presence only — a wrong platform still passes it (W2 in
+    # planning/multi-platform-plan.md).
     #
-    # There are SIX posters, not the four named in the plan. Grep the
-    # BOTSERVER_URL values in this file to enumerate them:
-    #   dean, dinersclub, message-worker, replybot  — shipped with the triple
-    #   linksniffer, exodus                         — NOT YET COMPLIANT
-    #
-    # linksniffer (linksniffer/eventer.go) cannot currently comply at all: its
-    # `id` and `pageid` come from researcher-authored query params in each
-    # survey's webview `url` object (documentation/questions.md "Links"), and
-    # there is no platform param and no place to put one without threading the
-    # conversation into replybot's translateWebview/makeUrl. exodus
-    # (exodus/sender/sender.go) can comply — `states.platform` exists — but its
-    # UserTarget carries no Platform field yet.
-    #
-    # Flipping this to "true" before both are fixed silently kills every tracked
-    # link click (linksniffer:click waits stop resolving) and every bail.
-    #
-    # It is declared here explicitly, rather than left to hermes' default, so
-    # step 4 of the rollout is a one-line edit to this file plus a rollout
-    # restart — never a `kubectl set env` against live state.
+    # Declared explicitly rather than left to hermes' default so changing it is
+    # an edit to this file plus a rollout restart, never a `kubectl set env`
+    # against live state.
     - name: SYNTHETIC_REQUIRE_CONVERSATION
-      value: "false"
+      value: "true"
 
   resources:
     requests:

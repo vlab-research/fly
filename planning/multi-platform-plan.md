@@ -79,7 +79,7 @@ where production has 1,818,162, and its single CRDB node hides the multi-node ca
 | linksniffer | **v0.0.9** | **v0.0.9**, on ghcr |
 | moviehouse | `staging` branch deploy, current | shipped to `main` |
 | `STRICT_EVENT_ENVELOPE` | `true`, live since 2026-08-22 18:36 | **`true`** — 2.1, flipped 2026-12-03 (see Phase 2) |
-| `SYNTHETIC_REQUIRE_CONVERSATION` | `false` | `false` |
+| `SYNTHETIC_REQUIRE_CONVERSATION` | **`true`** since 2026-12-03 15:58 | **`true`**: 2.2, see Phase 2 |
 | smoke-test form-a | deployed to Typeform, 42 fields | **still the OLD 38-field form** — see 1.3 |
 
 Production now runs the full nine-service stack at staging parity.
@@ -538,6 +538,21 @@ predictable from staging or from the docs.
   instead of unscoped replays. That trade was accepted, with the alarm being any
   non-zero `CHAT_EVENTS_ENVELOPE_MISSING` in vprod.
 
+  **2.1 DONE — applied 2026-12-03 15:30:25 UTC**, vprod helm revision 701 (PR #241),
+  then `kubectl rollout restart deployment/gbv-message-worker`, rolled out 15:30:52.
+  The pods' env reads `STRICT_EVENT_ENVELOPE=true`. Monitored 30 minutes:
+
+  | check | result |
+  |---|---|
+  | render diff before the upgrade (server dry-run vs live manifest) | only `gbv-message-worker` `STRICT_EVENT_ENVELOPE` `'false'` → `'true'` |
+  | `CHAT_EVENTS_ENVELOPE_MISSING` (= refusals, `strict=true`) on the 3 new pods | **0** at every 5-minute check to 16:01 |
+  | pod restarts | 0 |
+  | sends (`HTTP POST request`) | ~80/min after vs ~76/min in the 30 min before (2,275); all `me/messages` — no WhatsApp sends in the window, as before |
+
+  scribble v0.0.35 went to vprod at 15:55 (revision 702, PR #242) inside the
+  monitoring window; it does not touch message-worker, and message-worker's env
+  was re-read as `true` afterwards.
+
 - **2.2 `SYNTHETIC_REQUIRE_CONVERSATION` → `"true"`.** Unblocked by assume-messenger:
   every synthetic producer now emits a full triple. Verify against live traffic
   first. After this an unstamped event cannot enter the system at all.
@@ -554,6 +569,33 @@ predictable from staging or from the docs.
   **Closing the mis-stamping class is W2, not Phase 2.** Do not read a green 2.2
   as "unstamped and mis-stamped events can no longer enter the system" — only the
   first half is true.
+
+  **Approved by the user 2026-12-03** (D2 in `planning/multi-platform-phase3-execution.md`)
+  once the producers verified. **Producer verification, vprod live traffic.** Read-only
+  `AS OF SYSTEM TIME '-10s'` queries over `messages` for users whose `states.updated` is in
+  the window, `content->>'source' = 'synthetic'`. hermes' gate reads exactly the fields it
+  stamps onto the archived event (`hermes/src/event.rs` `validate_synthetic_request`), so a
+  stored event with both fields is one the gate would have passed.
+
+  | producer | event types | 2026-11-26 → 12-03 | `account_id` and `platform` present |
+  |---|---|---|---|
+  | dean | `timeout`, `follow_up`, `redo`, `repeat_payment`, `block_user` | 68,569 | all |
+  | moviehouse | `external` / `moviehouse:*` | 41,128 | all (`messenger`) |
+  | dinersclub | `external` / `payment:reloadly`, `payment:dingconnect` | 3,967 | all |
+  | linksniffer | `external` / `linksniffer:click` | 816 | all |
+  | exodus | `bailout` | 959 (775 messenger, 184 whatsapp) | all |
+  | replybot, message-worker | `machine_report` (last 24 h only) | 131,886 | all |
+
+  hermes `[INCOMPLETE_CONVERSATION]` was 0 across all three vprod pods, which have run
+  since 2026-10-26, so the 38-day count is complete. staging carried **no** synthetic
+  traffic in the 7 days before, so the staging step proved the gate works, not
+  that the producers comply: the production data above is what established that.
+
+  **vstag applied 2026-12-03 15:58 UTC**, helm revision 133 (PR #244), hermes restarted.
+  Render diff showed only `gbv-hermes` `SYNTHETIC_REQUIRE_CONVERSATION`. A deliberate
+  POST with no `platform` and the poster `phase2-gate-check` returned **400** and logged
+  `[NO_CONVERSATION] /synthetic missing [platform] from phase2-gate-check`. Nothing
+  was produced.
 
 ## Phase 3 · Remove the scaffolding — ~1 week
 
