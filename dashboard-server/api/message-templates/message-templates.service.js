@@ -24,6 +24,10 @@ const {
   matchFbEntry,
   formatRecord,
 } = require('./message-templates.core');
+const {
+  PROVIDERS, accountProvider, accountKey, providerLabel, providerCapabilities,
+} = require('../../utils/providers');
+const { isUniqueViolation } = require('../../utils/db');
 
 class TemplateFailure extends Error {
   constructor(message, status) {
@@ -38,24 +42,69 @@ const fail = (status, message) => {
   throw new TemplateFailure(message, status);
 };
 
-function isUniqueViolation(err) {
-  // Postgres / CockroachDB unique_violation
-  return err && (err.code === '23505' || /duplicate key|unique constraint/i.test(err.message || ''));
-}
+// Meta's "template not found" on delete.
+const META_MISSING_CODES = [100];
 
-function makeService({ credentialQuery, templateQuery, facebookClient, whatsappClient }) {
+function makeService({ credentialQuery, templateQuery, facebookClient, whatsappClient, d360Client }) {
   const { createTemplate, getTemplatesByName, deleteTemplateByHsmId } = facebookClient;
   const waClient = whatsappClient || {};
 
+  const byName = get => async name => parseListResponse(await get(name));
+
+  // 360dialog's template API mirrors Graph's WABA edge, with the key choosing
+  // the Messaging account, so no waba_id is needed. It documents no `name`
+  // filter on the list, so status is read per template id instead.
+  function d360Ops(wa) {
+    const key = accountKey(wa.details);
+    if (!key) return { ok: false, status: 404, error: 'Page not found or not connected' };
+    return {
+      ok: true,
+      platform: 'whatsapp',
+      provider: PROVIDERS.D360,
+      buildCreatePayload: buildWhatsAppCreatePayload,
+      createTemplate: payload => d360Client.createTemplate(key, payload),
+      fetchStatusEntries: async (name, rows) => {
+        const bodies = await Promise.all(rows
+          .filter(r => r.fb_template_id)
+          .map(r => d360Client.getTemplate(key, r.fb_template_id)));
+        const failed = bodies.find(b => !b || b.error);
+        if (failed) console.error(`360dialog template status read failed for "${name}":`, failed && failed.error);
+        return parseListResponse({ data: bodies.filter(b => b && !b.error) });
+      },
+      deleteTemplate: row => d360Client.deleteTemplate(key, row.fb_template_id, row.name),
+      // A 404 without a Meta code is 360dialog's own "no such template".
+      missingCodes: [...META_MISSING_CODES, 404],
+    };
+  }
+
+  // WhatsApp template CRUD on Graph is a WABA-level API: operations run
+  // against the WABA id from the credential's details.waba_id, using its
+  // stored business access token. A credential without waba_id fails loudly
+  // (400), with no silent fallback.
+  function graphWhatsAppOps(wa) {
+    const token = wa.details && wa.details.access_token;
+    if (!token) return { ok: false, status: 404, error: 'Page not found or not connected' };
+    const waba = resolveWabaId(wa);
+    if (!waba.ok) return { ok: false, status: 400, error: waba.error };
+    return {
+      ok: true,
+      platform: 'whatsapp',
+      provider: PROVIDERS.META,
+      buildCreatePayload: buildWhatsAppCreatePayload,
+      createTemplate: payload => waClient.createTemplate(waba.wabaId, token, payload),
+      fetchStatusEntries: byName(name => waClient.getTemplatesByName(waba.wabaId, token, name)),
+      // WhatsApp delete-by-id requires BOTH hsm_id and name.
+      deleteTemplate: row => waClient.deleteTemplateByHsmId(waba.wabaId, token, row.fb_template_id, row.name),
+    };
+  }
+
+  const whatsappOps = { graph: graphWhatsAppOps, d360: d360Ops };
+
   // Resolves the messaging account behind accountId and returns
-  // platform-appropriate template operations bound to the right Meta id and
-  // token. Messenger operations are identical to the original page-token
-  // path (Graph calls against the page id with the page access token).
-  // WhatsApp template CRUD is a WABA-level API: operations run against the
-  // WABA id resolved from the whatsapp_business credential's
-  // details.waba_id, using the credential's stored business access token.
-  // A whatsapp_business credential without waba_id fails loudly (400) —
-  // no silent fallback.
+  // platform-appropriate template operations bound to the right id and
+  // credential. Messenger uses the page id with the page access token. A
+  // WhatsApp number uses the template API its provider has, or is refused:
+  // a provider's key is never sent to Graph.
   async function resolveAccountOps(email, accountId) {
     const page = await credentialQuery.getOne({
       email,
@@ -68,9 +117,10 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
       return {
         ok: true,
         platform: 'messenger',
+        provider: PROVIDERS.META,
         buildCreatePayload: buildFacebookCreatePayload,
         createTemplate: payload => createTemplate(accountId, token, payload),
-        getTemplatesByName: name => getTemplatesByName(accountId, token, name),
+        fetchStatusEntries: byName(name => getTemplatesByName(accountId, token, name)),
         // Messenger delete-by-id needs only hsm_id.
         deleteTemplate: row => deleteTemplateByHsmId(accountId, token, row.fb_template_id),
       };
@@ -82,18 +132,15 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
       key: accountId,
     });
     if (wa) {
-      const token = wa.details && wa.details.access_token;
-      if (!token) return { ok: false, status: 404, error: 'Page not found or not connected' };
-      const waba = resolveWabaId(wa);
-      if (!waba.ok) return { ok: false, status: 400, error: waba.error };
+      const provider = accountProvider(wa.details);
+      const ops = whatsappOps[providerCapabilities(provider).templates];
+      if (ops) return ops(wa);
+      const label = providerLabel(provider);
       return {
-        ok: true,
-        platform: 'whatsapp',
-        buildCreatePayload: buildWhatsAppCreatePayload,
-        createTemplate: payload => waClient.createTemplate(waba.wabaId, token, payload),
-        getTemplatesByName: name => waClient.getTemplatesByName(waba.wabaId, token, name),
-        // WhatsApp delete-by-id requires BOTH hsm_id and name.
-        deleteTemplate: row => waClient.deleteTemplateByHsmId(waba.wabaId, token, row.fb_template_id, row.name),
+        ok: false,
+        status: 400,
+        error: `This WhatsApp number is connected through ${label}; Fly cannot manage ` +
+          `its message templates. Manage them in ${label}.`,
       };
     }
 
@@ -162,9 +209,8 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
       const namesToRefresh = [...new Set(pending.filter(r => r.account_id === aid).map(r => r.name))];
       for (const name of namesToRefresh) {
         try {
-          const fbResponse = await account.getTemplatesByName(name);
-          const fbEntries = parseListResponse(fbResponse);
           const rowsWithName = pending.filter(r => r.account_id === aid && r.name === name);
+          const fbEntries = await account.fetchStatusEntries(name, rowsWithName);
           for (const row of rowsWithName) {
             const entry = matchFbEntry(row, fbEntries);
             if (entry && entry.status !== row.status) {
@@ -178,7 +224,7 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
             }
           }
         } catch (refreshErr) {
-          console.error(`Failed to refresh template status for "${name}":`, refreshErr);
+          console.error(`Failed to refresh template status for "${name}" from ${providerLabel(account.provider)}:`, refreshErr);
         }
       }
     }
@@ -205,8 +251,8 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
     return formatRecord(row);
   }
 
-  // Deletes at Meta first, then locally. Meta's "template not found" (code
-  // 100) is swallowed so an orphaned row can still be cleaned up.
+  // Deletes at Meta (or the number's provider) first, then locally. "Template
+  // not found" is swallowed so an orphaned row can still be cleaned up.
   async function deleteTemplate({ email, id }) {
     const row = await templateQuery.get({ email, id });
     if (!row) fail(404, 'Template not found');
@@ -217,8 +263,8 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
       const fbResponse = await account.deleteTemplate(row);
       if (fbResponse && fbResponse.error) {
         const code = fbResponse.error.code;
-        if (code !== 100) {
-          fail(502, fbResponse.error.message || 'Facebook delete failed');
+        if (!(account.missingCodes || META_MISSING_CODES).includes(code)) {
+          fail(502, fbResponse.error.message || `${providerLabel(account.provider)} delete failed`);
         }
       }
     }
@@ -236,4 +282,4 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
   };
 }
 
-module.exports = { makeService, TemplateFailure, isUniqueViolation };
+module.exports = { makeService, TemplateFailure };

@@ -10,6 +10,8 @@ const {
   parsePhoneNumberIds,
   selectNumbers,
   shapeNumberHealth,
+  unsupportedNumberHealth,
+  registrationUnsupported,
   hasNotRegisteredError,
   registrationNeeded,
   generatePin,
@@ -198,12 +200,26 @@ describe('whatsapp.core', () => {
     it('returns every WhatsApp number when none is requested', () => {
       selectNumbers(ROWS, []).should.deep.equal({
         ok: true,
-        numbers: [{ id: 'w1', accessToken: 'T1' }, { id: 'w2', accessToken: 'T2' }],
+        numbers: [
+          { id: 'w1', accessToken: 'T1', provider: 'meta' },
+          { id: 'w2', accessToken: 'T2', provider: 'meta' },
+        ],
       });
     });
 
+    it('carries each number\'s provider and reads a key stored as `token`', () => {
+      const rows = [
+        { entity: 'whatsapp_business', key: 'd1', details: { provider: '360dialog', token: 'K' } },
+        { entity: 'whatsapp_business', key: 't1', details: { provider: 'turn', access_token: 'TT' } },
+      ];
+      selectNumbers(rows, []).numbers.should.deep.equal([
+        { id: 'd1', accessToken: 'K', provider: '360dialog' },
+        { id: 't1', accessToken: 'TT', provider: 'turn' },
+      ]);
+    });
+
     it('returns only the requested numbers', () => {
-      selectNumbers(ROWS, ['w2']).numbers.should.deep.equal([{ id: 'w2', accessToken: 'T2' }]);
+      selectNumbers(ROWS, ['w2']).numbers.should.deep.equal([{ id: 'w2', accessToken: 'T2', provider: 'meta' }]);
     });
 
     it('refuses an id the caller does not own, naming the ones they do', () => {
@@ -242,6 +258,7 @@ describe('whatsapp.core', () => {
       const shaped = shapeNumberHealth('w1', GRAPH);
       shaped.should.deep.equal({
         phone_number_id: 'w1',
+        provider: 'meta',
         display_phone_number: '+1 555-0100',
         verified_name: 'Lab',
         quality_rating: 'RED',
@@ -250,9 +267,29 @@ describe('whatsapp.core', () => {
         throughput: { level: 'STANDARD' },
         name_status: 'APPROVED',
         status: 'CONNECTED',
+        unreported_fields: [],
         hint: null,
         error: null,
       });
+    });
+
+    it('marks throughput as unreported for 360dialog and keeps the rest', () => {
+      const { throughput, ...d360 } = GRAPH; // eslint-disable-line no-unused-vars
+      const shaped = shapeNumberHealth('w1', d360, '360dialog');
+      shaped.provider.should.equal('360dialog');
+      shaped.quality_rating.should.equal('RED');
+      (shaped.throughput === null).should.equal(true);
+      shaped.unreported_fields.should.deep.equal(['throughput']);
+    });
+
+    it('does not point a 360dialog number at register_whatsapp_number', () => {
+      const shaped = shapeNumberHealth('w1', { status: 'PENDING', health_status: UNREGISTERED }, '360dialog');
+      shaped.hint.should.include('360dialog').and.not.include('register_whatsapp_number');
+    });
+
+    it('keeps a string error, as 360dialog sends its own', () => {
+      shapeNumberHealth('w1', { error: 'Invalid api key' }, '360dialog').error
+        .should.deep.equal({ code: null, message: 'Invalid api key' });
     });
 
     it('points an unregistered number (141000) at register_whatsapp_number', () => {
@@ -268,6 +305,32 @@ describe('whatsapp.core', () => {
 
     it('treats an empty body as an error', () => {
       shapeNumberHealth('w1', null).error.message.should.include('Empty');
+    });
+  });
+
+  describe('unsupportedNumberHealth', () => {
+    it('says Turn has no health API, with every field unreported', () => {
+      const shaped = unsupportedNumberHealth('t1', 'turn');
+      shaped.provider.should.equal('turn');
+      shaped.error.message.should.include('Turn has no health API');
+      shaped.unreported_fields.should.include('quality_rating');
+      (shaped.status === null).should.equal(true);
+    });
+
+    it('names an unknown provider', () => {
+      unsupportedNumberHealth('x1', 'acme').error.message.should.include('"acme"');
+    });
+  });
+
+  describe('registrationUnsupported', () => {
+    it('allows Meta numbers', () => {
+      (registrationUnsupported('w1', 'meta') === null).should.equal(true);
+    });
+
+    it('refuses 360dialog, Turn and unknown providers with a reason', () => {
+      registrationUnsupported('d1', '360dialog').should.include('360dialog, which registers');
+      registrationUnsupported('t1', 'turn').should.include('Turn');
+      registrationUnsupported('x1', 'acme').should.include('"acme"');
     });
   });
 

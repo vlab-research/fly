@@ -84,8 +84,9 @@ const ACCOUNTS_NOTE = [
   'ACCOUNTS. list_messaging_accounts gives the account_id the message-template',
   'tools take; list_typeform_forms gives the formid create_survey takes;',
   'get_whatsapp_health reads a WhatsApp number\'s quality rating and sending',
-  'status live from Meta; register_whatsapp_number registers a verified number',
-  'with the Cloud API so it can send.',
+  'status live from Meta (or 360dialog, for numbers connected through it);',
+  'register_whatsapp_number registers a verified Meta-direct number with the',
+  'Cloud API so it can send.',
   'Connecting either account is a browser login and cannot be done from here.',
   'Nothing in this server returns an access token, and nothing writes a',
   'credential or an API key — do those in the dashboard.',
@@ -271,7 +272,8 @@ const TYPEFORM_FIELD_SCHEMA = {
         '  webview        — "type: webview" plus `url`, `buttonText`, `keepMoving`\n' +
         '  link_tracking  — a tracked link/tel/mailto button; Fly builds the whole URL\n' +
         '  moviehouse     — a Vimeo video with play/pause/finish events; give `videoId`\n' +
-        '  attachment     — an image or video; `attachment: {type, url}`\n' +
+        '  attachment     — an image or video; `attachment: {type, url}`. On a Turn number ' +
+        'do not add `keepMoving: true`: an image Turn has not received yet is skipped, not retried\n' +
         '  stitch         — jump to another form: `stitch: {form: SHORTCODE}`\n' +
         '  wait / notify  — hold the conversation on a timeout or external event\n' +
         '  payment        — reloadly or generic HTTP payout\n' +
@@ -1032,7 +1034,10 @@ const TEMPLATE_TOOLS = [
       `sample value per placeholder in \`examples\`. Up to ${TEMPLATE_MAX_BUTTONS} quick-reply`,
       `buttons, labels at most ${TEMPLATE_BUTTON_LABEL_MAX} characters and unique.`,
       '',
-      "This creates something real in the researcher's Meta account.",
+      "This creates something real in the researcher's Meta account. For a WhatsApp number",
+      'connected through 360dialog the template is submitted through 360dialog to the',
+      "number's Messaging account; numbers connected through Turn cannot manage templates",
+      'from Fly.',
     ].join('\n'),
     inputSchema: {
       type: 'object',
@@ -1804,7 +1809,8 @@ const ACCOUNT_TOOLS = [
   {
     name: 'get_whatsapp_health',
     description: [
-      'Read your WhatsApp business numbers\' sending health live from Meta: quality_rating',
+      'Read your WhatsApp business numbers\' sending health live from Meta, or from 360dialog for',
+      'numbers connected through it (`provider` says which): quality_rating',
       '(GREEN, YELLOW, RED, UNKNOWN), health_status (can_send_message AVAILABLE, LIMITED',
       'or BLOCKED, overall and per entity, with Meta\'s errors and notes verbatim),',
       'messaging_limit_tier, throughput, name_status, status and display_phone_number.',
@@ -1813,8 +1819,13 @@ const ACCOUNT_TOOLS = [
       'a change with a second read before acting on it. A number whose read fails has',
       '`error` set and its other fields null. Access tokens are never returned.',
       '',
+      '`unreported_fields` lists fields the provider does not report (360dialog has no',
+      'throughput); they are null for that reason, not because the value is empty. Turn',
+      'has no health API, so a Turn number comes back with `error` saying so.',
+      '',
       'Error 141000 in health_status means the number is not registered with the Cloud',
-      'API; `hint` then says so, and register_whatsapp_number fixes it.',
+      'API; `hint` then says so, and register_whatsapp_number fixes it for a Meta-direct',
+      'number.',
     ].join('\n'),
     inputSchema: {
       type: 'object',
@@ -1834,11 +1845,14 @@ const ACCOUNT_TOOLS = [
   {
     name: 'register_whatsapp_number',
     description: [
-      'Register one of your WhatsApp numbers with the WhatsApp Cloud API, then read its',
+      'Register one of your Meta-direct WhatsApp numbers with the WhatsApp Cloud API, then read its',
       'health again and return it. Use it when get_whatsapp_health shows error 141000, or',
       'status PENDING after the number passed OTP verification: until a number is',
       'registered, every send and media upload fails with "(#133010) Account not',
       'registered".',
+      '',
+      'A number connected through 360dialog or Turn is refused with an error: the',
+      'provider registers it, and Fly never calls Meta with a provider\'s credential.',
       '',
       'Safe to repeat. A number that is already CONNECTED is not registered again',
       '(`registration: already_registered`). Fly creates the number\'s two-step',

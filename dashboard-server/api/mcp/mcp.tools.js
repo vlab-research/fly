@@ -551,6 +551,7 @@ const TOOL_HANDLERS = {
 
   async register_whatsapp_number(args, { email }) {
     const result = await service.registerNumber({ email, phoneNumberId: args.phone_number_id });
+    if (!result.ok && result.unsupported) return toolError(result.error);
     if (!result.ok) {
       return toolError(`${result.error}. Your WhatsApp numbers: ${result.known.join(', ') || 'none'}.`);
     }

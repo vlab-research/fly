@@ -662,6 +662,26 @@ function buildAssetRecord(email, hash, meta) {
   };
 }
 
+const DURATION_UNITS = { ms: 1, s: 1000, m: 60 * 1000, h: 3600 * 1000, d: 86400 * 1000 };
+
+/**
+ * Parses a Go-style duration ("72h", "30m", "7d") to milliseconds. PURE.
+ *
+ * THE UNIT IS REQUIRED. `refreshMargin: "72h"` in devops/values/<env>.yaml is
+ * the operator-facing spelling, and accepting a bare number there would be
+ * ambiguous enough to be dangerous: read as milliseconds, "72" is a margin of
+ * 72ms, which silently disables refresh-ahead and leaves every handle to die
+ * between ticks with nothing erroring.
+ *
+ * @returns {number|null} null when the input is not a duration
+ */
+function parseDuration(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)\s*$/.exec(String(value));
+  if (!m) return null;
+  return Number(m[1]) * DURATION_UNITS[m[2]];
+}
+
 // --------------------------------------------------------------------------
 // Reconciliation
 // --------------------------------------------------------------------------
@@ -692,6 +712,8 @@ function normalizeHandle(h) {
   return {
     assetId: String(assetId).toLowerCase(),
     accountId: String(accountId),
+    // The column's default: every handle written before it existed came from Graph.
+    provider: h.provider || 'meta',
     platformMediaId: platformMediaId || null,
     uploadedAt: toMs(uploadedAt),
     expiresAt: toMs(expiresAt),
@@ -704,7 +726,13 @@ function normalizeAccount(a) {
   const userid = a.userid !== undefined ? a.userid : a.user_id;
   const platform = canonicalPlatform(a.platform !== undefined ? a.platform : a.entity);
   if (!accountId || !userid) return null;
-  return { accountId: String(accountId), userid: String(userid), platform };
+  return {
+    accountId: String(accountId),
+    userid: String(userid),
+    platform,
+    provider: a.provider || 'meta',
+    frozen: a.frozen === true,
+  };
 }
 
 function normalizeAsset(a) {
@@ -714,21 +742,34 @@ function normalizeAsset(a) {
 }
 
 /**
+ * A handle's lifetime for one (platform, provider): the provider's configured
+ * handle_ttl (media.providers.js), else the platform's TTL. null means it never
+ * expires; undefined means nothing is known, which writers must refuse.
+ *
+ * @param {string} platform - canonical
+ * @param {string} provider
+ * @param {Object} [mediaProviders] - parsed MEDIA_PROVIDERS
+ * @param {Object} [platformTtls] - DEFAULT_RECONCILE_POLICY.ttlMs
+ * @returns {number|null|undefined}
+ */
+function handleTtlFor(platform, provider, mediaProviders, platformTtls) {
+  const entry = (mediaProviders || {})[provider];
+  if (entry && entry.handleTtlMs !== undefined) return entry.handleTtlMs;
+  const ttl = (platformTtls || {})[platform];
+  return ttl === undefined ? undefined : ttl;
+}
+
+/**
  * When this handle stops being usable, in ms.
  *
- * expires_at wins when the platform told us one. Otherwise the lifetime is
- * derived from uploaded_at plus the platform's TTL — from upload, never from
- * last use (§2). A handle with a TTL but no uploaded_at has an unknowable age
- * and is treated as already over.
- *
- * null means "no plannable end of life", which now happens ONLY for a platform
- * absent from policy.ttlMs. Both platforms we fan out to have a finite TTL
- * (Messenger 90 days, WhatsApp 30) — see the warning on
- * DEFAULT_RECONCILE_POLICY before adding a third without one.
+ * expires_at wins when the provider told us one. Otherwise the lifetime is
+ * derived from uploaded_at plus the TTL — from upload, never from last use
+ * (§2). A handle with a TTL but no uploaded_at has an unknowable age and is
+ * treated as already over. null means "no plannable end of life": the
+ * (platform, provider) has no TTL, i.e. its handle_ttl is "none".
  */
-function endOfLife(handle, platform, policy) {
+function endOfLife(handle, ttl) {
   if (handle.expiresAt !== null) return handle.expiresAt;
-  const ttl = (policy.ttlMs || {})[platform];
   if (!ttl) return null;
   if (handle.uploadedAt === null) return -Infinity;
   return handle.uploadedAt + ttl;
@@ -745,16 +786,24 @@ function endOfLife(handle, platform, policy) {
  *   - a handle nearing the end of its life
  *   - an account connected after the asset was uploaded (backfill)
  *   - a handle for an account the owner no longer has (prune)
+ *   - a handle issued by another provider than the account's current one: the
+ *     number moved (say Meta to Turn), and message-worker only reads handles
+ *     for the account's provider, so the old one is never used again
+ *
+ * A `frozen` account is one we keep no handles for right now (media.providers
+ * classifyAccount: link-only, unknown provider, no key). It gets no uploads, and
+ * its existing handles are not pruned either, so a transient credentials
+ * problem cannot throw away a library of good handles.
  *
  * IDEMPOTENT: apply the returned actions, run it again with the same clock, and
  * it returns nothing. That property is what makes it safe to run on a tick.
  *
  * @param {Date|number} now
  * @param {Array<{id, userid}>} assets
- * @param {Array<{userid, accountId, platform}>} accounts
- * @param {Array<{assetId, accountId, platformMediaId, uploadedAt, expiresAt}>} handles
- * @param {{ttlMs, refreshMarginMs, prune}} policy
- * @returns {Array<{type:'create'|'refresh'|'prune', assetId, accountId, platform, reason}>}
+ * @param {Array<{userid, accountId, platform, provider, frozen}>} accounts
+ * @param {Array<{assetId, accountId, provider, platformMediaId, uploadedAt, expiresAt}>} handles
+ * @param {{ttlMs, mediaProviders, refreshMarginMs, prune}} policy
+ * @returns {Array<{type:'create'|'refresh'|'prune', assetId, accountId, platform, provider, reason}>}
  */
 function planReconcile(now, assets, accounts, handles, policy) {
   const p = policy || DEFAULT_RECONCILE_POLICY;
@@ -788,16 +837,22 @@ function planReconcile(now, assets, accounts, handles, policy) {
     const existing = handlesByAsset.get(asset.id) || new Map();
 
     for (const account of owned) {
+      if (account.frozen) continue;
       const handle = existing.get(account.accountId);
       if (!handle) {
         actions.push(action('create', asset.id, account, 'missing'));
+        continue;
+      }
+      if (handle.provider !== account.provider) {
+        actions.push(action('refresh', asset.id, account, 'provider_changed'));
         continue;
       }
       if (!handle.platformMediaId) {
         actions.push(action('refresh', asset.id, account, 'dead'));
         continue;
       }
-      const end = endOfLife(handle, account.platform, p);
+      const ttl = handleTtlFor(account.platform, account.provider, p.mediaProviders, p.ttlMs);
+      const end = endOfLife(handle, ttl);
       if (end !== null && end <= deadline) {
         actions.push(action('refresh', asset.id, account, 'expiring'));
       }
@@ -825,7 +880,14 @@ function planReconcile(now, assets, accounts, handles, policy) {
 }
 
 function action(type, assetId, account, reason) {
-  return { type, assetId, accountId: account.accountId, platform: account.platform, reason };
+  return {
+    type,
+    assetId,
+    accountId: account.accountId,
+    platform: account.platform,
+    provider: account.provider,
+    reason,
+  };
 }
 
 module.exports = {
@@ -848,4 +910,6 @@ module.exports = {
   validateUpload,
   buildAssetRecord,
   planReconcile,
+  handleTtlFor,
+  parseDuration,
 };

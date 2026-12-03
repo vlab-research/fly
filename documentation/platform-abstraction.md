@@ -282,6 +282,15 @@ pairs threaded through every key, join, and event schema. Basis:
 | Messenger | `facebook_page` | `page_id` (e.g., `'935593143497601'`) | `{ "id": "935593143497601", "name": "My Page", "access_token": "EAAB..." }` |
 | WhatsApp | `whatsapp_business` | `phone_number_id` (e.g., `'1023456789'`) | `{ "id": "1023456789", "waba_id": "<waba_id>", "access_token": "EAAB...", "display_phone_number": "+1-234-567-8900" }` |
 
+A WhatsApp account's id is its Meta `phone_number_id` whichever provider
+(`details.provider`: Meta, Turn, 360dialog) it is reached through, so a number
+keeps its conversations when it moves provider. Messenger has only Meta;
+message-worker refuses a `facebook_page` row naming another provider. Providers
+translate into their platform's own shape (a neutral envelope around the
+platform's message inbound; neutral commands outbound); Meta error codes are the
+shared error language only until a provider-neutral error class replaces them
+(`planning/provider-scaling.md`).
+
 ### How Account ID Flows Through the System
 
 1. **Hermes (ingestion):** Tags inbound events with `source: { type: "messenger" | "whatsapp", account_id: ... }` before publishing to Kafka.

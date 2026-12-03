@@ -255,7 +255,29 @@ entity-specific behaviour here.
 Embedded Signup verifies a WhatsApp number but does not register it with the Cloud
 API; `POST /whatsapp/register` (MCP `register_whatsapp_number`) does, storing the
 number's two-step PIN as a `whatsapp_registration_pin` credential that `GET
-/credentials` never returns. See `documentation/agent-api.md` §6.
+/credentials` never returns. `GET /credentials` also leaves out the access token
+or API key of every `facebook_page` and `whatsapp_business` row
+(`api/credentials/credentials.core.js`): the browser never uses them. Reloadly
+and Secrets rows keep their values, which their forms read back to edit. See `documentation/agent-api.md` §6.
+
+A `whatsapp_business` row may be reached through a provider instead of Meta
+(`details.provider`: `360dialog`, `turn`). `utils/providers` reads that field
+and holds `CAPABILITIES`, one entry per provider: which health reader and which
+template API it has (or none), whether Fly registers its numbers, and the
+operator advice shown when it cannot. Health, registration and template CRUD
+look the provider up there instead of branching on its name, so a new provider
+is one entry plus its API client; an unknown provider gets no capabilities and
+is refused with a clear error, so its key is never sent to Graph. `utils/d360`
+is 360dialog's Messaging API client (pure core plus a thin `node-fetch` shell,
+base URL from `D360_BASE_URL`); `utils/provider-webhook` is the webhook token
+hermes checks on every partner route; `utils/db` holds database error
+predicates (`isUniqueViolation`). Media
+pre-upload is provider-aware too (`TURN_BASE_URL`, `D360_BASE_URL`,
+`MEDIA_PROVIDERS`; see the media section).
+`POST /whatsapp/360dialog/connect` connects a number from its 360dialog API key
+and sets its webhook to hermes, using `PROVIDER_WEBHOOK_BASE_URL` and
+`PROVIDER_WEBHOOK_TOKEN_KEY` (unset → `503`). Behaviour per surface:
+`documentation/360dialog-dashboard.md`.
 
 A messaging credential's `key` **is** the platform account id (`facebook_page` →
 page id, `whatsapp_business` → phone_number_id), and those ids are globally unique
@@ -417,9 +439,13 @@ asset/handle model (`planning/media-abstraction.md`; migration
 | `api/media/media.controller.js` | HTTP over the service: status codes, respond-then-fan-out |
 | `api/media/media.deps.js` | The real deps (queries, S3 storage, platform upload), built once for routes and MCP |
 | `api/media/storage/index.js` | S3 client (`minio`), `{put, get, delete, publicUrl}` |
-| `api/media/media.platform-upload.js` | Pre-upload of bytes to Messenger / WhatsApp, producing a handle |
-| `api/media/media.reconcile.js` | The reconciler shell around `planReconcile` — reads state, bounds the work, executes, reports |
-| `scripts/media-reconcile.js` | CronJob entry point (`node scripts/media-reconcile.js`) |
+| `api/media/media.providers.js` | Pure: `parseMediaProviders` (`MEDIA_PROVIDERS`, parsed in `config/index.js`) and `classifyAccount` (does this account get handles, and with which key) |
+| `api/media/media.upload-specs.js` | Pure: the upload request per `(platform, provider)` — endpoint, auth, form, id field — and error/token sanitising |
+| `api/media/media.platform-upload.js` | The IO: one multipart POST built from the spec, producing a handle |
+| `api/media/media.handles.js` | `uploadHandle`: upload then upsert, shared by fan-out and the reconciler so both write the same TTL |
+| `api/media/media.reconcile.js` | The reconciler shell around `planReconcile` — reads state, bounds the work, breaks failing accounts, executes, reports; `settingsFrom` builds its policy from `MEDIA_RECONCILE` |
+| `api/media/media.account-sync.js` | When a messaging credential is written, queues a one-account reconcile in process (serial, coalesced per account) |
+| `scripts/media-reconcile.js` | CronJob entry point (`node scripts/media-reconcile.js [--account <key>]`) |
 | `api/media/media.routes.js` | Multer wiring (cap = `MAX_UPLOAD_BYTES` from the core) and the two endpoints |
 | `queries/media/media.queries.js` | `media_asset` reads/writes and the `media_handle` upsert |
 | `queries/credentials` → `getMessagingAccounts` | The fan-out target set |
@@ -500,20 +526,38 @@ this against decoy fields planted in `details`.
 `platform` is written as the canonical spelling (`messenger`/`whatsapp`, not
 `facebook_page`/`whatsapp_business`) and is descriptive only — never a lookup key.
 
-#### Platform pre-upload (`media.platform-upload.js`)
+#### Platform pre-upload (`media.platform-upload.js`, `media.upload-specs.js`)
 
-Both platforms are one code path: the same multipart POST with a different
-endpoint, form shape and response field.
+Every `(platform, provider)` pair is one code path: a multipart POST whose
+endpoint, auth, form and response field come from `UPLOAD_SPECS`. The table,
+and which accounts get handles at all, are in `documentation/media.md` §3. A
+pair with no spec is refused; nothing falls back to Graph, which would send a
+partner's key to Meta. The key is `details.access_token ?? details.token`
+(`utils/providers` `accountKey`), and it is scrubbed from every error message.
 
-| Platform | Endpoint | Id field | Handle TTL |
-|---|---|---|---|
-| Messenger | `POST /me/message_attachments` | `attachment_id` | **90 days** |
-| WhatsApp | `POST /{phone_number_id}/media` | `id` | 30 days |
+The lifetime comes from `handleTtlFor` (`media.core.js`): the provider's
+`handle_ttl` from `MEDIA_PROVIDERS`, else `DEFAULT_RECONCILE_POLICY.ttlMs` for
+the platform (Messenger **90 days**, WhatsApp 30). `uploadHandle` computes it
+once for both the writer and the reconciler's plan, so they cannot drift. An
+unknown lifetime is refused; `none` writes a NULL `expires_at`.
 
-The TTLs are read from `DEFAULT_RECONCILE_POLICY.ttlMs` in the core rather than
-duplicated here, so the reconciler's notion of when a handle dies and the
-writer's notion of when it expires cannot drift. **Never write a handle with a
-null expiry** — see the warning in the reconciliation section below.
+A NULL `expires_at` on a pair that has a TTL (rows from before Messenger's TTL
+was recorded) is still refreshed by age: `endOfLife` uses `uploaded_at` plus
+the TTL. message-worker reads NULL as no expiry.
+
+**Reconcile on connect.** `credentials.controller.js` (create/update) and
+`whatsapp.deps.js` (`numberAccounts.create/update`, used by the 360dialog
+connect) call `syncAccountMedia` from `media.deps.js`. It skips accounts that
+keep no handles (`classifyAccount`), then queues a one-account `reconcile` in
+process: one run at a time across the server, coalesced per account key, with
+the same bounds as the CronJob (`MEDIA_RECONCILE_*`). Off when
+`STORAGE_BACKEND=none` or `MEDIA_ACCOUNT_SYNC=off`.
+
+**Local integration tests.** `npm run test:media` needs CockroachDB on 5433
+and an S3 endpoint on 9000. The MinIO images in `docker-compose.yml` now need a
+registry login to pull; SeaweedFS (`chrislusf/seaweedfs:4.56 server -s3
+-s3.port=9000`, then `PUT /media` to make the bucket) works in their place with
+`S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` set to anything.
 
 #### Object storage (`api/media/storage/index.js`)
 

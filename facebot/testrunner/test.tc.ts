@@ -1,8 +1,9 @@
 /// <reference types="node" />
 import 'chai';
 import parallel from 'mocha.parallel';
-import sendMessage from './sender';
-import { makeQR, makePostback, makeTextResponse, makeReferral, makeSynthetic, getFields, fieldsFromForm, makeNotify, makeEcho, makeHandover, makeWhatsAppReferral, makeWhatsAppText, makeWhatsAppReply, makeWhatsAppTextStart, Field } from './mox';
+import sendMessage, { postTurnWebhook, postD360Webhook, webhookToken } from './sender';
+import r2 from 'r2';
+import { makeQR, makePostback, makeTextResponse, makeReferral, makeSynthetic, getFields, fieldsFromForm, makeNotify, makeEcho, makeHandover, makeWhatsAppReferral, makeWhatsAppText, makeWhatsAppReply, makeWhatsAppTextStart, makeWhatsAppStatus, makeWhatsAppListReply, Field } from './mox';
 import { v4 as uuid } from 'uuid';
 import farmhash from 'farmhash';
 import {
@@ -18,16 +19,25 @@ import {
   WA_B,
   ACCOUNT_TOKENS,
   ACCOUNT_PLATFORM,
+  WA_TURN,
+  WA_D360,
+  MEDIA_URL_WHATSAPP_HANDLE,
+  MEDIA_ASSET_TURN_MISS,
+  MEDIA_ASSET_TURN_META,
+  META_MEDIA_ID_ON_TURN,
 } from './seed-db';
-import { flowMaster, flowMasterWhatsApp, TestFlow, ErrorResponse, SuccessResponse, receiveSent, receiveSentEnvelope, registerAccounts } from './socket';
+import { flowMaster, flowMasterWhatsApp, TestFlow, ErrorResponse, SuccessResponse, receiveSent, receiveSentEnvelope, registerAccounts, waSentText } from './socket';
 import { snooze, waitFor } from './utils';
 import { getResponses, getState, getAllStates, getChatLog, getMessages, countMessages, messagesHasAccountColumn } from './responses';
-import { onPageA, onPageB, onWaA, onWaB, stateKey, stateKeyGlob, legacyStateKey } from './conversation';
+import { onPageA, onPageB, onWaA, onWaB, onWaTurn, onWaD360, stateKey, stateKeyGlob, legacyStateKey, Conversation } from './conversation';
 import { makeReferralFor, makeTextResponseFor, makeQRFor, makeEchoFor, makeSyntheticRaw } from './mox';
+import { asTurn, TurnWebhook, asD360 } from './mox';
 import Redis from 'ioredis';
 import { startStack, stopStack, consumeTopic, topicEndOffsets, Stack } from './stack';
 import type { StartedTestContainer } from 'testcontainers';
 import { triggerDean } from './dean-trigger';
+import { putAssetBytes, reconcileAccount } from './media-reconcile';
+import crypto from 'crypto';
 import { Pool } from 'pg';
 import mustache from 'mustache';
 import fs from 'fs';
@@ -37,6 +47,14 @@ import path from 'path';
 // SETUP -----------------------------------
 let stack: Stack;
 let chatbase: { pool: Pool };
+
+// The participant's state on one account, once `predicate` holds.
+async function waitForState(userId: string, accountId: string, predicate: (s: any) => boolean, timeout = 30000): Promise<any> {
+  return waitFor(async () => {
+    const s = await getState(chatbase, userId, accountId);
+    return s && predicate(s) ? s : null;
+  }, timeout);
+}
 
 interface Message {
   text: string;
@@ -1179,6 +1197,524 @@ describe('Test Bot flow Survey Integration Testing', () => {
           [ok, fields[4], []],
         ]);
       });
+    });
+  });
+
+  // =========================================================================
+  // TURN.IO PROVIDER (planning/turn-integration.md §2.5)
+  //
+  // A Turn-connected number is still platform 'whatsapp'; only its credentials
+  // row says provider 'turn'. Inbound arrives at hermes POST /turn/{account_id}/{token}
+  // in the on-premise shape (token derived from PROVIDER_WEBHOOK_TOKEN_KEY); outbound leaves the
+  // worker as POST /v1/messages with the account's Bearer token. Everything in
+  // between is the ordinary WhatsApp pipeline.
+  //
+  // SERIAL: the fault-injection test arms a fault on the shared WA_TURN token.
+  // Faults are narrowed to one recipient, but serial keeps a failure in one test
+  // from surfacing as a timeout in another.
+  // =========================================================================
+  describe('Turn WhatsApp provider', function () {
+    this.timeout(120000);
+
+    const TURN_TOKEN = ACCOUNT_TOKENS[WA_TURN];
+    const turnFields = getFields('forms/turnSurvey.json');
+
+    // wa_ids are phone numbers; keep the test ids digit-only like real ones.
+    const waId = (): string => '1555' + String(Math.floor(Math.random() * 1e9)).padStart(9, '0');
+
+    // Pop the next send for this conversation, assert it went out through Turn
+    // with the Turn token and carries `expected`'s text, ack it, then deliver
+    // the participant's answers. The pause is the same one flowMasterWhatsApp
+    // takes: the worker's bot_echo has to advance the state before an answer.
+    async function turnStep(conv: Conversation, expected: Field, answers: TurnWebhook[] = []): Promise<any> {
+      const env = await receiveSentEnvelope(conv);
+      env.provider.should.equal('turn', `send for ${conv.userId} went through ${env.provider}, not Turn`);
+      env.authToken.should.equal(TURN_TOKEN);
+      env.accountId.should.equal(WA_TURN);
+      env.data.to.should.equal(conv.userId);
+      waSentText(env.data).should.equal(expected.text);
+      await snooze(1000);
+      for (const a of answers) await sendMessage(a);
+      return env.data;
+    }
+
+    // Nothing was queued for this participant on any account. A successful pop
+    // here is itself the failure, so its callback is left to time out.
+    async function assertNothingSent(userId: string): Promise<void> {
+      const res = await r2.get(`${stack.facebotUrl}/sent/${encodeURIComponent(userId)}`).json;
+      res.should.have.property('missing', true);
+    }
+
+    it('Turn-1: a CTWA referral starts the survey and the first question goes out via /v1/messages', async () => {
+      const conv = onWaTurn(waId());
+
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
+      const sent = await turnStep(conv, turnFields[0]);
+
+      sent.type.should.equal('text');
+      sent.text.body.should.equal('What is your name?');
+
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'QOUT');
+      state.state_json.forms.slice(-1)[0].should.equal('turnSurvey');
+    });
+
+    it('Turn-2: a full survey with text, button and list answers reaches END with responses stored', async () => {
+      const conv = onWaTurn(waId());
+      const u = conv.userId;
+
+      await sendMessage(asTurn(makeWhatsAppReferral(u, 'turnSurvey')));
+      await turnStep(conv, turnFields[0], [asTurn(makeWhatsAppText(u, 'Ada'))]);
+
+      const buttons = await turnStep(conv, turnFields[1], [asTurn(makeWhatsAppReply(turnFields[1], u, 1))]);
+      buttons.interactive.type.should.equal('button');
+
+      const list = await turnStep(conv, turnFields[2], [asTurn(makeWhatsAppListReply(turnFields[2], u, 2))]);
+      list.interactive.type.should.equal('list');
+
+      await turnStep(conv, turnFields[3]);
+
+      await waitForState(u, WA_TURN, (s) => s.current_state === 'END');
+
+      const responses = await waitFor(async () => {
+        const r = await getResponses(chatbase, u, WA_TURN);
+        return r.length >= 3 ? r : null;
+      }, 30000);
+      const byRef: Record<string, string> = {};
+      for (const r of responses) byRef[r.question_ref] = r.response;
+      byRef.should.include({ turn_name: 'Ada', turn_pill: 'blue pill', turn_season: 'Autumn' });
+    });
+
+    it('Turn-3: a missing token is 401, a wrong one 403, and neither creates state', async () => {
+      const userId = waId();
+      const body = asTurn(makeWhatsAppReferral(userId, 'turnSurvey')).body;
+
+      (await postTurnWebhook(WA_TURN, body, { token: null })).status.should.equal(401);
+      (await postTurnWebhook(WA_TURN, body, { token: webhookToken(WA_TURN, 'not-our-key') }))
+        .status.should.equal(403);
+      // A valid token for another account does not open this one.
+      (await postTurnWebhook(WA_TURN, body, { token: webhookToken(WA_A) })).status.should.equal(403);
+      (await postTurnWebhook(WA_TURN, body, { token: webhookToken(WA_A), tokenAt: 'header' }))
+        .status.should.equal(403);
+
+      // Authenticated but not the `whatsapp` subscription: accepted and dropped.
+      (await postTurnWebhook(WA_TURN, body, { subscription: 'turn' })).status.should.equal(200);
+
+      await snooze(5000);
+      (await getAllStates(chatbase, userId)).length.should.equal(0);
+      await assertNothingSent(userId);
+    });
+
+    it('Turn-4: a failed status with errors[] blocks the participant, as on Meta', async () => {
+      const conv = onWaTurn(waId());
+
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
+      await turnStep(conv, turnFields[0]);
+      await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'QOUT');
+
+      // A delivery receipt is only a watermark.
+      await sendMessage(asTurn(makeWhatsAppStatus(conv.userId, 'delivered')));
+      await snooze(2000);
+      (await getState(chatbase, conv.userId, WA_TURN))!.current_state.should.equal('QOUT');
+
+      await sendMessage(asTurn(makeWhatsAppStatus(conv.userId, 'failed', {
+        errors: [{ code: 131026, title: 'Message undeliverable', details: 'Receiver is incapable of receiving this message' }],
+      })));
+
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'BLOCKED');
+      state.fb_error_code.should.equal('131026');
+    });
+
+    it('Turn-5: a 429 from Turn is retried and the message is delivered', async () => {
+      const conv = onWaTurn(waId());
+
+      await r2.post(`${stack.facebotUrl}/faults`, {
+        json: { provider: 'turn', credential: TURN_TOKEN, to: conv.userId, kind: 'rate_limit', count: 1, retryAfter: 1 },
+      }).response;
+
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
+      await turnStep(conv, turnFields[0]);
+
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
+      faults.served.filter((f: any) => f.to === conv.userId && f.status === 429).length.should.equal(1);
+      faults.pending.filter((f: any) => f.to === conv.userId).length.should.equal(0);
+
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state !== 'RESPONDING');
+      state.current_state.should.equal('QOUT');
+    });
+
+    it('Turn-6: the same participant on a Turn number and a Meta number keeps separate conversations', async () => {
+      const userId = waId();
+      const convTurn = onWaTurn(userId);
+      const convMeta = onWaA(userId);
+      const metaFields = getFields('forms/KAvzEUWn.json');
+
+      await sendMessage(asTurn(makeWhatsAppReferral(userId, 'turnSurvey')));
+      await turnStep(convTurn, turnFields[0]);
+
+      await sendMessage(makeWhatsAppReferral(userId, 'KAvzEUWn', Date.now(), WA_A));
+      const metaFirst = await receiveSentEnvelope(convMeta);
+      metaFirst.provider.should.equal('meta');
+      metaFirst.accountId.should.equal(WA_A);
+      waSentText(metaFirst.data).should.equal(metaFields[0].text);
+      await snooze(1000);
+
+      await sendMessage(asTurn(makeWhatsAppText(userId, 'Grace')));
+      await turnStep(convTurn, turnFields[1]);
+
+      await sendMessage(makeWhatsAppText(userId, '590', Date.now(), WA_A));
+      const metaSecond = await receiveSentEnvelope(convMeta);
+      metaSecond.provider.should.equal('meta');
+      metaSecond.accountId.should.equal(WA_A);
+      waSentText(metaSecond.data).should.equal(metaFields[1].text);
+
+      const states = await waitFor(async () => {
+        const s = await getAllStates(chatbase, userId);
+        return s.length === 2 ? s : null;
+      }, 30000);
+      const turnRow = states.find((s: any) => s.pageid === WA_TURN);
+      const metaRow = states.find((s: any) => s.pageid === WA_A);
+      (turnRow !== undefined && metaRow !== undefined).should.equal(true);
+      turnRow!.state_json.forms.slice(-1)[0].should.equal('turnSurvey');
+      metaRow!.state_json.forms.slice(-1)[0].should.equal('KAvzEUWn');
+      JSON.stringify(turnRow!.state_json.qa).should.not.include('590');
+      JSON.stringify(metaRow!.state_json.qa).should.not.include('Grace');
+    });
+
+    // Turn sends media by handle only (MEDIA_PROVIDERS turn.modes = ["handle"]),
+    // and only a handle Turn issued. With none, the send is a plain error: the
+    // conversation goes to ERROR (STATE_ACTIONS), the reconciler uploads the
+    // asset through Turn's /v1/media, and dean's errored sweep retries. Each
+    // test needs exactly one retry: the first has no next_retry and runs at
+    // once, a second would wait for the backoff.
+    async function turnUploadOf(bytes: Buffer): Promise<any> {
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      const uploads = await r2.get(`${stack.facebotUrl}/uploads`).json;
+      return uploads.find((u: any) => u.provider === 'turn' && u.sha256 === sha);
+    }
+
+    async function handleOn(assetId: string, accountId: string): Promise<any> {
+      const { rows } = await chatbase.pool.query(
+        'SELECT provider, platform_media_id, expires_at FROM media_handle WHERE asset_id = $1 AND account_id = $2',
+        [assetId, accountId],
+      );
+      return rows[0];
+    }
+
+    // The image fields wait for a reply (no keepMoving), so the image is the
+    // conversation's last send and its ERROR stands until dean retries it. With
+    // keepMoving the next message's echo would move the state on first.
+    async function drainSent(conv: Conversation): Promise<any[]> {
+      const sent: any[] = [];
+      for (;;) {
+        const res = await r2.get(`${stack.facebotUrl}/sent/${conv.accountId}/${encodeURIComponent(conv.userId)}`).json;
+        if (res.missing) return sent;
+        await r2.post(`${stack.facebotUrl}/respond/${res.token}`, { json: { res: 'success' } }).response;
+        sent.push(res.data);
+      }
+    }
+
+    async function expectMediaError(conv: Conversation): Promise<void> {
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      state.current_state.should.equal('ERROR');
+      state.state_json.error.tag.should.equal('STATE_ACTIONS');
+      await snooze(2000);
+      (await drainSent(conv)).filter((d: any) => d.type === 'image').should.have.length(0);
+    }
+
+    // Dean's retry replays the failed image; whatever else the replay sends is
+    // drained.
+    async function retryAndReceiveImage(conv: Conversation): Promise<any> {
+      await triggerDean(stack.network, stack.deanImage, stack.deanEnv, 'errored');
+      for (let i = 0; i < 3; i++) {
+        const env = await receiveSentEnvelope(conv).catch(async (e: Error) => {
+          const s = await getState(chatbase, conv.userId, WA_TURN);
+          throw new Error(`${e.message}\nstate after retry: ${JSON.stringify({ current_state: s && s.current_state, json: s && s.state_json })}`);
+        });
+        env.provider.should.equal('turn');
+        env.accountId.should.equal(WA_TURN);
+        if (env.data.type === 'image') {
+          await snooze(2000);
+          await drainSent(conv);
+          return env.data.image;
+        }
+      }
+      throw new Error(`no image sent for ${conv.userId} after the retry`);
+    }
+
+    it('Turn-7: media with no Turn handle errors; the reconciler uploads it through Turn and the retry sends that id', async () => {
+      const conv = onWaTurn(waId());
+      const bytes = Buffer.from(`turn-7 image bytes ${Date.now()}`);
+
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'mediaAssetTurnMiss')));
+      await expectMediaError(conv);
+
+      await putAssetBytes(stack, MEDIA_ASSET_TURN_MISS, bytes, 'image/png');
+      const log = await reconcileAccount(stack, WA_TURN);
+
+      const upload = await turnUploadOf(bytes);
+      (upload !== undefined).should.equal(true, `no Turn upload of the asset bytes; reconciler said:\n${log}`);
+      upload.accountId.should.equal(WA_TURN);
+      upload.encoding.should.equal('multipart');
+      upload.type.should.equal('image/png');
+      const handle = await handleOn(MEDIA_ASSET_TURN_MISS, WA_TURN);
+      handle.provider.should.equal('turn');
+      handle.platform_media_id.should.equal(upload.id);
+      (handle.expires_at !== null).should.equal(true);
+
+      const image = await retryAndReceiveImage(conv);
+      image.id.should.equal(upload.id);
+      image.should.not.have.property('link');
+    });
+
+    it('Turn-8: a number moved from Meta to Turn never sends its Meta handle; the reconciler re-issues it through Turn', async () => {
+      const conv = onWaTurn(waId());
+      const bytes = Buffer.from(`turn-8 image bytes ${Date.now()}`);
+      (await handleOn(MEDIA_ASSET_TURN_META, WA_TURN)).provider.should.equal('meta');
+
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'mediaAssetTurnMeta')));
+      await expectMediaError(conv);
+
+      await putAssetBytes(stack, MEDIA_ASSET_TURN_META, bytes, 'image/png');
+      const log = await reconcileAccount(stack, WA_TURN);
+
+      const upload = await turnUploadOf(bytes);
+      (upload !== undefined).should.equal(true, `no Turn upload of the asset bytes; reconciler said:\n${log}`);
+      const handle = await handleOn(MEDIA_ASSET_TURN_META, WA_TURN);
+      handle.provider.should.equal('turn');
+      handle.platform_media_id.should.equal(upload.id);
+
+      const image = await retryAndReceiveImage(conv);
+      image.id.should.equal(upload.id);
+      image.id.should.not.equal(META_MEDIA_ID_ON_TURN);
+    });
+  });
+
+  // =========================================================================
+  // 360DIALOG PROVIDER (planning/360dialog-integration.md, e2e tests 1-10)
+  //
+  // A 360dialog-connected number is still platform 'whatsapp'; only its
+  // credentials row says provider '360dialog'. Inbound arrives at hermes POST
+  // /360dialog/{account_id} as Meta's Cloud API webhook, unchanged, with the
+  // derived token in X-Vlab-Webhook-Token (asD360 wraps any makeWhatsApp* body);
+  // hermes drops any change whose phone_number_id is not the path's account.
+  // Outbound leaves the worker as POST /d360/messages with the account's
+  // D360-API-KEY.
+  //
+  // SERIAL: the fault tests arm faults on the shared WA_D360 key, narrowed to
+  // one recipient.
+  // =========================================================================
+  describe('360dialog WhatsApp provider', function () {
+    this.timeout(120000);
+
+    const D360_KEY = ACCOUNT_TOKENS[WA_D360];
+    const turnFields = getFields('forms/turnSurvey.json');
+
+    const waId = (): string => '1556' + String(Math.floor(Math.random() * 1e9)).padStart(9, '0');
+
+    async function armFault(fault: Record<string, unknown>): Promise<void> {
+      await r2.post(`${stack.facebotUrl}/faults`, {
+        json: { provider: '360dialog', credential: D360_KEY, count: 1, ...fault },
+      }).response;
+    }
+
+    async function servedFaults(userId: string): Promise<any[]> {
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
+      faults.pending.filter((f: any) => f.to === userId).length.should.equal(0);
+      return faults.served.filter((f: any) => f.to === userId);
+    }
+
+    // Pop the next send for this conversation and assert it went out through
+    // 360dialog with the account's key and the fields 360dialog requires.
+    async function d360Send(conv: Conversation): Promise<any> {
+      const env = await receiveSentEnvelope(conv);
+      env.provider.should.equal('360dialog', `send for ${conv.userId} went through ${env.provider}, not 360dialog`);
+      env.authToken.should.equal(D360_KEY);
+      env.accountId.should.equal(WA_D360);
+      env.data.to.should.equal(conv.userId);
+      env.data.messaging_product.should.equal('whatsapp');
+      env.data.recipient_type.should.equal('individual');
+      return env.data;
+    }
+
+    it('D360-1: a CTWA referral posted to /360dialog starts the survey and the first question goes to /d360/messages', async () => {
+      const conv = onWaD360(waId());
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+      waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'QOUT');
+      state.state_json.forms.slice(-1)[0].should.equal('turnSurvey');
+      (await getAllStates(chatbase, conv.userId)).map((s: any) => s.pageid).should.deep.equal([WA_D360]);
+    });
+
+    it('D360-2: a full survey with text, button and list answers reaches END with responses stored', async () => {
+      const conv = onWaD360(waId());
+      const u = conv.userId;
+      const step = async (expected: Field, answer?: any): Promise<void> => {
+        waSentText(await d360Send(conv)).should.equal(expected.text);
+        await snooze(1000);
+        if (answer) await sendMessage(asD360(answer));
+      };
+
+      await sendMessage(asD360(makeWhatsAppReferral(u, 'turnSurvey', Date.now(), WA_D360)));
+      await step(turnFields[0], makeWhatsAppText(u, 'Ada', Date.now(), WA_D360));
+      await step(turnFields[1], makeWhatsAppReply(turnFields[1], u, 1, Date.now(), WA_D360));
+      await step(turnFields[2], makeWhatsAppListReply(turnFields[2], u, 2, Date.now(), WA_D360));
+      await step(turnFields[3]);
+
+      await waitForState(u, WA_D360, (s) => s.current_state === 'END');
+      const responses = await waitFor(async () => {
+        const r = await getResponses(chatbase, u, WA_D360);
+        return r.length >= 3 ? r : null;
+      }, 30000);
+      const byRef: Record<string, string> = {};
+      for (const r of responses) byRef[r.question_ref] = r.response;
+      byRef.should.include({ turn_name: 'Ada', turn_pill: 'blue pill', turn_season: 'Autumn' });
+    });
+
+    it('D360-3: a missing token is 401, a wrong one 403, and none creates state', async () => {
+      const userId = waId();
+      const body = asD360(makeWhatsAppReferral(userId, 'turnSurvey', Date.now(), WA_D360)).body;
+
+      (await postD360Webhook(WA_D360, body, { token: null })).status.should.equal(401);
+      (await postD360Webhook(WA_D360, body, { token: webhookToken(WA_D360, 'not-our-key') }))
+        .status.should.equal(403);
+      (await postD360Webhook(WA_D360, body, { token: webhookToken(WA_TURN) })).status.should.equal(403);
+      (await postD360Webhook(WA_D360, body, { token: webhookToken(WA_TURN), tokenAt: 'path' }))
+        .status.should.equal(403);
+
+      await snooze(5000);
+      (await getAllStates(chatbase, userId)).length.should.equal(0);
+    });
+
+    it('D360-4: a body for another phone_number_id is 200 and creates no state anywhere', async () => {
+      const userId = waId();
+      const misrouted = asD360(makeWhatsAppReferral(userId, 'turnSurvey', Date.now(), WA_A), WA_D360);
+
+      (await postD360Webhook(misrouted.accountId, misrouted.body)).status.should.equal(200);
+
+      await snooze(5000);
+      (await getAllStates(chatbase, userId)).length.should.equal(0);
+    });
+
+    it('D360-5: a failed status with errors[] blocks the participant, as on Meta', async () => {
+      const conv = onWaD360(waId());
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+      waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
+      await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'QOUT');
+
+      await sendMessage(asD360(makeWhatsAppStatus(conv.userId, 'failed', {
+        errors: [{ code: 131026, title: 'Message undeliverable' }],
+      }, WA_D360)));
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'BLOCKED');
+      state.fb_error_code.should.equal('131026');
+    });
+
+    it('D360-6: a 429 is retried and the message is delivered', async () => {
+      const conv = onWaD360(waId());
+      await armFault({ to: conv.userId, kind: 'rate_limit', retryAfter: 1 });
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+      waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
+
+      (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([429]);
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING');
+      state.current_state.should.equal('QOUT');
+    });
+
+    it('D360-7: a Graph error 131047 on send blocks without a retry, as on Meta', async () => {
+      const conv = onWaD360(waId());
+      await armFault({ to: conv.userId, kind: 'graph_error', code: 131047, count: 2 });
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'BLOCKED');
+      state.fb_error_code.should.equal('131047');
+
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
+      faults.served.filter((f: any) => f.to === conv.userId).length.should.equal(1, 'a 131047 must not be retried');
+      await r2.post(`${stack.facebotUrl}/faults/reset`, { json: { provider: '360dialog' } }).response;
+    });
+
+    it('D360-8: insufficient_balance sends the conversation to ERROR, not BLOCKED', async () => {
+      const conv = onWaD360(waId());
+      await armFault({ to: conv.userId, kind: 'insufficient_balance' });
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      state.current_state.should.equal('ERROR');
+      (state.fb_error_code === null || state.fb_error_code === undefined).should.equal(true);
+      state.state_json.error.tag.should.equal('STATE_ACTIONS');
+      (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([403]);
+    });
+
+    it('D360-11: a codeless 401 (key rejected) sends the conversation to ERROR, not BLOCKED', async () => {
+      const conv = onWaD360(waId());
+      await armFault({ to: conv.userId, kind: 'string_error', status: 401, message: 'Invalid api key' });
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      state.current_state.should.equal('ERROR');
+      (state.fb_error_code === null || state.fb_error_code === undefined).should.equal(true);
+      state.state_json.error.tag.should.equal('STATE_ACTIONS');
+      (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([401]);
+    });
+
+    it('D360-9: the same participant on 360dialog, Turn and Meta numbers keeps three conversations', async () => {
+      const userId = waId();
+      const convD360 = onWaD360(userId);
+      const convTurn = onWaTurn(userId);
+      const convMeta = onWaA(userId);
+      const metaFields = getFields('forms/KAvzEUWn.json');
+
+      await sendMessage(asD360(makeWhatsAppReferral(userId, 'turnSurvey', Date.now(), WA_D360)));
+      waSentText(await d360Send(convD360)).should.equal(turnFields[0].text);
+      await snooze(1000);
+
+      await sendMessage(asTurn(makeWhatsAppReferral(userId, 'turnSurvey')));
+      const turnFirst = await receiveSentEnvelope(convTurn);
+      turnFirst.provider.should.equal('turn');
+      turnFirst.authToken.should.equal(ACCOUNT_TOKENS[WA_TURN]);
+      await snooze(1000);
+
+      await sendMessage(makeWhatsAppReferral(userId, 'KAvzEUWn', Date.now(), WA_A));
+      const metaFirst = await receiveSentEnvelope(convMeta);
+      metaFirst.provider.should.equal('meta');
+      metaFirst.accountId.should.equal(WA_A);
+      waSentText(metaFirst.data).should.equal(metaFields[0].text);
+      await snooze(1000);
+
+      await sendMessage(asD360(makeWhatsAppText(userId, 'Hopper', Date.now(), WA_D360)));
+      waSentText(await d360Send(convD360)).should.equal(turnFields[1].text);
+
+      const states = await waitFor(async () => {
+        const s = await getAllStates(chatbase, userId);
+        return s.length === 3 ? s : null;
+      }, 30000);
+      states.map((s: any) => s.pageid).sort().should.deep.equal([WA_A, WA_TURN, WA_D360].sort());
+      const d360Row = states.find((s: any) => s.pageid === WA_D360);
+      const turnRow = states.find((s: any) => s.pageid === WA_TURN);
+      JSON.stringify(d360Row!.state_json.qa).should.include('Hopper');
+      JSON.stringify(turnRow!.state_json.qa).should.not.include('Hopper');
+    });
+
+    it('D360-10: media with a cached handle for the account goes out by link, not id', async () => {
+      const conv = onWaD360(waId());
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'mediaAssetHandleWa', Date.now(), WA_D360)));
+      const sent = await d360Send(conv);
+
+      sent.type.should.equal('image');
+      sent.image.should.have.property('link', MEDIA_URL_WHATSAPP_HANDLE);
+      sent.image.should.not.have.property('id');
+
+      // Drain the next question so it does not hold a worker for facebot's 10s.
+      await snooze(1000);
+      await d360Send(conv);
     });
   });
 

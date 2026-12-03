@@ -1,0 +1,17 @@
+{
+  "description": "credentials.details.provider -> the provider a messaging account uses. Shared by message-worker (ParseProvider, parseMediaProviders) and dashboard-server (parseProvider). Absent or empty means meta; anything not listed as known is an error. See planning/provider-media-build.md.",
+  "known": ["meta", "turn", "360dialog"],
+  "cases": [
+    {"raw": null, "want": "meta"},
+    {"raw": "", "want": "meta"},
+    {"raw": "meta", "want": "meta"},
+    {"raw": "turn", "want": "turn"},
+    {"raw": "360dialog", "want": "360dialog"},
+    {"raw": "Turn", "error": true},
+    {"raw": "TURN", "error": true},
+    {"raw": " turn", "error": true},
+    {"raw": "d360", "error": true},
+    {"raw": "360Dialog", "error": true},
+    {"raw": "cloud", "error": true}
+  ]
+}

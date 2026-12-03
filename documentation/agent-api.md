@@ -466,9 +466,13 @@ before creating one programmatically.
 
 ### WhatsApp number health: `GET /api/v1/whatsapp/health`
 
-The live sending health of your WhatsApp numbers, read from Meta's Graph API
-with each number's stored `whatsapp_business` token. Needs `credentials:read`
-(the `/whatsapp` segment). The token is used server-side and never returned.
+The live sending health of your WhatsApp numbers, read with each number's
+stored `whatsapp_business` credential from the API its provider offers: Meta's
+Graph API for Meta-direct numbers, 360dialog's `GET /health_status` for numbers
+whose `details.provider` is `360dialog`. Turn has no health API, so a Turn
+number comes back with `error` saying so and nothing is called. Needs
+`credentials:read` (the `/whatsapp` segment). The credential is used
+server-side and never returned.
 
     GET /api/v1/whatsapp/health                          all your WhatsApp numbers
     GET /api/v1/whatsapp/health?phone_number_id=123,456  only these (repeating the parameter also works)
@@ -478,6 +482,7 @@ with each number's stored `whatsapp_business` token. Needs `credentials:read`
 ```json
 {"numbers": [{
   "phone_number_id": "1203867182815254",
+  "provider": "meta",
   "display_phone_number": "+1 541-920-2635",
   "verified_name": "Virtual Lab",
   "quality_rating": "RED",
@@ -489,6 +494,8 @@ with each number's stored `whatsapp_business` token. Needs `credentials:read`
   "throughput": {"level": "STANDARD"},
   "name_status": "APPROVED",
   "status": "CONNECTED",
+  "unreported_fields": [],
+  "hint": null,
   "error": null
 }]}
 ```
@@ -509,7 +516,12 @@ with each number's stored `whatsapp_business` token. Needs `credentials:read`
   change with a second read before acting on it.
 - `hint` is `null` unless an entity carries error `141000`, the number passed OTP
   verification but was never registered with the Cloud API. It then points to
-  `POST /whatsapp/register`.
+  `POST /whatsapp/register` (for a 360dialog number, to the 360dialog Hub).
+- `provider` is `meta`, `360dialog`, `turn` or whatever unknown value the row
+  holds. `unreported_fields` names fields that provider does not report, which
+  are `null` for that reason: `throughput` for 360dialog, every field for Turn.
+  A 360dialog error without a Meta code (`{"error": "<string>"}`) carries the
+  HTTP status as its `code`.
 
 The MCP tool is `get_whatsapp_health` (§9, "Account tools").
 
@@ -547,6 +559,33 @@ A number that already has a two-step PIN set outside Fly fails with Meta's PIN
 mismatch error: turn two-step verification off in WhatsApp Manager and call
 this again, and Fly's PIN becomes the number's PIN. A `phone_number_id` that is
 not yours is a `404` `{error, known}`, as for health.
+
+A number connected through a provider (360dialog, Turn, or an unknown
+`details.provider`) is a `409` `{error}` and nothing is called: the provider
+registers its numbers itself, and Fly never sends a provider's key to Meta.
+
+### Connecting a 360dialog number: `POST /api/v1/whatsapp/360dialog/connect`
+
+Browser-only in practice (the dashboard's "WhatsApp through 360dialog" form);
+there is no MCP tool, because nothing in MCP writes a credential. Needs
+`credentials:write`.
+
+    POST /api/v1/whatsapp/360dialog/connect   {"api_key": "<key from the 360dialog Hub>"}
+
+It reads `GET /health_status?fields=id,platform_type,display_phone_number,verified_name`
+with the key, refuses a number not on `CLOUD_API`, writes the caller's
+`whatsapp_business` row (`key` = the returned `id`, `details.provider =
+"360dialog"`, `details.access_token` = the key), then sets the number's webhook
+to hermes with its derived `X-Vlab-Webhook-Token`
+(`documentation/360dialog-dashboard.md`). The key is never returned.
+
+| Status | Meaning |
+|---|---|
+| `201` / `200` | connected (new row / key rotated on your existing 360dialog row); body `{phone_number_id, display_phone_number, verified_name, provider, webhook_url}` |
+| `400` | no key, a key 360dialog rejects, or a number not on `CLOUD_API`; nothing written |
+| `409` | the number is yours but on Meta or Turn (a provider move is a runbook, not this form), or belongs to another Fly account; nothing written |
+| `502` | the row is written but 360dialog refused the webhook (`{error, account}`); submit the key again |
+| `503` | the server has no `PROVIDER_WEBHOOK_BASE_URL` / `PROVIDER_WEBHOOK_TOKEN_KEY`; nothing called |
 
 The MCP tool is `register_whatsapp_number` (§9, "Account tools").
 

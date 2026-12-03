@@ -41,6 +41,11 @@ type Config struct {
 	FacebookGraphURL string // For Messenger/Instagram (e.g., "https://graph.facebook.com/v18.0" or "http://gbv-facebot")
 	WhatsAppGraphURL string // WhatsApp Cloud API base (e.g., "https://graph.facebook.com/v18.0" or a mock)
 
+	// Partner WhatsApp providers' (Turn, 360dialog) API roots, for accounts
+	// whose credentials name one: <PREFIX>_BASE_URL, prefixes and defaults in
+	// waProviders.
+	Providers map[Provider]string
+
 	// Legacy config (kept for backwards compatibility but not used)
 	MessengerURL    string
 	MessengerAPIKey string
@@ -69,9 +74,10 @@ type Config struct {
 	// Error reporting
 	BotserverURL string // For reporting errors to botserver /synthetic endpoint
 
-	// Media handle layer (planning/media-abstraction.md). Off by default --
-	// this ships dark; see §8.5 for the staged rollout.
-	MediaHandleUse    bool
+	// Media: how each provider addresses media (MEDIA_PROVIDERS, shared with
+	// dashboard-server; documentation/media.md), and how close to its
+	// expires_at a handle stops being used.
+	MediaProviders    MediaProviders
 	MediaHandleMargin time.Duration
 }
 
@@ -119,13 +125,29 @@ func LoadConfigFromEnv() (*Config, error) {
 		// Error reporting
 		BotserverURL: os.Getenv("BOTSERVER_URL"),
 
-		// Media handle layer -- DEFAULT OFF, ships dark.
-		MediaHandleUse:    getEnvAsBool("MEDIA_HANDLE_USE", false),
 		MediaHandleMargin: getEnvAsDuration("MEDIA_HANDLE_MARGIN", time.Hour),
 	}
 
 	if err := requireEnv(); err != nil {
 		return nil, err
+	}
+
+	// MEDIA_PROVIDERS replaced this switch. Refusing it keeps a stale values
+	// file from meaning something it no longer does.
+	if _, set := os.LookupEnv("MEDIA_HANDLE_USE"); set {
+		return nil, fmt.Errorf("MEDIA_HANDLE_USE is retired: set per-provider modes in MEDIA_PROVIDERS instead (documentation/media.md)")
+	}
+	providers, err := ParseMediaProviders(os.Getenv("MEDIA_PROVIDERS"))
+	if err != nil {
+		return nil, err
+	}
+	config.MediaProviders = providers
+
+	config.Providers = map[Provider]string{}
+	for name, p := range waProviders {
+		if p.envPrefix != "" {
+			config.Providers[name] = getEnvOrDefault(p.envPrefix+"_BASE_URL", p.defaultBaseURL)
+		}
 	}
 
 	return config, nil

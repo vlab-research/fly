@@ -5,7 +5,7 @@ Rust-based webhook server replacing the JavaScript botserver for inbound event h
 ## Purpose
 
 **Hermes** bridges Meta webhooks and the Vlab event stream:
-1. Receives Messenger and WhatsApp webhooks from Meta's Graph API
+1. Receives Messenger and WhatsApp webhooks from Meta's Graph API, and WhatsApp webhooks from partner providers (Turn, 360dialog)
 2. Verifies webhook tokens and payload signatures (HMAC-SHA256)
 3. Stamps events with source platform and account IDs (page_id for Messenger, phone_number_id for WhatsApp)
 4. Publishes to Kafka for replybot consumption
@@ -21,6 +21,8 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `/webhooks` | POST | Messenger webhook ingestion (signature verified when FB_APP_SECRET set) |
 | `/whatsapp` | GET | WhatsApp webhook verification (separate WHATSAPP_VERIFY_TOKEN) |
 | `/whatsapp` | POST | WhatsApp webhook ingestion (signature verified when FB_APP_SECRET set) |
+| `/turn/{account_id}[/{token}]` | POST | Turn.io WhatsApp webhook ingestion (derived webhook token required) |
+| `/360dialog/{account_id}[/{token}]` | POST | 360dialog WhatsApp webhook ingestion (derived webhook token required) |
 | `/synthetic` | POST | Pre-normalized UniversalEvent injection (internal, no signature check) |
 | `/health` | GET | Readiness probe — 200 when Kafka producer ready, 503 otherwise |
 
@@ -31,6 +33,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `VERIFY_TOKEN` | Yes | — | Messenger webhook token (hub.verify_token must match) |
 | `WHATSAPP_VERIFY_TOKEN` | No | — | WhatsApp webhook token (separate from Messenger). If absent, /whatsapp verification always fails. |
 | `FB_APP_SECRET` | No | — | Meta app secret for payload signature verification (X-Hub-Signature-256, HMAC-SHA256). Applied to both `/webhooks` and `/whatsapp` POST. If unset, signature checks are bypassed (local dev, testrunner). |
+| `PROVIDER_WEBHOOK_TOKEN_KEY` | No | — | The one key partner-provider webhook tokens are derived from. Unset or blank means every `POST /turn/...` and `/360dialog/...` is 503. See *Partner-provider webhooks*. |
 | `KAFKA_BROKERS` | Yes | — | Comma-separated Kafka broker addresses (e.g., `kafka:9092` in dev, `broker1:9092,broker2:9092` in prod) |
 | `BOTSERVER_EVENT_TOPIC` | No | `events` | Kafka topic for publishing events. Alias: `VLAB_EVENT_TOPIC`. |
 | `SYNTHETIC_REQUIRE_CONVERSATION` | No | `false` | When `true`/`1`, `POST /synthetic` returns 400 if `account_id` or `platform` is missing. Off means accept-and-log. See *The conversation triple*. Declared explicitly in `devops/values/{production,staging}.yaml` so flipping it is a committed-file edit, not a live mutation. |
@@ -71,6 +74,121 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 4. **Extract phone_number_id:** From `metadata.phone_number_id` in the change value.
 5. **Stamp:** `source: 'whatsapp'`, `phone_number_id`, a normalized ms `timestamp` (WhatsApp sends seconds, as a string), `platform: 'whatsapp'`, and `account_id` = `phone_number_id`.
 6. **Publish:** One message per item to the Kafka topic, keyed by the **user id** — `from` on a message, `recipient_id` on a status, so both partition to the same participant.
+
+### Partner-provider webhooks: the derived token
+
+Turn and 360dialog (Meta BSPs, "partner providers") deliver to one URL per
+number, `/<provider>/{account_id}`. Hermes admits a request only when it carries
+
+```
+token = lowercase hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))
+```
+
+either in the `X-Vlab-Webhook-Token` header or as the last path segment
+(`/<provider>/{account_id}/{token}`; the path wins if both are present). The
+check is the `PartnerAccount` extractor in `handlers.rs`, built on the pure
+`signature::check_webhook_token`, and runs before the body is read.
+
+**Hermes stays stateless.** The token is computed in-process from the
+`account_id` in the path and one env key, and compared in constant time. Hermes
+has no database, no credentials lookup and no per-number configuration: it needs
+only `PROVIDER_WEBHOOK_TOKEN_KEY` and Kafka. Connecting a number therefore needs no
+hermes deploy, restart or secret change; the operator computes the number's token
+with `devops/provider-webhook-token.sh` (which `devops/associate-whatsapp-number.sh
+--provider turn|360dialog` calls) and pastes it into the provider. Keep it
+that way: a lookup here would put a database on the ingest path of every partner
+message.
+
+**Partner webhooks have their own public host**, `fly-providers.vlab.digital`
+(staging `staging.fly-providers.vlab.digital`), a second rule on hermes' ingress
+that routes only `/turn` and `/360dialog`. Providers store the URL per number, so
+a host of its own lets the partner routes move to a separate hermes release
+later without re-pointing every number. dashboard-server's
+`PROVIDER_WEBHOOK_BASE_URL` names it.
+
+| Outcome | Status |
+|---|---|
+| Key unset (our misconfiguration) | **503**, so the provider keeps retrying while it is fixed |
+| No token | **401** |
+| Token wrong, not hex, or for another account | **403** |
+| Valid | handled by the route |
+
+There is no 404: an unknown account cannot be told apart from a forged call.
+The provider's own body signature (Turn's per-webhook `X-Turn-Hook-Signature`,
+360dialog's `x-360dialog-signature`) is not checked; it would need a secret per
+number or per customer in hermes. The token gives no body integrity and could be
+replayed by whoever sees it; HTTPS covers transport. Rotating the key changes
+every number's token at once. Why: `planning/provider-scaling.md`, "Provider
+credentials and webhook authentication".
+
+### Turn.io Webhooks (`/turn/{account_id}`)
+
+A WhatsApp number connected through Turn.io (a Meta BSP) is still platform
+`whatsapp`; Turn is a property of the account, not of the conversation. Hermes
+makes a Turn delivery indistinguishable from a Cloud API one, so replybot and
+everything after it is unchanged. Plan and contracts: `planning/turn-integration.md` §2.2.
+
+Why it differs from `/whatsapp`:
+
+- **Payload is the on-premise WhatsApp shape**: top-level `contacts[]`,
+  `messages[]`, `statuses[]`, with no `entry[].changes[].value` envelope and no
+  `metadata.phone_number_id`. The account therefore comes from the **URL path**,
+  one webhook URL per Turn number.
+- **Authentication is the derived token** above, not `X-Hub-Signature-256`.
+  `/whatsapp` skips verification when `FB_APP_SECRET` is unset; `/turn` never
+  does. Tests and the testrunner configure the key instead.
+
+Flow (`handle_turn` in `handlers.rs`; the pure translation is `src/turn.rs`):
+
+| Step | Outcome |
+|---|---|
+| Token check fails (see the table above) | **503 / 401 / 403**, nothing produced |
+| `X-Turn-Hook-Subscription` is not `whatsapp` (absent counts as `whatsapp`) | **200**, `[DROP]` log, nothing produced |
+| Body is not JSON | **400** |
+| Otherwise | one event per `messages[]` item, then per `statuses[]` item; **200** |
+
+Each item goes through the same `stamp_whatsapp_event` as `/whatsapp`, with
+`phone_number_id = account_id`. Message items are already Cloud-shaped and pass
+through untouched (including `interactive`, `context` and `referral`). A status
+item whose recipient is only at `message.recipient_id` gets it copied to the
+top-level `recipient_id` (the nested `message` object is left in place), because
+the Kafka key and every consumer read the top-level field. For the same items,
+`/turn/X` and a `/whatsapp` payload with `phone_number_id = X` produce byte-identical
+Kafka records; `tests/handlers.rs` asserts that.
+
+Status codes are chosen for Turn's retry policy: any 4xx cancels Turn's retries,
+and 5xx/network errors get only ~5 retries over ~6 minutes before the message is
+dropped. So 401/403/400 are reserved for requests that will never succeed, and
+per-item stamping errors are logged and still answered 200 (as on `/whatsapp`).
+Turn may deliver duplicates; downstream is idempotent on message id, so hermes
+keeps no dedupe state.
+
+`contacts[]` is ignored, as it is on `/whatsapp`.
+
+### 360dialog Webhooks (`/360dialog/{account_id}`)
+
+360dialog forwards Meta's Cloud API webhook body unchanged, so `handle_d360`
+runs the same entry walk as `/whatsapp` (`produce_whatsapp_body`) and produces
+byte-identical records for the same items. Two differences:
+
+- Authentication is the derived token above (360dialog can send custom headers,
+  so the header form is used), not `FB_APP_SECRET`.
+- Each change must speak for the path's account: a change whose
+  `metadata.phone_number_id` is not `{account_id}` (or is absent) is dropped with
+  a `[DROP]` error log (`d360::retain_account_changes`, pure). The comparison is
+  body against path; no lookup. The request is still answered 200, because
+  360dialog's retries cannot fix a misrouted webhook and a growing retry queue
+  slows the number.
+
+| Step | Outcome |
+|---|---|
+| Token check fails | **503 / 401 / 403**, nothing produced |
+| Body is not JSON | **400** |
+| Otherwise | changes for other numbers dropped, the rest as `/whatsapp`; **200** |
+
+`credentials.key` for a 360dialog number must therefore be its real Meta
+`phone_number_id`. Plan: `planning/360dialog-integration.md`; feature doc:
+`documentation/360dialog-whatsapp.md`.
 
 ### Synthetic Events (`/synthetic`)
 
@@ -120,6 +238,8 @@ identifying the conversation it belongs to:
 |---|---|---|
 | Messenger | `sender.id` if `message.is_echo` else `recipient.id` | `"messenger"` |
 | WhatsApp | `phone_number_id` (from `entry.changes[].value.metadata`) | `"whatsapp"` |
+| WhatsApp via Turn | `{account_id}` from the `/turn/{account_id}` path (also stamped as `phone_number_id`) | `"whatsapp"` |
+| WhatsApp via 360dialog | `phone_number_id`, as WhatsApp; only changes where it equals the path's `{account_id}` are produced | `"whatsapp"` |
 | Synthetic | POSTed `account_id`, else `page` (deprecated) | POSTed `platform` |
 
 A field is stamped **only when it derives to a non-empty string** — never `null`, never
@@ -198,6 +318,7 @@ with no platform, and a wrong platform passes.
 
 `hermes/tests/` contains integration tests exercising `build_router()` (shared with main.rs):
 - Signature verification (valid/invalid/missing)
+- Partner webhook token (header, path, missing, wrong, unset key) on `/turn` and `/360dialog`
 - Token verification (GET /webhooks, GET /whatsapp)
 - Event parsing and stamping (Messenger, WhatsApp, synthetic)
 - Kafka producer mocking
@@ -303,6 +424,10 @@ Partitioning ensures all events for a user route to the same partition, so downs
 | 401 on GET /webhooks | `VERIFY_TOKEN` env var doesn't match Meta's configured token. Check Facebook App Dashboard → Settings → Basic → Verify Token. |
 | 401 on GET /whatsapp | `WHATSAPP_VERIFY_TOKEN` not set or doesn't match Meta's token. |
 | 401 on POST /webhooks or /whatsapp | Signature verification failed. Check `FB_APP_SECRET` matches Meta app secret, and X-Hub-Signature-256 header is present. |
+| 503 on POST /turn/... or /360dialog/... | `PROVIDER_WEBHOOK_TOKEN_KEY` is unset in hermes (`provider-webhook` secret not applied). |
+| 401 on POST /turn/... or /360dialog/... | No token: the provider's webhook has neither the `X-Vlab-Webhook-Token` header nor the token path segment. |
+| 403 on POST /turn/... or /360dialog/... | Token computed with another key, or for another `account_id`. Recompute with `devops/provider-webhook-token.sh`. Turn stops retrying on 4xx. |
+| 200 on /360dialog but nothing produced | `[DROP] 360dialog webhook ... carried a change for phone_number_id` in the logs: the number's webhook points at another account's URL. |
 | Connection refused to Kafka | `KAFKA_BROKERS` misconfigured or Kafka not running. Check `kafka:9092` resolves and is listening. |
 | Health check returns 503 | Kafka producer not yet connected. Check logs and broker connectivity. |
 | Events not appearing in Kafka | Webhook URL not reachable by Meta (if public); check Meta webhook logs in app dashboard. Use `/synthetic` for local testing without Meta setup. |

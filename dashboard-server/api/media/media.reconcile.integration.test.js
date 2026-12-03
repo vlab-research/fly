@@ -83,13 +83,14 @@ let uploadCalls = [];
  * real shape, including the TTL read from DEFAULT_RECONCILE_POLICY.
  */
 function stubUpload(fail = () => false) {
-  return async ({ platform, accountId, file, now }) => {
-    uploadCalls.push({ platform, accountId, bytes: file.buffer.length });
+  return async ({ platform, provider, accountId, file, now }) => {
+    uploadCalls.push({ platform, provider, accountId, bytes: file.buffer.length });
     if (fail(accountId)) return { ok: false, error: 'Invalid OAuth access token' };
     const at = now instanceof Date ? now : new Date();
     return {
       ok: true,
       platform,
+      provider,
       platformMediaId: `fresh-${accountId}-${at.getTime()}`,
       uploadedAt: at,
       expiresAt: new Date(at.getTime() + DEFAULT_RECONCILE_POLICY.ttlMs[platform]),
@@ -145,12 +146,12 @@ async function seedAsset(tag, { storeBytes = true, buffer } = {}) {
   return id;
 }
 
-async function addAccount(entity, key, token) {
+async function addAccount(entity, key, token, extra = {}) {
   await pool.query(
     `INSERT INTO credentials(userid, entity, key, details)
      VALUES ((SELECT id FROM users WHERE email = $1), $2, $3, $4)
      ON CONFLICT (entity, key) DO NOTHING`,
-    [OWNER, entity, key, JSON.stringify({ access_token: token })],
+    [OWNER, entity, key, JSON.stringify(Object.assign({ access_token: token }, extra))],
   );
 }
 
@@ -494,5 +495,39 @@ describe('media reconciler (real MinIO + CockroachDB)', function () {
     summary.deferred.should.equal(3);
     summary.deferredBytes.should.be.above(250 * 1024);
     expect(log.find(/deferred 3 action/)).to.not.equal(undefined);
+  });
+
+  // ------------------------------------------------------------------
+  // Providers
+  // ------------------------------------------------------------------
+  it('re-issues the handles of a number that moved to Turn, and keeps none for a link-only number', async () => {
+    const D360 = `recon-d360-${SUFFIX}`;
+    await addAccount('whatsapp_business', D360, 'tok-d', { provider: '360dialog' });
+    try {
+      const assetId = await seedAsset('moved');
+      await run();
+      (await handlesFor(assetId)).map(h => [h.account_id, h.provider]).sort()
+        .should.deep.equal([[PAGE_A, 'meta'], [WABA, 'meta']].sort());
+
+      // The number moves to Turn, keeping its phone_number_id.
+      await pool.query(
+        `UPDATE credentials SET details = details || '{"provider":"turn"}'::JSONB WHERE key = $1`,
+        [WABA],
+      );
+      uploadCalls = [];
+      const moved = await run();
+
+      moved.refreshed.should.equal(1);
+      uploadCalls.map(c => [c.accountId, c.provider]).should.deep.equal([[WABA, 'turn']]);
+      const wa = (await handlesFor(assetId)).find(h => h.account_id === WABA);
+      wa.provider.should.equal('turn');
+      expect(wa.expires_at).to.not.equal(null);
+    } finally {
+      await pool.query(
+        `UPDATE credentials SET details = details - 'provider' WHERE key = $1`,
+        [WABA],
+      );
+      await dropAccount(D360);
+    }
   });
 });

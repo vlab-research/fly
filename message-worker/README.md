@@ -13,7 +13,7 @@ This is a production Go service that processes message-sending and thread-contro
 **Key Features:**
 - Kafka-driven, event-sourced architecture
 - Multiple message routing paths by command type
-- Retry logic with exponential backoff (100ms → 200ms → 400ms)
+- Retry logic with jittered exponential backoff (100ms → 200ms → 400ms, each drawn between half and all)
 - Token caching from PostgreSQL
 - Error classification (platform vs non-platform) for proper state transitions
 - Comprehensive test coverage with native and handoff tests
@@ -44,7 +44,7 @@ message-worker/
 ├── translator.go        # Messenger translation
 ├── translator_whatsapp.go  # WhatsApp translation
 ├── translator_instagram.go # Instagram translation
-├── retry.go             # Retry logic with exponential backoff
+├── retry.go             # Retry logic with jittered exponential backoff
 ├── tokenstore.go        # Token storage/caching
 ├── kafka.go             # Kafka producer
 ├── stub_clients.go      # Stub implementations for unimplemented platforms
@@ -567,33 +567,153 @@ Tokens are cached per `platform + ":" + accountID` with a TTL (`PostgresTokenSto
 `StaticTokenStore` serves a fixed token for tests/facebot mock. See
 `documentation/platform-abstraction.md` ("Account ID Routing").
 
+`TokenStore.GetAccount` returns the token **and** the account's provider
+(`credentials.details->>'provider'`) from the same row, query and cache entry;
+`GetToken` is a thin wrapper over it. `ParseProvider` maps absent/`"meta"` to
+`ProviderMeta`, `"turn"` to `ProviderTurn` and `"360dialog"` to `ProviderD360`;
+any other value is an error
+(`ErrUnknownProvider`), which — like a missing token — is a plain error, so the
+conversation goes to `ERROR` (dean retries) rather than `BLOCKED`.
+`StaticTokenStore.WithProvider` sets the provider in tests.
+
+## WhatsApp providers (Meta, Turn, 360dialog)
+
+A Turn- or 360dialog-connected number is still platform `whatsapp`; the
+provider is a property of the account (`credentials.details.provider`). Feature
+docs: `documentation/turn-whatsapp.md`, `documentation/360dialog-whatsapp.md`.
+
+**One table, one send.** `waProviders` (`whatsapp_providers.go`) holds
+everything that differs between providers; `WhatsAppClient.SendMessage`
+(`whatsapp_client.go`) and `parseSendResponse` (`provider_errors.go`) are
+shared. The send looks the account's provider up **after** the token lookup and
+type check, builds the body, POSTs, and classifies the answer.
+
+| | Meta (default) | Turn (`turn`) | 360dialog (`360dialog`) |
+|---|---|---|---|
+| URL | `{WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `{TURN_BASE_URL}/v1/messages` (number implied by the token) | `{D360_BASE_URL}/messages` (number implied by the key) |
+| Auth | `Bearer <access_token>` | `Bearer <access_token>` (Turn API token) | `D360-API-KEY: <access_token>` |
+| Body | Cloud API body (`buildCloudSendBody`) | the same **without** `messaging_product` | the Cloud API body |
+| Error body | Graph `{"error":{code,message}}` | Graph, or on-prem `{"errors":[{code,title,details}]}` | `{"error":"<string>"}`, `{"code":"insufficient_balance",...}`, or Graph |
+| 429 | classified like any status | own per-number limit, retried after `Retry-After` | same as Turn |
+
+A partner's API root is read generically (`LoadConfigFromEnv` in `config.go`)
+from `<PREFIX>_BASE_URL`, the prefix and default coming from its table entry,
+into `Config.Providers`; `main.go` passes that to `WithProviders`.
+`NewWhatsAppClient` starts every provider at its default, so there is no
+"provider not configured" state.
+
+**Messenger has no provider seam.** `MessengerClient.metaToken` reads the
+account with `GetAccount` and refuses any provider but Meta with an
+`AccountError` (reason `provider_not_supported`) before calling Graph, so a
+partner's credential on a `facebook_page` row is never sent to Meta. This is
+the worker-side twin of dashboard-server's rule that a provider's key never
+goes to Graph.
+
+**Adding a provider** is one `waProviders` entry (its `name` equal to its key), its spelling in
+`ParseProvider` (`tokenstore.go`) and `testdata/provider/provider-spellings.json`,
+its media modes default (`mediaconfig.go`), and its values-file env vars.
+
+**Errors leave as Meta codes** (`parseSendResponse`), the interim shared error
+language (`planning/provider-scaling.md`, "Edge contract: errors"). The body is decoded
+leniently (`sendResponse`: `error` as a Graph object or a bare string, an
+on-prem `errors[]`, a raw top-level `code`). Then:
+- a 2xx body with an error is that error; with no code it is a **plain error**
+  (`STATE_ACTIONS` → `ERROR`, dean retries), since a code-less
+  `*PlatformError` would leave the conversation `BLOCKED` where no retry
+  reaches it;
+- the provider's `accountError` (360dialog: `insufficient_balance`) returns an
+  `AccountError`: not a `*PlatformError`, so the conversation goes to `ERROR`,
+  and `main.go` logs any `AccountError` at error level because every send on
+  the number fails until a person acts;
+- a partner (any provider but Meta) 401 or 403 with no Meta code is an
+  `AccountError` with reason `credential_rejected` (`partnerCredentialError`):
+  an expired Turn token or revoked 360dialog key would otherwise be a
+  `*PlatformError` carrying the bare status, BLOCKED and outside
+  `DEAN_FB_CODES`, stranding every conversation on the number. Meta's auth
+  failures carry Graph codes (190) and are unaffected. Locked numbers and
+  per-number alerting are VIR-133;
+- a 429 from a provider with `ownRateLimit` is `rateLimitError`: always
+  retriable, `Retry-After` carried on `PlatformError.RetryAfter`, and reported
+  as `130429` (`throughputLimitCode`) when the body has no code, so exhausted
+  retries land on a code dean's blocked sweep already retries. Meta's 429s are
+  not: its account-wide limits are deliberately left out of in-worker retry
+  (`WHATSAPP_RETRY_CODES` in the values files);
+- a Meta code in the body becomes a `*PlatformError` with that code, so
+  `reportError` (FB → `BLOCKED`), `WHATSAPP_RETRY_CODES` and dean's
+  `DEAN_FB_CODES` treat it exactly as the same code from the Cloud API;
+- anything else falls back to the HTTP status (`isRetriableHTTPStatus`: 5xx,
+  408 and 429 retriable, other 4xx not).
+
+**Jitter and Retry-After.** `RetryWithBackoff` (`retry.go`, every platform and
+provider) waits `max(jittered backoff, RetryAfter)`. The ladder delay
+(`INITIAL_BACKOFF_MS` doubling to `MAX_BACKOFF_MS`) is drawn uniformly between
+half and all of its value ("equal jitter"), so senders that failed together —
+many workers hitting one number's limit at once — do not retry in lockstep.
+Half is kept rather than drawing from zero ("full jitter") so the ladder still
+grows and the attempt count needed to span `MAX_RETRY_ELAPSED` stays
+predictable (the values files size `MAX_RETRY_ATTEMPTS` against the all-halves
+case). A `Retry-After` is a floor and is not jittered — not capped by
+`MAX_BACKOFF_MS`, bounded by `MAX_RETRY_ELAPSED` (a Retry-After that would
+overrun the budget ends the retries instead), and capped at 5 minutes when
+`MAX_RETRY_ELAPSED` is unset. Meta errors never set `RetryAfter`.
+
+**Provider rate limits** are handled only by the 429 retry above; there is no
+client-side pacer. A provider 429 without `Retry-After` gets the same ladder as
+any retriable error: with the values files' 15s `MAX_BACKOFF_MS` and 120s
+budget, a number limited to about one call a second (Turn's default 60/min)
+sees each contending worker back off to 7.5–15s between attempts within a few
+retries, and a send still refused when the budget ends is `BLOCKED` with 130429,
+which dean's blocked sweep retries. A client-side pacer is deliberately not
+used: it holds a burrow worker while it sleeps, its limit holds per replica
+rather than per number, and it needs a rate kept in step with each provider by
+hand.
+
+**Media.** Turn is handle-only by default (`MEDIA_PROVIDERS` `turn.modes =
+["handle"]`): `resolveMedia` looks up the handle Turn issued for this asset and
+number (`provider = 'turn'`), and a miss is a plain error (→ `ERROR`, dean
+retries) while dashboard-server uploads the asset through Turn's `/v1/media`.
+A Meta id is never sent to Turn: the lookup is by provider. 360dialog is
+link-only by default. See "Media handle layer" below.
+
 ## Media handle layer
 
-See `planning/media-abstraction.md` for the full design (§8.3 resolution rules, §13 failure
-modes). Summary of how it plugs into this service:
+Feature doc: `documentation/media.md` (§4 the send path, §6 providers). Design:
+`planning/media-abstraction.md`, `planning/provider-media.md`.
 
-- `mediaresolve/mediaresolve.go` is the pure, clock-injected core: `Resolve(now, url, handle,
-  margin) MediaSendable` decides `MediaByID` vs `MediaByURL`; `ParseAssetID(url)` extracts the
-  asset UUID from a `/a/<uuid>` path, host-independent, and reports `false` for any
-  third-party URL (no lookup is attempted for those).
-- `mediastore.go` (`MediaStore` interface, `PostgresMediaStore` impl) is the sole IO: a
-  read-only, uncached primary-key lookup of `(asset_id, account_id)` against
+- `mediaresolve/` is the pure, clock-injected core. `ParseAssetID(url)` extracts
+  the asset UUID from a `/a/<uuid>` path, host-independent, and reports `false`
+  for any third-party URL. `Decide(now, url, modes, lookup, margin)` returns by
+  id (a handle with an id, not expiring within `margin`; NULL `expires_at` is
+  not expiring), else by link when `modes.Link`, else a `*MissError` with a
+  `MissReason` (`not_library_url`, `lookup_failed`, `no_handle`, `handle_dead`,
+  `handle_expiring`).
+- `mediaconfig.go`: `MEDIA_PROVIDERS` → `MediaProviders` (provider → `Modes`).
+  Unset or a provider left out → defaults (meta handle+link, turn handle,
+  360dialog link). `handle_ttl` is accepted and ignored (dashboard-server reads
+  it). Unknown provider, key or mode, or empty modes, stop the worker at
+  startup, as does a leftover `MEDIA_HANDLE_USE`. Provider names go through
+  `ParseProvider` (`tokenstore.go`), tested against
+  `testdata/provider/provider-spellings.json`.
+- `mediastore.go` (`MediaStore`, `PostgresMediaStore`) is the sole IO: a
+  read-only, uncached lookup of `(asset_id, account_id, provider)` in
   `chatroach.media_handle`. The worker never writes media state.
-- `Worker.resolveMedia` (in `worker.go`) is the impure shell that runs once at the top of
+- `Worker.resolveMedia` (`worker.go`) runs once at the top of
   `processSendMessage`, before the platform switch, and sets
-  `SendMessageCommand.ResolvedMedia` (`json:"-"`, never serialised — a derived translation
-  input, not wire data). It implements the three order-sensitive resolution rules:
-  1. A legacy `media_attachment_id` (Messenger only) wins outright — resolver never runs,
-     `ResolvedMedia` stays nil, and the translator's existing byte-for-byte-pinned branch
-     handles it (`translator_attachment_id_test.go`).
-  2. Otherwise, default `ResolvedMedia` to `MediaByURL`. If the handle layer is enabled
-     (`WithMediaStore(..., use=true, ...)`) and the URL parses as one of our asset URLs, look
-     up the handle and let `mediaresolve.Resolve` decide. **A store lookup error is logged
-     and treated as a miss** — degrading to `MediaByURL`, never surfaced as a send failure.
-     This is the design's core invariant: the handle layer can fail entirely (CRDB down, no
-     handle yet, expired with the margin not yet caught by the reconciler) and messages still
-     send.
-  3. Neither URL nor attachment id present — existing validation error, unchanged.
+  `SendMessageCommand.ResolvedMedia` (`json:"-"`, a derived translation input):
+  1. A legacy `media_attachment_id` (Messenger only) wins outright; resolution
+     never runs.
+  2. A URL: the default is by link. With `WithMedia(store, accounts, providers,
+     margin)` wired, it reads the account through `AccountLookup` (the
+     `TokenStore`, cached) — a failure is a plain error — then, when the
+     provider has the `handle` mode and the URL is ours, looks the handle up for
+     that provider and lets `Decide` choose. A store error is a miss: by link
+     where the provider allows it, otherwise an error.
+  3. A miss on a provider without `link` returns a plain error (not a
+     `PlatformError`), logged as `media miss on a handle-only provider` with
+     asset, account, provider and reason; it is reported as `STATE_ACTIONS`, so
+     the conversation goes to `ERROR` and dean's errored sweep retries it.
+  Without `WithMedia` (no database at startup) everything goes by link, which
+  fails on a handle-only provider rather than stopping the worker.
 - The three translators (`translateMessengerMedia`, `translateWhatsAppMedia`,
   `translateInstagramMedia`) take `resolved *types.MediaSendable` as an added parameter and
   branch on `resolved.Kind` when no legacy attachment id is present. The exported
@@ -602,17 +722,18 @@ modes). Summary of how it plugs into this service:
   translator test call sites did not need touching.
 - `types.WhatsAppMedia` (`types/whatsapp.go`) gained an `ID` field alongside `Link`, both
   `omitempty`, so exactly one of `{"link": ...}` / `{"id": ...}` is ever sent.
-- **Config**: `MEDIA_HANDLE_USE` (bool, default `false` — ships dark) and
-  `MEDIA_HANDLE_MARGIN` (duration, default `1h`, e.g. `MEDIA_HANDLE_MARGIN=90m`). Wired in
-  `cmd/message-worker/main.go` via `worker.WithMediaStore(mediaStore, config.MediaHandleUse,
-  config.MediaHandleMargin)`; a `PostgresMediaStore` construction failure at startup logs a
-  warning and leaves the worker on URL-only sends rather than failing to start — consistent
-  with "the handle layer is an optimisation, never a requirement."
+- **Config**: `MEDIA_PROVIDERS` (JSON, one Helm value `mediaProviders` shared with
+  dashboard-server) and `MEDIA_HANDLE_MARGIN` (duration, default `1h`). Wired in
+  `cmd/message-worker/main.go` via `worker.WithMedia(mediaStore, tokenStore,
+  config.MediaProviders, config.MediaHandleMargin)`; a `PostgresMediaStore`
+  construction failure at startup logs an error and leaves the worker on
+  link-only sends.
 - **Metrics**: message-worker has no `promauto`/`client_golang` metrics infrastructure today
   (checked: no import of either anywhere in this module or its siblings). The by-URL health
   signal from §8.5 ("a by-URL send for dashboard-uploaded media is an anomaly and should sit
   near zero") is therefore emitted as a structured log line
-  (`w.logger.Info("media resolved by_url", ...)`) rather than a counter. Wiring this into
+  (`w.logger.Info("media resolved by_url", ...)`, only for providers that use handles)
+  rather than a counter. Wiring this into
   real metrics is an open follow-up — see the implementation notes in
   `planning/media-abstraction-build-notes.md`.
 
@@ -731,6 +852,7 @@ during `make dev`). Message-worker reads from `commands`; replybot publishes to
 | `DATABASE_URL` | `postgresql://chatroach@db-cockroachdb-public:26257/chatroach?sslmode=disable` | Token lookup |
 | `BOTSERVER_URL` | `http://fly-botserver` | Error reporting via `/synthetic` |
 | `FACEBOOK_GRAPH_URL` | `http://gbv-facebot` | Points to facebot mock in dev |
+| `TURN_BASE_URL` | unset (= `https://whatsapp.turn.io`) | Turn.io API root for `provider: turn` WhatsApp accounts; point at facebot in tests |
 | `NUM_WORKERS` | `10` | Reduced from production default of 100 |
 
 ## Dependencies

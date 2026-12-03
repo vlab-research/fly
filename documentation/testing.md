@@ -59,6 +59,25 @@ the page. Tests drive two simultaneous conversations for one participant across 
 and assert they never observe each other's state. See
 `planning/conversation-identity-test-plan.md`.
 
+**Turn.io provider**: a fifth messaging account, `WA_TURN`, is a WhatsApp number
+with `details.provider='turn'`. Tests post Turn-shaped webhooks to hermes
+`/turn/{account_id}/{token}`, the token derived from the stack's
+`PROVIDER_WEBHOOK_TOKEN_KEY`, and facebot mocks Turn's `/v1/messages` (sends are
+tagged `provider: 'turn'` with the Bearer token used) plus fault injection
+(`POST /faults`, shared by every partner-provider mock) for 429s and error bodies. The `Turn WhatsApp provider`
+block covers referral start, a full survey, token rejection (401/403),
+failed statuses, 429 retry, and isolation from a Meta number. See
+`documentation/turn-whatsapp.md`.
+
+**360dialog provider**: a sixth account, `WA_D360`, has
+`details.provider='360dialog'`. Tests wrap Cloud API bodies (`asD360` in
+`mox.ts`) and post them to hermes `/360dialog/{account_id}` with the token in
+`X-Vlab-Webhook-Token`; facebot mocks `/d360/messages` with fault injection. The
+`360dialog WhatsApp provider` block covers referral start, a full survey, token
+rejection, a body for another `phone_number_id` being dropped, failed statuses,
+429 retry, 131047, `insufficient_balance`, isolation from Turn and Meta numbers,
+and media by link. See `documentation/360dialog-whatsapp.md`.
+
 **Test coverage gaps**:
 - **Exporter not covered**: The exporter service (database-polling CSV export) is not integrated into the testcontainers stack. See `planning/exporter-integration-test-plan.md` for the proposal.
 - **Message-Worker CI gap**: Changes to `message-worker/**` do not trigger the integration test suite (path filters in `.github/workflows/testcontainers-integration.yml` omit it, even though the service is built and started in the stack).
@@ -168,7 +187,7 @@ See `facebot/testrunner/README.md` for detailed test writing patterns. Key point
 - **Dean/`QOUT` race**: dean's followups query matches only rows with `current_state = 'QOUT'`. A test that triggers a followup must `waitFor` that exact state before calling `triggerDean(...)`; waiting for "any state row" races the scribble upsert and dean will find zero overdue users. See the inline comment above the followups test in `test.tc.ts`.
 - **`mox.ts` builds expected messages via `@vlab-research/translate-typeform`** (the older Facebook-native message translator) specifically so tests can cross-check message-worker's `TranslateToMessenger` output against an independent implementation of the same typeform-to-Messenger shape. This is an intentional equivalence check between two translators, not legacy code left over to clean up.
 - **Un-acked sends are a shared resource, not a private mess.** The stack runs message-worker with `NUM_WORKERS: '1'`, so a send that no test polls and acks blocks the single worker goroutine for facebot's full 10s timeout. In a `mocha.parallel` block that starves every *other* test too, and the symptom is a wave of unrelated 45s timeouts rather than a failure in the test that caused it. A test that drives a form must consume every message that form produces — including the trailing question it does not care about.
-- **`MEDIA_HANDLE_USE` must be on in the test stack.** message-worker's media handle layer (`planning/media-abstraction.md`) defaults to **off** in `config.go` because it ships dark in production; `stack.ts` sets `MEDIA_HANDLE_USE: 'true'` (plus `MEDIA_HANDLE_MARGIN`). Without it, every media resolution test silently passes by sending everything by URL — a handle miss is not an error, it is the designed fallback, so the suite would look green while resolution was never exercised.
+- **`MEDIA_PROVIDERS` is pinned in the test stack.** `stack.ts` sets it to the production defaults (`documentation/media.md`): Meta `handle`+`link`, Turn `handle` only, 360dialog `link` only, plus `MEDIA_HANDLE_MARGIN`. Pinning stops a change to the code defaults from quietly turning the by-id tests into by-URL ones, which would still pass, because sending by URL is the designed fallback on Meta.
 - **`seed-db.ts` pre-populates test data**: On stack startup, `seed-db.ts` populates credentials for Facebook page access (token `test`, page ID `935593143497601`), WhatsApp Business (phone number ID `106540352242922`), Reloadly (sandbox mode, credentials from env), and all form JSON files from the `forms/` directory are inserted as surveys for the test user `test@test.com`.
 
 Example timeout test:

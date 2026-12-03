@@ -190,7 +190,7 @@ function deepCanonicalizeJsonStrings(obj: any): any {
 }
 
 // Extracts the human-visible text from a WhatsApp Cloud API send envelope.
-function waSentText(data: any): any {
+export function waSentText(data: any): any {
   if (!data) return undefined;
   if (data.type === 'text') return data.text?.body;
   if (data.type === 'interactive') return data.interactive?.body?.text;

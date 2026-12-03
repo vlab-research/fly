@@ -62,7 +62,8 @@ type Worker struct {
 	logger   *zap.Logger
 
 	mediaStore     MediaStore
-	mediaHandleUse bool
+	mediaAccounts  AccountLookup
+	mediaProviders MediaProviders
 	mediaMargin    time.Duration
 }
 
@@ -77,9 +78,6 @@ func NewWorker(clients map[types.PlatformType]MessageSender, producer EventProdu
 	}
 }
 
-// WithMediaStore enables the media handle layer. A Worker without one sends
-// all media by URL -- the handle layer is an optimisation, never a
-// requirement.
 // WithRetryConfig replaces the worker's retry behaviour. Without it the worker
 // uses DefaultRetryConfig, which is what main.go did before the retry
 // environment variables were wired through -- they were read into Config and
@@ -89,9 +87,18 @@ func (w *Worker) WithRetryConfig(config RetryConfig) *Worker {
 	return w
 }
 
-func (w *Worker) WithMediaStore(store MediaStore, use bool, margin time.Duration) *Worker {
+// AccountLookup reads a messaging account's provider. TokenStore satisfies it.
+type AccountLookup interface {
+	GetAccount(ctx context.Context, platform, platformAccountID string) (Account, error)
+}
+
+// WithMedia enables handle lookups. accounts tells the worker each account's
+// provider, whose modes decide between handle and link. A Worker without it
+// sends all media by link.
+func (w *Worker) WithMedia(store MediaStore, accounts AccountLookup, providers MediaProviders, margin time.Duration) *Worker {
 	w.mediaStore = store
-	w.mediaHandleUse = use
+	w.mediaAccounts = accounts
+	w.mediaProviders = providers
 	w.mediaMargin = margin
 	return w
 }
@@ -131,7 +138,9 @@ func (w *Worker) ProcessCommand(ctx context.Context, rawCmd json.RawMessage) err
 }
 
 func (w *Worker) processSendMessage(ctx context.Context, cmd types.SendMessageCommand) error {
-	w.resolveMedia(ctx, &cmd)
+	if err := w.resolveMedia(ctx, &cmd); err != nil {
+		return w.reportError(cmd, err)
+	}
 
 	var platformMsg interface{}
 	var err error
@@ -197,66 +206,70 @@ func (w *Worker) processSendMessage(ctx context.Context, cmd types.SendMessageCo
 	return nil
 }
 
-// resolveMedia decides, once, how a media message should be addressed on the
-// wire, and stashes the decision on cmd.ResolvedMedia for the translators to
-// read. See planning/media-abstraction.md §8.3 for the three resolution rules
-// (order-sensitive) and §13 for the failure-mode table this implements.
-func (w *Worker) resolveMedia(ctx context.Context, cmd *types.SendMessageCommand) {
+// resolveMedia decides, once, how a media message is addressed on the wire and
+// stashes the decision on cmd.ResolvedMedia for the translators. A legacy
+// attachment id passes through untouched. Otherwise the account's provider
+// decides: its handle for this asset if one is usable, else a link send, or a
+// plain error when the provider cannot send by link (documentation/media.md).
+func (w *Worker) resolveMedia(ctx context.Context, cmd *types.SendMessageCommand) error {
 	msg := &cmd.Message
 	if msg.Type != types.MessageTypeMedia {
-		return
+		return nil
 	}
-	// Rule 1 (§8.3): a legacy attachment id wins and is passed through
-	// byte-for-byte. Never resolved, never touched.
 	if !types.Blank(msg.MediaAttachmentID) {
-		return
+		return nil
 	}
 	if types.Blank(msg.MediaURL) {
-		return
+		return nil
 	}
 	url := *msg.MediaURL
-
-	// Default to a URL send. EVERY early return below leaves this in place,
-	// which is what makes the handle layer optional.
 	cmd.ResolvedMedia = &types.MediaSendable{Kind: types.MediaByURL, URL: url}
 
-	if !w.mediaHandleUse || w.mediaStore == nil {
-		return
-	}
-	assetID, ok := mediaresolve.ParseAssetID(url)
-	if !ok {
-		return // third-party URL: no lookup, send as-is
+	if w.mediaStore == nil || w.mediaAccounts == nil {
+		return nil
 	}
 
-	handle, err := w.mediaStore.GetHandle(ctx, assetID, cmd.PlatformAccountID)
+	account, err := w.mediaAccounts.GetAccount(ctx, string(cmd.Platform), cmd.PlatformAccountID)
 	if err != nil {
-		// §13: a lookup failure MUST be logged and treated as a miss. This
-		// is what makes "the handle layer can fail entirely" true rather
-		// than aspirational.
-		w.logger.Warn("media handle lookup failed, sending by URL",
-			zap.Error(err),
-			zap.String("asset_id", assetID),
-			zap.String("platform_account_id", cmd.PlatformAccountID),
-		)
-		return
+		// Not a *PlatformError: like the client's own token lookup, this goes
+		// to ERROR and dean retries it.
+		return fmt.Errorf("media: failed to get account: %w", err)
 	}
-	resolved := mediaresolve.Resolve(time.Now(), url, handle, w.mediaMargin)
+	modes := w.mediaProviders.Modes(account.Provider)
+
+	assetID, isLibrary := mediaresolve.ParseAssetID(url)
+	lookup := mediaresolve.Lookup{LibraryURL: isLibrary}
+	if modes.Handle && isLibrary {
+		lookup.Handle, lookup.Err = w.mediaStore.GetHandle(ctx, assetID, cmd.PlatformAccountID, account.Provider)
+		if lookup.Err != nil {
+			w.logger.Warn("media handle lookup failed",
+				zap.Error(lookup.Err),
+				zap.String("asset_id", assetID),
+				zap.String("platform_account_id", cmd.PlatformAccountID),
+				zap.String("provider", string(account.Provider)),
+			)
+		}
+	}
+
+	resolved, reason, err := mediaresolve.Decide(time.Now(), url, modes, lookup, w.mediaMargin)
+	fields := []zap.Field{
+		zap.String("asset_id", assetID),
+		zap.String("platform_account_id", cmd.PlatformAccountID),
+		zap.String("provider", string(account.Provider)),
+		zap.String("reason", string(reason)),
+	}
+	if err != nil {
+		w.logger.Error("media miss on a handle-only provider", append(fields, zap.String("url", url))...)
+		return fmt.Errorf("media for account %s (provider %s, asset %q): %w", cmd.PlatformAccountID, account.Provider, assetID, err)
+	}
 	cmd.ResolvedMedia = &resolved
 
-	if resolved.Kind == types.MediaByURL {
-		// §8.5: the by-URL counter is the health signal for the handle layer.
-		// A by-URL send for dashboard-uploaded media (asset URL parsed
-		// successfully) is an anomaly and should sit near zero -- if it is
-		// not, the fan-out or the reconciler is broken. No metrics
-		// infrastructure (promauto/client_golang) exists in message-worker
-		// today, so this is a structured log line rather than a counter; see
-		// the implementation report for the metrics decision this needs.
-		w.logger.Info("media resolved by_url",
-			zap.String("kind", resolved.Kind.String()),
-			zap.String("asset_id", assetID),
-			zap.String("platform_account_id", cmd.PlatformAccountID),
-		)
+	// The health signal for the handle layer: a library asset sent by link on
+	// a provider that uses handles should be rare.
+	if resolved.Kind == types.MediaByURL && isLibrary && modes.Handle {
+		w.logger.Info("media resolved by_url", fields...)
 	}
+	return nil
 }
 
 // emitWhatsAppEcho publishes a replybot-shaped WhatsApp event (type "bot_echo")
@@ -457,10 +470,19 @@ type MachineReportValue struct {
 // fails we log it and still return a *HandledError, because retrying the
 // command risks re-sending a message that was already delivered. The command
 // still failed either way, so it must never be reported as a success.
+// MediaNotInLibraryTag marks a media message that can never be sent: a
+// third-party URL on a provider that sends media only by handle.
+const MediaNotInLibraryTag = "MEDIA_NOT_IN_LIBRARY"
+
 func (w *Worker) reportError(cmd types.SendMessageCommand, err error) error {
 	tag := "STATE_ACTIONS"
 	code := 0
-	if IsPlatformError(err) {
+	var miss *mediaresolve.MissError
+	if errors.As(err, &miss) && miss.Permanent() {
+		// Not in DEAN_ERROR_TAGS, so ERROR without retries; an unrecognised
+		// tag is classed as the study's error (documentation/study-error-alerting.md).
+		tag = MediaNotInLibraryTag
+	} else if IsPlatformError(err) {
 		tag = "FB"
 		var platformErr *PlatformError
 		if errors.As(err, &platformErr) {

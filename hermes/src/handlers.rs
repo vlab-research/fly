@@ -1,7 +1,8 @@
 use axum::{
-    body::Body,
-    extract::{Query, Request, State},
-    http::{HeaderMap, StatusCode},
+    async_trait,
+    body::{Body, Bytes},
+    extract::{FromRequestParts, Path, Query, Request, State},
+    http::{request::Parts, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -9,17 +10,20 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{error, warn};
 
 use crate::config::Config;
+use crate::d360::retain_account_changes;
 use crate::event::{
     messenger_account_id, stamp_event, stamp_whatsapp_event, synthetic_account_id,
     synthetic_platform, synthetic_user, validate_synthetic_request,
 };
 use crate::producer::EventProducer;
-use crate::signature::verify_sha256;
+use crate::signature::{check_webhook_token, verify_sha256, TokenCheck};
 use crate::templates::handle_template_status_update;
+use crate::turn::{is_whatsapp_subscription, turn_events};
 
 /// Must match main.rs's RequestBodyLimitLayer so the middleware's body
 /// buffering can never be the effective request-size limit.
@@ -63,7 +67,10 @@ pub async fn require_meta_signature(
         .unwrap_or(false);
 
     if !valid {
-        error!("[ERR] webhook signature verification failed for {}", parts.uri.path());
+        error!(
+            "[ERR] webhook signature verification failed for {}",
+            parts.uri.path()
+        );
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -81,6 +88,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/webhooks", post(handle_webhook).layer(signed.clone()))
         .route("/whatsapp", get(verify_token_whatsapp))
         .route("/whatsapp", post(handle_whatsapp).layer(signed))
+        .route("/turn/:account_id", post(handle_turn))
+        .route("/turn/:account_id/:token", post(handle_turn))
+        .route("/360dialog/:account_id", post(handle_d360))
+        .route("/360dialog/:account_id/:token", post(handle_d360))
         .route("/synthetic", post(handle_synthetic))
         .route("/health", get(health))
         .with_state(state)
@@ -128,21 +139,26 @@ pub async fn handle_whatsapp(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
+    produce_whatsapp_body(&state, &body).await;
+    StatusCode::OK
+}
+
+/// The Cloud API body walk shared by `/whatsapp` and `/360dialog`, so both
+/// produce byte-identical records for the same items.
+async fn produce_whatsapp_body(state: &AppState, body: &Value) {
     let entries = match body.get("entry").and_then(|e| e.as_array()) {
-        Some(e) => e.clone(),
+        Some(e) => e,
         None => {
             warn!("[DROP] whatsapp POST with no entry array: {}", body);
-            return StatusCode::OK;
+            return;
         }
     };
 
-    for entry in &entries {
-        if let Err(e) = process_whatsapp_entry(&state, entry).await {
+    for entry in entries {
+        if let Err(e) = process_whatsapp_entry(state, entry).await {
             error!("[ERR] handleWhatsAppEvents: {}", e);
         }
     }
-
-    StatusCode::OK
 }
 
 async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), String> {
@@ -171,31 +187,183 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
             .to_string();
 
         if value.get("messages").is_none() && value.get("statuses").is_none() {
-            warn!("[DROP] whatsapp change with no messages/statuses: {}", change);
+            warn!(
+                "[DROP] whatsapp change with no messages/statuses: {}",
+                change
+            );
         }
 
         // Log when phone_number_id is empty (no account_id derivable)
         if phone_number_id.is_empty() {
-            warn!("[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change: {}", change);
+            warn!(
+                "[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change: {}",
+                change
+            );
         }
 
         for key in &["messages", "statuses"] {
             if let Some(items) = value.get(key).and_then(|m| m.as_array()) {
-                for item in items {
-                    match stamp_whatsapp_event(item.clone(), &phone_number_id) {
-                        Ok((user, bytes)) => {
-                            state.producer.produce(&state.config.event_topic, user, bytes);
-                        }
-                        Err(e) => {
-                            error!("[ERR] stamp_whatsapp_event: {}", e);
-                        }
-                    }
-                }
+                let events = items
+                    .iter()
+                    .map(|item| stamp_whatsapp_event(item.clone(), &phone_number_id));
+                produce_stamped(state, events);
             }
         }
     }
 
     Ok(())
+}
+
+/// Header carrying a partner webhook token. The same token is accepted as the
+/// last path segment (`/<provider>/{account_id}/{token}`) for providers whose
+/// webhook settings cannot add a header.
+pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
+
+/// A partner webhook body as JSON, or 400.
+fn parse_json_body(provider: &str, account_id: &str, body: &[u8]) -> Result<Value, StatusCode> {
+    serde_json::from_slice(body).map_err(|e| {
+        error!(
+            "[ERR] {} webhook body is not JSON for account_id {}: {}",
+            provider, account_id, e
+        );
+        StatusCode::BAD_REQUEST
+    })
+}
+
+/// Produces each stamped event; one that failed to stamp is logged and skipped.
+fn produce_stamped<I>(state: &AppState, events: I)
+where
+    I: Iterator<Item = Result<(String, Vec<u8>), crate::event::EventError>>,
+{
+    for event in events {
+        match event {
+            Ok((user, bytes)) => state
+                .producer
+                .produce(&state.config.event_topic, user, bytes),
+            Err(e) => error!("[ERR] stamp_whatsapp_event: {}", e),
+        }
+    }
+}
+
+/// The account of a partner-provider webhook (`/turn`, `/360dialog`), admitted
+/// only when it presents `hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))`
+/// in the path or the header (the path wins when both are present).
+///
+/// Status codes are chosen for provider retry policies, where a 4xx ends
+/// retries: 401 missing token, 403 wrong token. An unset key is our own
+/// misconfiguration, so it answers 503 and the provider keeps retrying while it
+/// is fixed. An unknown account cannot be told apart from a forged call.
+pub struct PartnerAccount(pub String);
+
+#[async_trait]
+impl FromRequestParts<AppState> for PartnerAccount {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, StatusCode> {
+        let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        let account_id = params
+            .get("account_id")
+            .cloned()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let presented = params.get("token").map(String::as_str).or_else(|| {
+            parts
+                .headers
+                .get(WEBHOOK_TOKEN_HEADER)
+                .and_then(|v| v.to_str().ok())
+        });
+
+        let path = parts.uri.path().split('/').nth(1).unwrap_or("");
+        match check_webhook_token(
+            state.config.provider_webhook_token_key.as_deref(),
+            &account_id,
+            presented,
+        ) {
+            TokenCheck::Valid => Ok(PartnerAccount(account_id)),
+            TokenCheck::NoKey => {
+                error!("[ERR] /{} webhook for account_id {} refused: PROVIDER_WEBHOOK_TOKEN_KEY is not set", path, account_id);
+                Err(StatusCode::SERVICE_UNAVAILABLE)
+            }
+            TokenCheck::Missing => {
+                error!(
+                    "[ERR] /{} webhook for account_id {} has no webhook token",
+                    path, account_id
+                );
+                Err(StatusCode::UNAUTHORIZED)
+            }
+            TokenCheck::Invalid => {
+                error!(
+                    "[ERR] /{} webhook for account_id {} has a wrong webhook token",
+                    path, account_id
+                );
+                Err(StatusCode::FORBIDDEN)
+            }
+        }
+    }
+}
+
+/// Handles Turn.io webhooks (POST /turn/{account_id}). Turn does not carry the
+/// number in the payload, so the account comes from the URL.
+pub async fn handle_turn(
+    PartnerAccount(account_id): PartnerAccount,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let subscription = headers
+        .get("x-turn-hook-subscription")
+        .map(|v| v.to_str().unwrap_or("<non-ascii>"));
+    if !is_whatsapp_subscription(subscription) {
+        warn!(
+            "[DROP] turn webhook subscription {:?} for account_id {}",
+            subscription, account_id
+        );
+        return StatusCode::OK;
+    }
+
+    let payload = match parse_json_body("turn", &account_id, &body) {
+        Ok(v) => v,
+        Err(status) => return status,
+    };
+
+    let events = turn_events(&payload, &account_id);
+    if events.is_empty() {
+        warn!(
+            "[DROP] turn webhook with no messages/statuses for account_id {}: {}",
+            account_id, payload
+        );
+    }
+
+    produce_stamped(&state, events.into_iter());
+    StatusCode::OK
+}
+
+/// Handles 360dialog webhooks (POST /360dialog/{account_id}). The body is Meta's
+/// Cloud API webhook, processed as `/whatsapp` processes it, minus any change
+/// for another account (`d360::retain_account_changes`). Mismatched changes are
+/// answered 200: 360dialog's retries cannot fix a misconfigured URL, and a
+/// growing retry queue slows the number.
+pub async fn handle_d360(
+    PartnerAccount(account_id): PartnerAccount,
+    State(state): State<AppState>,
+    body: Bytes,
+) -> StatusCode {
+    let payload = match parse_json_body("360dialog", &account_id, &body) {
+        Ok(v) => v,
+        Err(status) => return status,
+    };
+
+    let (payload, dropped) = retain_account_changes(&payload, &account_id);
+    for other in dropped {
+        error!(
+            "[DROP] 360dialog webhook for account_id {} carried a change for phone_number_id {:?}; check the number's webhook URL",
+            account_id, other
+        );
+    }
+
+    produce_whatsapp_body(&state, &payload).await;
+    StatusCode::OK
 }
 
 /// Returns 200 once Kafka producer is ready, 503 before.
@@ -251,7 +419,8 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
             for event_data in events {
                 // Log when account_id is not derivable (malformed webhook)
                 if messenger_account_id(event_data).is_none() {
-                    let reason = if event_data.get("message")
+                    let reason = if event_data
+                        .get("message")
                         .and_then(|m| m.get("is_echo"))
                         .and_then(|e| e.as_bool())
                         .unwrap_or(false)
@@ -260,12 +429,17 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
                     } else {
                         "no recipient"
                     };
-                    warn!("[NO_CONVERSATION_MESSENGER] could not derive account_id ({}): {}", reason, event_data);
+                    warn!(
+                        "[NO_CONVERSATION_MESSENGER] could not derive account_id ({}): {}",
+                        reason, event_data
+                    );
                 }
 
                 match stamp_event(event_data.clone(), "messenger") {
                     Ok((user, bytes)) => {
-                        state.producer.produce(&state.config.event_topic, user, bytes);
+                        state
+                            .producer
+                            .produce(&state.config.event_topic, user, bytes);
                     }
                     Err(e) => {
                         error!("[ERR] stamp_event: {}", e);
@@ -319,7 +493,10 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
     }
 
     if !handled {
-        warn!("[DROP] webhook entry with no processable payload: {}", entry);
+        warn!(
+            "[DROP] webhook entry with no processable payload: {}",
+            entry
+        );
     }
 
     Ok(())
@@ -407,7 +584,9 @@ pub async fn handle_synthetic(
     }
 
     let bytes = serde_json::to_vec(&message).expect("serialization is infallible");
-    state.producer.produce(&state.config.event_topic, user, bytes);
+    state
+        .producer
+        .produce(&state.config.event_topic, user, bytes);
 
     StatusCode::OK
 }

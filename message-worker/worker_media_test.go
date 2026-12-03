@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/vlab-research/fly/message-worker/mediaresolve"
 	"github.com/vlab-research/fly/message-worker/types"
 	"go.uber.org/zap"
 )
@@ -18,15 +20,17 @@ type stubMediaStore struct {
 	handle *types.MediaHandle
 	err    error
 
-	calls       int
-	lastAssetID string
-	lastAccount string
+	calls        int
+	lastAssetID  string
+	lastAccount  string
+	lastProvider Provider
 }
 
-func (s *stubMediaStore) GetHandle(ctx context.Context, assetID, accountID string) (*types.MediaHandle, error) {
+func (s *stubMediaStore) GetHandle(ctx context.Context, assetID, accountID string, provider Provider) (*types.MediaHandle, error) {
 	s.calls++
 	s.lastAssetID = assetID
 	s.lastAccount = accountID
+	s.lastProvider = provider
 	return s.handle, s.err
 }
 
@@ -66,7 +70,18 @@ func mediaCommand(platform types.PlatformType, url string) types.SendMessageComm
 	}
 }
 
+// newMediaWorker is a worker whose accounts are all Meta. use=false gives Meta
+// link-only modes.
 func newMediaWorker(t *testing.T, sender MessageSender, store MediaStore, use bool) *Worker {
+	t.Helper()
+	providers := DefaultMediaProviders()
+	if !use {
+		providers[ProviderMeta] = mediaresolve.Modes{Link: true}
+	}
+	return newProviderMediaWorker(t, sender, store, NewStaticTokenStore("tok"), providers)
+}
+
+func newProviderMediaWorker(t *testing.T, sender MessageSender, store MediaStore, accounts TokenStore, providers MediaProviders) *Worker {
 	t.Helper()
 	mockBot := newMockBotserver()
 	t.Cleanup(mockBot.Close)
@@ -76,13 +91,11 @@ func newMediaWorker(t *testing.T, sender MessageSender, store MediaStore, use bo
 		types.PlatformWhatsApp:  sender,
 	}
 	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop())
-	return w.WithMediaStore(store, use, time.Hour)
+	return w.WithMedia(store, accounts, providers, time.Hour)
 }
 
-// Degradation is the design's core invariant (§13): a lookup failure must be
-// logged and treated as a miss, and the message still sends -- by URL -- with
-// no error surfaced to the caller. This is the most important test in this
-// file.
+// On a provider with the link mode a lookup failure is a miss and the message
+// still sends, by URL.
 func TestResolveMedia_StoreLookupError_DegradesToURL(t *testing.T) {
 	store := &stubMediaStore{err: errors.New("crdb unavailable")}
 	sender := &capturingMessageSender{}
@@ -262,8 +275,7 @@ func TestResolveMedia_LegacyAttachmentID_StoreNeverQueried(t *testing.T) {
 	}
 }
 
-// With the handle layer disabled (MEDIA_HANDLE_USE off, the shipped-dark
-// default), the store must never be queried even when one is configured.
+// A provider without the handle mode never queries the store.
 func TestResolveMedia_HandleUseOff_StoreNeverQueried(t *testing.T) {
 	store := &stubMediaStore{handle: &types.MediaHandle{PlatformMediaID: "should_not_be_used"}}
 	sender := &capturingMessageSender{}
@@ -274,11 +286,150 @@ func TestResolveMedia_HandleUseOff_StoreNeverQueried(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if store.calls != 0 {
-		t.Fatalf("expected store not to be queried when MEDIA_HANDLE_USE is off, got %d calls", store.calls)
+		t.Fatalf("expected store not to be queried for a link-only provider, got %d calls", store.calls)
 	}
 	msg := sender.lastMessage.(types.MessengerSendRequest)
 	payload := msg.Message.Attachment.Payload.(types.AttachmentPayload)
 	if payload.URL != testAssetURL {
 		t.Errorf("expected send by URL, got payload %+v", payload)
+	}
+}
+
+// failingAccounts is a TokenStore whose lookup fails.
+type failingAccounts struct{ *StaticTokenStore }
+
+func (failingAccounts) GetAccount(ctx context.Context, platform, id string) (Account, error) {
+	return Account{}, ErrTokenNotFound
+}
+
+func turnAccounts() TokenStore { return NewStaticTokenStore("turn-tok").WithProvider(ProviderTurn) }
+
+// The handle is looked up for the account's own provider, so a number that
+// moved provider never sends the old provider's ids.
+func TestResolveMedia_LooksUpTheAccountsProvider(t *testing.T) {
+	store := &stubMediaStore{handle: &types.MediaHandle{PlatformMediaID: "turn_media_1"}}
+	sender := &capturingMessageSender{}
+	w := newProviderMediaWorker(t, sender, store, turnAccounts(), DefaultMediaProviders())
+
+	if err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if store.lastProvider != ProviderTurn || store.lastAccount != "account_1" {
+		t.Fatalf("lookup = (%s, %s), want (account_1, turn)", store.lastAccount, store.lastProvider)
+	}
+	msg := sender.lastMessage.(types.WhatsAppMessage)
+	if msg.Image == nil || msg.Image.ID != "turn_media_1" || msg.Image.Link != "" {
+		t.Errorf("expected image by id turn_media_1, got %+v", msg.Image)
+	}
+}
+
+// A miss on a handle-only provider is a plain error: reported as
+// STATE_ACTIONS (conversation -> ERROR, dean retries), never sent.
+func TestResolveMedia_HandleOnlyMiss_IsPlainErrorAndNotSent(t *testing.T) {
+	expiring := time.Now().Add(30 * time.Minute)
+	cases := map[string]*stubMediaStore{
+		"no handle":       {},
+		"dead handle":     {handle: &types.MediaHandle{PlatformMediaID: ""}},
+		"expiring handle": {handle: &types.MediaHandle{PlatformMediaID: "x", ExpiresAt: &expiring}},
+		"lookup failed":   {err: errors.New("crdb unavailable")},
+	}
+	for name, store := range cases {
+		t.Run(name, func(t *testing.T) {
+			sender := &capturingMessageSender{}
+			mockBot := newMockBotserver()
+			defer mockBot.Close()
+			clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
+			w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop()).
+				WithMedia(store, turnAccounts(), DefaultMediaProviders(), time.Hour)
+
+			err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL))
+			var handled *HandledError
+			if !errors.As(err, &handled) {
+				t.Fatalf("expected a reported error, got %v", err)
+			}
+			var miss *mediaresolve.MissError
+			if !errors.As(err, &miss) {
+				t.Fatalf("expected a MissError, got %v", err)
+			}
+			if IsPlatformError(err) {
+				t.Fatal("a miss must not be a PlatformError: FB-tagged errors strand the conversation in BLOCKED")
+			}
+			if sender.calls != 0 {
+				t.Fatalf("nothing must be sent on a miss, got %d sends", sender.calls)
+			}
+			if len(mockBot.requests) != 1 || !strings.Contains(string(mockBot.requests[0]), `STATE_ACTIONS`) {
+				t.Fatalf("expected one STATE_ACTIONS machine_report, got %q", mockBot.requests)
+			}
+		})
+	}
+}
+
+// A third-party URL can never have a handle, so on a handle-only provider it
+// fails without a lookup, and is reported under a tag dean does not retry:
+// no retry could heal it.
+func TestResolveMedia_HandleOnlyThirdPartyURL_FailsWithoutRetry(t *testing.T) {
+	store := &stubMediaStore{}
+	sender := &capturingMessageSender{}
+	mockBot := newMockBotserver()
+	defer mockBot.Close()
+	clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
+	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop()).
+		WithMedia(store, turnAccounts(), DefaultMediaProviders(), time.Hour)
+
+	err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, "https://i.imgur.com/x.png"))
+	var miss *mediaresolve.MissError
+	if !errors.As(err, &miss) || miss.Reason != mediaresolve.MissNotLibraryURL || !miss.Permanent() {
+		t.Fatalf("expected a permanent not_library_url miss, got %v", err)
+	}
+	if store.calls != 0 || sender.calls != 0 {
+		t.Fatalf("expected no lookup and no send, got %d lookups %d sends", store.calls, sender.calls)
+	}
+	if len(mockBot.requests) != 1 {
+		t.Fatalf("expected one machine_report, got %d", len(mockBot.requests))
+	}
+	var event SyntheticEvent
+	if err := json.Unmarshal(mockBot.requests[0], &event); err != nil {
+		t.Fatal(err)
+	}
+	var report MachineReportValue
+	if err := json.Unmarshal(*event.Event.Value, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Error.Tag != MediaNotInLibraryTag || !strings.Contains(report.Error.Message, "media tab") {
+		t.Fatalf("expected tag %s naming the fix, got %+v", MediaNotInLibraryTag, report.Error)
+	}
+}
+
+// 360dialog is link-only by default: no lookup, sent by link, even with a
+// handle in the store.
+func TestResolveMedia_D360DefaultIsLink(t *testing.T) {
+	store := &stubMediaStore{handle: &types.MediaHandle{PlatformMediaID: "should_not_be_used"}}
+	sender := &capturingMessageSender{}
+	accounts := NewStaticTokenStore("d360-key").WithProvider(ProviderD360)
+	w := newProviderMediaWorker(t, sender, store, accounts, DefaultMediaProviders())
+
+	if err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if store.calls != 0 {
+		t.Fatalf("expected no lookup, got %d", store.calls)
+	}
+	msg := sender.lastMessage.(types.WhatsAppMessage)
+	if msg.Image == nil || msg.Image.Link != testAssetURL {
+		t.Errorf("expected image by link, got %+v", msg.Image)
+	}
+}
+
+// The account lookup failing is a plain error, as the client's would be.
+func TestResolveMedia_AccountLookupFails_IsPlainError(t *testing.T) {
+	sender := &capturingMessageSender{}
+	w := newProviderMediaWorker(t, sender, &stubMediaStore{}, failingAccounts{NewStaticTokenStore("")}, DefaultMediaProviders())
+
+	err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL))
+	if !errors.Is(err, ErrTokenNotFound) || IsPlatformError(err) {
+		t.Fatalf("expected a plain token-not-found error, got %v", err)
+	}
+	if sender.calls != 0 {
+		t.Fatalf("expected no send, got %d", sender.calls)
 	}
 }

@@ -1,5 +1,7 @@
 'use strict';
 
+const { PROVIDERS, accountProvider, accountKey, providerCapabilities } = require('../../utils/providers');
+
 /**
  * Validates that code exchange input contains required fields.
  *
@@ -102,7 +104,11 @@ function selectNumbers(rows, requested) {
   const chosen = requested.length ? owned.filter(r => requested.includes(r.key)) : owned;
   return {
     ok: true,
-    numbers: chosen.map(r => ({ id: r.key, accessToken: (r.details || {}).access_token })),
+    numbers: chosen.map(r => ({
+      id: r.key,
+      accessToken: accountKey(r.details),
+      provider: accountProvider(r.details),
+    })),
   };
 }
 
@@ -119,25 +125,63 @@ function hasNotRegisteredError(healthStatus) {
   return entities.some(e => Array.isArray(e.errors) && e.errors.some(err => err.error_code === NOT_REGISTERED_ERROR));
 }
 
+function bodyError(body, provider) {
+  if (!body) return { code: null, message: `Empty response from ${providerCapabilities(provider).label}` };
+  if (!body.error) return null;
+  if (typeof body.error === 'string') return { code: null, message: body.error };
+  return { code: body.error.code || null, message: body.error.message || null };
+}
+
 /**
- * Shapes Graph's answer for one phone number. Every field is named, so nothing
- * Meta adds later passes through unseen; a Graph error is kept per number so
- * one broken credential does not hide the others.
+ * Shapes one number's health read, from Graph or a provider that answers in
+ * Graph's fields. Every field is named, so nothing added later passes through
+ * unseen; an error is kept per number so one broken credential does not hide
+ * the others.
  *
  * @param {string} phoneNumberId
- * @param {Object} body - Graph's JSON for GET /{phone_number_id}?fields=HEALTH_FIELDS
+ * @param {Object} body - the JSON for HEALTH_FIELDS
+ * @param {string} [provider] - accountProvider's value; Meta when omitted
  */
-function shapeNumberHealth(phoneNumberId, body) {
+function shapeNumberHealth(phoneNumberId, body, provider = PROVIDERS.META) {
   const b = body || {};
   const pick = k => (b[k] === undefined ? null : b[k]);
+  const notRegistered = hasNotRegisteredError(b.health_status);
+  const capabilities = providerCapabilities(provider);
   return {
     phone_number_id: phoneNumberId,
+    provider,
     ...Object.fromEntries(HEALTH_FIELDS.map(k => [k, pick(k)])),
-    hint: hasNotRegisteredError(b.health_status) ? NOT_REGISTERED_HINT : null,
-    error: b.error
-      ? { code: b.error.code || null, message: b.error.message || null }
-      : body ? null : { code: null, message: 'Empty response from Facebook' },
+    unreported_fields: capabilities.unreportedHealthFields,
+    hint: notRegistered ? capabilities.notRegisteredHint || NOT_REGISTERED_HINT : null,
+    error: bodyError(body, provider),
   };
+}
+
+/**
+ * The health record for a number whose provider has no health read we can
+ * make. It says why rather than calling Meta with a credential Meta did not
+ * issue.
+ */
+function unsupportedNumberHealth(phoneNumberId, provider) {
+  const { label, healthNote } = providerCapabilities(provider);
+  const why = healthNote || `This number is connected through ${label}, which Fly cannot read health from`;
+  return {
+    ...shapeNumberHealth(phoneNumberId, {}, provider),
+    unreported_fields: [...HEALTH_FIELDS],
+    error: { code: null, message: why },
+  };
+}
+
+/**
+ * Why a number cannot be registered with the Cloud API from Fly, or null when
+ * it can. Only Meta-direct numbers are registered by us: a provider registers
+ * the numbers it serves, with its own credentials.
+ */
+function registrationUnsupported(phoneNumberId, provider) {
+  const { label, flyRegistersNumbers, registrationNote } = providerCapabilities(provider);
+  if (flyRegistersNumbers) return null;
+  return `phone_number_id ${phoneNumberId} is connected through ${label}` +
+    (registrationNote ? `, ${registrationNote}` : '; Fly registers only numbers connected directly to Meta.');
 }
 
 /**
@@ -188,6 +232,8 @@ module.exports = {
   parsePhoneNumberIds,
   selectNumbers,
   shapeNumberHealth,
+  unsupportedNumberHealth,
+  registrationUnsupported,
   hasNotRegisteredError,
   registrationNeeded,
   generatePin,

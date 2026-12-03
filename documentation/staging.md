@@ -13,6 +13,7 @@ The staging environment runs in the `vstag` Kubernetes namespace on the same GKE
 | Frontend (Netlify) | `staging--vlab-research.netlify.app` | `fly.vlab.digital` |
 | Dashboard API (K8s) | `staging.fly-dashboard-api.vlab.digital` | `fly-dashboard-api.vlab.digital` |
 | Botserver (K8s) | `staging.fly-botserver.vlab.digital` | `fly-botserver.vlab.digital` |
+| Partner-provider webhooks (hermes, `/turn` and `/360dialog` only) | `staging.fly-providers.vlab.digital` | `fly-providers.vlab.digital` |
 | Moviehouse (Netlify) | `staging--virtuallab-videos.netlify.app` | `virtuallab-videos.netlify.app` |
 | Linksniffer (K8s) | `staging.links.vlab.digital` | `links.vlab.digital` |
 

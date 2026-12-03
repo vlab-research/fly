@@ -173,13 +173,18 @@ set `responseMessage`:
 
 ## Image
 
+Upload the file in the dashboard's media tab and use the URL it gives you.
+Only those URLs work on every number: a number connected through Turn sends
+media only from the media library, so any other URL fails there
+(`documentation/media.md`).
+
 JSON:
 ```json
 {"type": "attachment",
  "keepMoving": true,
  "attachment": {
     "type": "image",
-    "url": "https://i.imgur.com/ZSHauqq.png"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```
@@ -192,10 +197,16 @@ JSON:
  "keepMoving": true,
  "attachment": {
     "type": "video",
-    "url": "https://url-to-your-video.mp4"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```
+
+**On a Turn number, do not use `keepMoving: true` on an image or video.** If
+Turn has not received the file yet, a `keepMoving` media message is skipped
+(the participant never sees it) instead of retried; without `keepMoving` it
+waits and is sent once the upload lands. Before a media survey goes live on a
+Turn number, run the one-account reconcile (`documentation/media.md` §6).
 
 ## Tracked links
 

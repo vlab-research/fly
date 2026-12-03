@@ -33,16 +33,20 @@ import (
 func Resolve(now time.Time, url string, h *types.MediaHandle, margin time.Duration) types.MediaSendable {
 	byURL := types.MediaSendable{Kind: types.MediaByURL, URL: url}
 
-	if h == nil || h.PlatformMediaID == "" {
-		return byURL
-	}
-	// Treat "expires at or before now+margin" as already expired. The boundary
-	// falls to ByURL deliberately: sending by URL is always correct, so the
-	// conservative side of an off-by-one costs nothing.
-	if h.ExpiresAt != nil && !h.ExpiresAt.After(now.Add(margin)) {
+	if !usable(now, h, margin) {
 		return byURL
 	}
 	return types.MediaSendable{Kind: types.MediaByID, ID: h.PlatformMediaID}
+}
+
+// usable reports whether a handle can be sent by id now. "Expires at or before
+// now+margin" counts as already expired: the boundary falls on the side of not
+// using the handle. A NULL expires_at means the handle never expires.
+func usable(now time.Time, h *types.MediaHandle, margin time.Duration) bool {
+	if h == nil || h.PlatformMediaID == "" {
+		return false
+	}
+	return h.ExpiresAt == nil || h.ExpiresAt.After(now.Add(margin))
 }
 
 // assetPath matches the one path shape we serve: /a/<uuid>, optionally followed

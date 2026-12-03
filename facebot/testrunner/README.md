@@ -189,11 +189,18 @@ creates credentials for. If they drift apart every lookup misses, and a miss is
 not an error — it is the designed URL fallback, so the suite stays green while the
 handle layer does nothing.
 
-`stack.ts` sets `MEDIA_HANDLE_USE: 'true'` for message-worker. It defaults to
-**off** (the feature ships dark), and with it off the three by-id tests fail while
-the by-URL and legacy-`attachment_id` tests still pass — those are insensitive to
-the flag by construction, since sending by URL is exactly what a disabled resolver
-does.
+`stack.ts` pins `MEDIA_PROVIDERS` to the production defaults (Meta
+`handle`+`link`, Turn `handle` only, 360dialog `link` only). If the Meta modes lost
+`handle`, the three by-id tests would fail while the by-URL and legacy
+`attachment_id` tests kept passing; those are insensitive to the setting by
+construction.
+
+facebot mocks the provider media uploads: Turn `POST /v1/media` and 360dialog
+`POST /d360/media`. Each accepts multipart (`file`, `messaging_product`, `type`) or
+a raw body, and is recorded in `GET /uploads` with its encoding, size and sha256.
+Upload faults are queued with `POST /faults`
+`{provider: 'turn'|'360dialog', kind: 'upload_error', credential?, count?, status?, body?}`
+(see `facebot/README.md`, "Partner-provider faults").
 
 ### Parallel vs. serial test blocks
 
@@ -207,6 +214,8 @@ block's failures to move around.)
 | `Timeouts` | serial |
 | `Phone normalization via e164 transform` | serial |
 | `WhatsApp E2E` | **parallel** |
+| `Turn WhatsApp provider` | serial |
+| `360dialog WhatsApp provider` | serial |
 | `Conversation identity: (platform, account_id, user_id)` | serial |
 
 `mocha.parallel` blocks run their `it`s concurrently, so **failures inside them are
@@ -224,6 +233,71 @@ would make failures unattributable. Blocks themselves always run in file order �
 `describe`/`parallel` blocks never overlap each other, only the tests inside one
 `parallel` block overlap. Don't assume tests elsewhere in the suite run concurrently
 with each other.
+
+### Turn.io provider tests
+
+`describe('Turn WhatsApp provider')` covers a WhatsApp number connected through Turn.io
+(`documentation/turn-whatsapp.md`). `WA_TURN` is seeded with
+`credentials.details.provider = 'turn'` and token `tok-wa-turn`; `stack.ts` gives hermes
+`PROVIDER_WEBHOOK_TOKEN_KEY` (from `seed-db.ts`) and message-worker
+`TURN_BASE_URL=http://facebot:3000`.
+
+- **Inbound:** `mox.ts` `asTurn(makeWhatsApp*(...), accountId = WA_TURN)` rewrites any Cloud
+  webhook body into `{source: 'turn', accountId, body}` in Turn's on-premise shape (top-level
+  `contacts[]`/`messages[]`/`statuses[]`, string timestamps, a status's recipient only at
+  `message.recipient_id`), as `asD360` does for 360dialog. `sendMessage` posts `body` to `/turn/{accountId}/{token}`
+  (`webhookToken(accountId)` in `sender.ts`), throwing on any non-200. For auth tests call
+  `postTurnWebhook(accountId, body, {token, tokenAt, subscription})`, which returns the status
+  instead; `token: null` sends none, `tokenAt: 'header'` moves it to `X-Vlab-Webhook-Token`.
+- **Outbound:** poll with `receiveSentEnvelope(onWaTurn(userId))` and assert
+  `provider === 'turn'` and `authToken`. Fault injection (429, `errors[]`) is described in
+  `facebot/README.md`.
+
+- **Media (Turn-7, Turn-8):** Turn is handle-only. The stack also builds the
+  dashboard-server image and runs SeaweedFS as `s3` (an S3 gateway; the MinIO images need a
+  registry login). `media-reconcile.ts` `putAssetBytes` stores an asset's bytes there and
+  `reconcileAccount(stack, WA_TURN)` runs `node scripts/media-reconcile.js --account` one-shot
+  with `stack.reconcilerEnv`, which uploads through facebot's `/v1/media`. Each test drives
+  miss → ERROR → reconcile → one `triggerDean(..., 'errored')` → send by the Turn id. Their
+  assets (`MEDIA_ASSET_TURN_MISS`, `MEDIA_ASSET_TURN_META`, with a Meta handle on `WA_TURN`)
+  are seeded under researcher A; the forms are `forms/mediaAssetTurn*.json`.
+
+Run only these tests: `npm run build && npx mocha --colors dist/test.tc.js --exit -g "Turn WhatsApp provider"`.
+The root `before` still boots the whole stack.
+
+### 360dialog provider tests
+
+`describe('360dialog WhatsApp provider')` holds tests 1 to 10 of
+`planning/360dialog-integration.md` ("e2e tests"), plus D360-11: a codeless 401 (a rejected
+key) is an `AccountError` and goes to ERROR, not BLOCKED. `WA_D360` is seeded under researcher A
+with `details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
+`media_handle` row for the WhatsApp test asset, so the media test proves a cached handle is
+skipped rather than absent. hermes gets `PROVIDER_WEBHOOK_TOKEN_KEY`; message-worker gets
+`D360_BASE_URL=http://facebot:3000/d360`.
+
+- **Inbound:** hermes `POST /360dialog/{account_id}`. 360dialog sends Meta's Cloud API
+  body, so `asD360(makeWhatsApp*(…, WA_D360))` wraps any WhatsApp builder (`mox.ts`);
+  `sendMessage` posts it with the token in `X-Vlab-Webhook-Token`, and `postD360Webhook`
+  takes the same options as `postTurnWebhook` for auth tests. Passing another account to
+  `asD360` builds a misrouted webhook (test 4).
+- **Outbound:** `receiveSentEnvelope(onWaD360(userId))`, asserting
+  `provider === '360dialog'`, `authToken` and the required body fields.
+- **Faults:** `POST /faults {provider: '360dialog', credential, to, kind}` with `kind` one of
+  `rate_limit`, `graph_error` (with a `code`), `string_error`,
+  `insufficient_balance`; `GET /faults` shows pending and served faults,
+  `POST /faults/reset {provider}` clears them (`facebot/README.md`).
+
+### Seeded surveys predate the suite
+
+`seed-db.ts` creates every fixture survey a minute in the past. formcentral
+finds a survey for a message only if it was created at or before the message's
+timestamp, and WhatsApp timestamps are whole seconds: a first WhatsApp message
+sent within the second the seed ran would otherwise carry an earlier timestamp
+than its survey and fail with `FORM_NOT_FOUND`. That is what made the first
+test of a `-g` run on a cold stack (Turn-1, Turn-7, D360-1) fail; a full run
+hid it because the Messenger tests that run first take longer than a second.
+`waitForState(userId, accountId, predicate)` at the top of `test.tc.ts` waits
+for one account's state.
 
 ### Adding Test Forms
 
@@ -276,7 +350,7 @@ keyed it by user id alone, which meant one participant messaging two of a resear
 accounts shared a single state blob. See `planning/conversation-identity.md` for the bug and
 `planning/conversation-identity-test-plan.md` for what the suite proves about it.
 
-**The fixture seeds two researchers and four messaging accounts** (`seed-db.ts`):
+**The fixture seeds two researchers and five messaging accounts** (`seed-db.ts`):
 
 | Constant | Value | Platform | Owner |
 |---|---|---|---|
@@ -284,6 +358,7 @@ accounts shared a single state blob. See `planning/conversation-identity.md` for
 | `WA_A` | `106540352242922` | whatsapp | researcher A |
 | `PAGE_B` | `811223344556677` | messenger | researcher B (`test2@test.com`) |
 | `WA_B` | `107650463353033` | whatsapp | researcher B |
+| `WA_TURN` | `108760574464144` | whatsapp, provider `turn` | researcher A |
 
 Researcher A's two ids are **unchanged** from the original single-account fixture, because the
 media fixture (`media_handle` rows) and ~40 existing tests hardcode them. `ACCOUNT_TOKENS`,

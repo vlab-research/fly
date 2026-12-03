@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Hook } from '../../services';
 import { groupBy } from '../../helpers';
 import { CreateBtn, Loading } from '../../components/UI';
+import { accountProvider, isD360Account } from '../WhatsApp360dialog/d360Connect';
 
 const accountConfs = [
   {
@@ -22,6 +23,16 @@ const accountConfs = [
     description: 'Connect your WhatsApp Business Account using the Embedded Signup flow. This feature is a temporary demonstration for Meta App Review and may change in future updates.',
     getName: c => (c.details && c.details.display_phone_number) || c.key,
     buttonText: 'Connect',
+    includes: c => accountProvider(c) === 'meta',
+  },
+  {
+    to: '/connect/whatsapp-360dialog',
+    title: 'WhatsApp through 360dialog',
+    entity: 'whatsapp_business',
+    description: 'Connect a WhatsApp number your organisation runs through its own 360dialog account, by pasting the API key 360dialog generated for the number. Paste a new key here whenever you regenerate it in 360dialog.',
+    getName: c => (c.details && c.details.display_phone_number) || c.key,
+    buttonText: 'Connect',
+    includes: isD360Account,
   },
   {
     to: '/connect/reloadly',
@@ -58,8 +69,8 @@ const Accounts = () => {
 
   const a = groupBy(accounts, a => a.entity);
   const confs = accountConfs.map((acc) => {
-    const r = a.get(acc.entity);
-    if (!r) return acc;
+    const r = (a.get(acc.entity) || []).filter(acc.includes || (() => true));
+    if (!r.length) return acc;
 
     return { ...acc, connected: r };
   });

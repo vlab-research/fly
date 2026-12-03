@@ -7,6 +7,7 @@
  */
 
 const { Credential, MessageTemplate } = require('../../queries');
+const { d360Client } = require('../../utils/d360');
 const {
   facebookCreateTemplate,
   facebookGetTemplatesByName,
@@ -29,4 +30,5 @@ module.exports = {
     getTemplatesByName: whatsappGetTemplatesByName,
     deleteTemplateByHsmId: whatsappDeleteTemplateByHsmId,
   },
+  d360Client,
 };

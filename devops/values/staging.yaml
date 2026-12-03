@@ -20,6 +20,17 @@ exporterTopic: &exportertopic "vlab-staging-exports"
 chatLogTopic: &chatlogtopic "vlab-staging-chat-log"
 commandsTopic: &commandstopic "vlab-staging-commands"
 
+# How each messaging provider addresses media (documentation/media.md,
+# planning/provider-media-build.md). ONE copy, aliased into message-worker.env
+# and dashboard.env (which the media reconciler CronJob reuses) as
+# MEDIA_PROVIDERS. modes: "handle" sends a cached id that provider issued,
+# "link" sends the public URL; handle-only means a miss fails the send to ERROR
+# for dean to retry once the reconciler has uploaded. handle_ttl is read by
+# dashboard-server only; absent means the platform's own TTL (Meta: Messenger
+# 90d, WhatsApp 30d). Turn and 360dialog values are live-probe assumptions
+# (planning/provider-media.md §8).
+mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"modes":["handle"],"handle_ttl":"30d"},"360dialog":{"modes":["link"],"handle_ttl":"30d"}}'
+
 # v0.0.79: `awaiting-payment` health finding; see production.yaml.
 # v0.0.81: refuses export links outside the caller's owner prefix (VIR-23).
 #   Needs exporter v0.7.2 live first.
@@ -629,6 +640,29 @@ dashboard:
     - name: ALERTMANAGER_URL
       value: 'http://alertmanager-operated.monitoring:9093'
 
+    # ---- WhatsApp providers (documentation/360dialog-dashboard.md) --
+    # 360dialog's Messaging API, for whatsapp_business rows with
+    # details.provider "360dialog"; each number's key is in credentials.
+    - name: D360_BASE_URL
+      value: 'https://waba-v2.360dialog.io'
+    # Turn's API, which the media reconciler and upload fan-out call to
+    # pre-upload media for details.provider "turn" numbers.
+    - name: TURN_BASE_URL
+      value: 'https://whatsapp.turn.io'
+    # Where a connected 360dialog number's webhook points: hermes' public origin
+    # (hermes serves POST /360dialog/<phone_number_id>). The token key must be
+    # the one hermes derives X-Vlab-Webhook-Token from; it lives in the
+    # `provider-webhook` secret (dashboard-server/.env-provider-webhook-example).
+    # Unset, the 360dialog connect form answers 503 and nothing else changes.
+    - name: PROVIDER_WEBHOOK_BASE_URL
+      value: 'https://staging.fly-providers.vlab.digital'
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
+      valueFrom:
+        secretKeyRef:
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
+          optional: true
+
     # ---- Media object storage (planning/media-abstraction.md §4.7) ----------
     # The dashboard is the only WRITER of media objects. Credentials are NOT
     # here — see the `dashboard-media` secret, applied from the gitignored
@@ -645,6 +679,9 @@ dashboard:
       value: 'media-staging'
     - name: MEDIA_PREFIX
       value: 'a/'
+    - name: MEDIA_PROVIDERS
+      # The shared mediaProviders value at the top of this file.
+      value: *mediaproviders
     - name: MEDIA_PUBLIC_BASE
       # Must match media-proxy.ingress.host below. The dashboard mints asset
       # URLs from this and that Ingress answers them; a mismatch does not error,
@@ -734,6 +771,17 @@ hermes:
         secretKeyRef:
           name: gbv-bot-envs
           key: FACEBOOK_APP_SECRET
+    # The one key partner-provider webhook tokens are derived from (Turn,
+    # 360dialog): each number's token is hex(HMAC-SHA256(key, account_id)).
+    # The same `provider-webhook` secret dashboard-server reads to set tokens
+    # (dashboard-server/.env-provider-webhook-example). Optional so hermes
+    # starts without it; then every /turn and /360dialog request is 503.
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
+      valueFrom:
+        secretKeyRef:
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
+          optional: true
     # WHATSAPP_VERIFY_TOKEN comes from the gbv-bot-envs secret via envFrom
     # (same pattern as VERIFY_TOKEN). Until the key is added to the secret,
     # GET /whatsapp verification returns 401.
@@ -770,15 +818,28 @@ hermes:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       kubernetes.io/ingress.class: nginx
+    # Partner-provider webhooks (Turn, 360dialog) get their own host, carrying
+    # only their routes, so they can move to a separate hermes release without
+    # every connected number's webhook URL changing. PROVIDER_WEBHOOK_BASE_URL
+    # (dashboard) names this host.
     hosts:
       - host: staging.fly-botserver.vlab.digital
         paths:
           - path: '/'
             pathType: Prefix
+      - host: staging.fly-providers.vlab.digital
+        paths:
+          - path: '/turn'
+            pathType: Prefix
+          - path: '/360dialog'
+            pathType: Prefix
     tls:
       - secretName: gbv-botserver-cert
         hosts:
           - staging.fly-botserver.vlab.digital
+      - secretName: staging-fly-providers-cert
+        hosts:
+          - staging.fly-providers.vlab.digital
 
   service:
     type: ClusterIP
@@ -939,21 +1000,24 @@ message-worker:
   # Sized against the measured WhatsApp 131056 cooldown of <= 88.6s. Under a
   # doubling delay the attempt count is a poor proxy for elapsed time, so the
   # ladder is bounded by MAX_RETRY_ELAPSED and the attempt count is set high
-  # enough not to bind:
+  # enough not to bind. Each delay is jittered to between half and all of its
+  # ladder value, so the attempts land somewhere between these two rows:
   #
-  #   attempt   1   2    3    4   5   6    7    8    9   10   11   12    13    14
-  #   at (s)    0  0.2  0.6  1.4  3  6.2  12.6 25.4 40.4 55.4 70.4 85.4 100.4 115.4
+  #   attempt            1  2    3    4    5    6    7     8     9     10   ...  25
+  #   at (s), full delays 0  0.2  0.6  1.4  3.0  6.2  12.6  25.4  40.4  55.4  (budget ends ~115s)
+  #   at (s), half delays 0  0.1  0.3  0.7  1.5  3.1  6.3   12.7  20.2  27.7  ... 140
   #
-  # Attempts 13 and 14 land after the cooldown, which is the point. A shorter
-  # budget looks reasonable and never succeeds: cap 30s / budget 95s gives 10
-  # attempts ending at 81s, entirely inside the cooldown.
+  # Either way the last attempts land after the cooldown, which is the point,
+  # and the 120s budget binds before 25 attempts do. A shorter budget looks
+  # reasonable and never succeeds: cap 30s / budget 95s gives 10 attempts
+  # ending at 81s, entirely inside the cooldown.
   #
   # A parked worker costs one worker of NUM_WORKERS and delays no other
   # recipient -- burrow v0.2.0 processes a key on one worker at a time, so a
   # rate-limited user cannot contend with themselves or block anyone else.
   # That is what makes a ladder this long affordable.
   - name: MAX_RETRY_ATTEMPTS
-    value: "15"
+    value: "25"
   - name: INITIAL_BACKOFF_MS
     value: "200"
   - name: MAX_BACKOFF_MS
@@ -970,6 +1034,14 @@ message-worker:
     # different code spaces, and whatsapp_client.go used to borrow this list,
     # which is why no WhatsApp rate limit was ever retried.
     value: "1200,551"
+  # Partner provider API roots, for whatsapp_business accounts whose
+  # details.provider is turn or 360dialog. Their per-number rate limits are
+  # handled by retrying a 429 on the retry ladder above (Retry-After when
+  # given). See documentation/turn-whatsapp.md, documentation/360dialog-whatsapp.md.
+  - name: TURN_BASE_URL
+    value: "https://whatsapp.turn.io"
+  - name: D360_BASE_URL
+    value: "https://waba-v2.360dialog.io"
   - name: WHATSAPP_RETRY_CODES
     # Cloud API error codes retried in the worker. Comma-separated; empty
     # disables in-worker code retries entirely.
@@ -985,13 +1057,12 @@ message-worker:
     # schedule instead.
     value: "131056"
 
-  # ---- Media handle layer (planning/media-abstraction.md §8.5, §9.2) --------
-  # When off, the worker never queries media_handle: legacy attachment_id
-  # passthrough, everything else by URL. Every message under this flag has a URL
-  # fallback beneath it (§13), so rollback is this line back to "false" plus a
-  # helm upgrade, with no state to unwind.
-  - name: MEDIA_HANDLE_USE
-    value: "true"
+  # ---- Media: per-provider modes (documentation/media.md) ------------------
+  # The shared mediaProviders value at the top of this file. Rollback for one
+  # provider is its modes set to ["link"] there, plus a helm upgrade and a
+  # rollout restart of message-worker and dashboard.
+  - name: MEDIA_PROVIDERS
+    value: *mediaproviders
 
 # media-proxy — the sole public read path for media assets (§4.4). See the
 # production block for why >=2 replicas and a PDB are requirements (§13).
