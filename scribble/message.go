@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
@@ -19,15 +21,13 @@ type Message struct {
 	// Deliberately NOT `validate:"required"`. Either component may be absent --
 	// synthetic events historically carried no platform, and a producer that
 	// stops stamping the fields must not be able to stop the archive. scribble
-	// treats a write error as fatal (scribble.go, log.Fatalf), so making identity
-	// mandatory here would turn a missing envelope field into a crash-looping
-	// consumer that archives nothing. The archive is the evidence: it takes the
-	// row and records honestly that the identity was unknown.
+	// treats a write error as fatal (scribble.go, log.Fatalf), so rejecting a
+	// missing identity would turn a missing envelope field into a crash-looping
+	// consumer that archives nothing. The row is stored either way.
 	//
-	// A NULL account_id is observable -- see the drain query in
-	// devops/migrations/26-messages-account.sql -- so absence is loud in the
-	// place that can act on it, without being fatal in the place that cannot.
-	AccountID *string
+	// AccountID is a string because messages.account_id is headed for NOT NULL:
+	// an absent account is the '' sentinel, logged as MessagesAccountMissingTag.
+	AccountID string
 	Platform  *string
 }
 
@@ -83,11 +83,23 @@ func (s *MessageScribbler) SendBatch(data []Writeable) error {
 // makes a bad payload recoverable later instead of lost.
 func (s *MessageScribbler) Marshal(msg *kafka.Message) (Writeable, error) {
 	conv := ConversationFromEnvelope(msg.Value)
+	account, missing := conv.MessagesAccountID()
+	if missing {
+		log.Print(accountMissingLine(msg.TopicPartition, conv.Platform))
+	}
 	return &Message{
 		Userid:    string(msg.Key),
 		Timestamp: msg.Timestamp,
 		Content:   msg.Value,
-		AccountID: conv.AccountID(),
+		AccountID: account,
 		Platform:  conv.PlatformOrNil(),
 	}, nil
+}
+
+// accountMissingLine names the event by its Kafka coordinates rather than its
+// user id: a WhatsApp user id is a phone number, and the coordinates are enough
+// to fetch the event while the topic retains it.
+func accountMissingLine(tp kafka.TopicPartition, platform string) string {
+	return fmt.Sprintf("ERROR %s: event has no account_id, archived with account_id='' event=%s platform=%q",
+		MessagesAccountMissingTag, tp, platform)
 }

@@ -149,16 +149,63 @@ builds both run against both schemas, in either order. That is the opposite of
 fallback to `source`, no fallback to `md`. A producer that stops stamping the
 fields must fail visibly rather than be silently papered over.
 
-Both columns are **nullable and unvalidated**, deliberately. Scribble treats any
-write error as fatal, so a required identity would let a missing envelope field
-crash-loop the archival consumer and archive nothing. The row is the evidence: it
-is stored either way, with an unknown identity recorded honestly as `NULL`.
+Neither column is **validated**, deliberately. Scribble treats any write error as
+fatal, so a required identity would let a missing envelope field crash-loop the
+archival consumer and archive nothing. The row is the evidence: it is stored either
+way.
 
-This is also why `messages` does *not* use the empty-string "account unknown"
-sentinel that `chat_log` and `responses` need. Their `pageid` is part of a primary
-key and cannot be null; `messages` keeps `PRIMARY KEY (hsh, userid)`, so
-`account_id` stays nullable and can say "unknown" truthfully instead of grouping
-every unattributable event under one fake account.
+How an unknown identity is recorded differs per column:
+
+| column | absent in the envelope | why |
+|---|---|---|
+| `account_id` | `''`, the "account unknown" sentinel, plus one `MESSAGES_ACCOUNT_MISSING` log line | the column is headed for `NOT NULL` (Phase 3.2, `planning/messages-account-not-null-todo.md`) |
+| `platform` | `NULL` | not part of any key, not headed for `NOT NULL` |
+
+#### Why `''` plus a log line for `account_id`
+
+Under `NOT NULL`, one NULL in a batch fails the whole `INSERT` with `23502`, and
+`scribble.go`'s `checkError` is a `log.Fatalf`. A single unattributed event would
+crash-loop `scribble-messages` and stop archival for everyone. So the decision is
+made before the write, in a pure function (`Conversation.MessagesAccountID` in
+`account.go`), and the sink cannot hit `23502` at all.
+
+The house style is fail fast and loud, and this is the agreed compromise (Phase 3
+decision D6, 2026-12-03). It is not fatal, because the only thing a fatal error
+could stop is the archive. It is loud: every such event logs one line,
+
+```
+ERROR MESSAGES_ACCOUNT_MISSING: event has no account_id, archived with account_id='' event=chat-events[3]@42 platform=""
+```
+
+The line names the event by its Kafka coordinates, not its user id, since a
+WhatsApp user id is a phone number. The expected rate is **zero**: every producer
+stamps the envelope (`documentation/event-envelope.md`), and message-worker's
+`CHAT_EVENTS_ENVELOPE_MISSING` guards the one producer that once did not. A
+non-zero count means a producer regressed. Find it with the coordinates, fix the
+producer, and if needed re-attribute the rows: a `''` row is identifiable, and
+its `content` is archived verbatim.
+
+Alternatives that were rejected:
+
+- **NULL, as before.** It crash-loops the sink once the column is `NOT NULL`.
+- **`''` with no log line.** Absence becomes silent. A `''` row is also invisible
+  to every `account_id IS NULL` count, which is what used to make absence
+  observable.
+- **A column `DEFAULT ''`.** scribble passes an explicit value, so a default does
+  not help it, and it would hand "account unknown" to any future writer that
+  merely forgot the column. Omitting the column should raise `23502`.
+- **Rejecting the event** (`validate:"required"`). The messages sink runs with
+  `SCRIBBLE_STRICT_MODE=true`, so a validation error is also fatal.
+
+**What `''` means for replay.** `replybot/lib/chatbase` `get()` scopes replay
+with `account_id = $2 OR account_id IS NULL`. A `''` row matches neither branch,
+so it drops out of every scoped replay, where a NULL row used to replay into every
+one of the participant's conversations. For an event nobody can attribute, that is
+the safer of the two failures, and it is the behaviour Phase 3.1 makes uniform.
+
+`''` here means what it means in `chat_log.pageid` and `responses.pageid`. The
+difference is only in why: those columns are in a primary key, and this one is
+headed for `NOT NULL`.
 
 #### The historical backfill
 
@@ -184,10 +231,12 @@ first, read path second, backfill last and at leisure — and the read path in
 `replybot/lib/chatbase` tolerates `NULL account_id` for the duration.
 See that module's `get()` for the removal gate.
 
-A small tail of rows is **permanently unattributable** — synthetic events that
-carry no account at all (3 in a uniform 200,000-row production sample) plus any
-malformed `content`. A plain count of `NULL account_id` therefore never reaches
-zero, and should not.
+A small tail of historical rows is **permanently unattributable** — synthetic
+events that carry no account at all plus any malformed `content`, ~55,000 rows.
+They stay `NULL` until Phase 3.2's sentinel pass sets them to `''`, after which a
+count of `NULL account_id` is zero by construction and `account_id = ''` is the
+unattributable population. New rows never enter that population as `NULL`; see
+above.
 
 ### `responses` carries the platform
 

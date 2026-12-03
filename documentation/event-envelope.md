@@ -612,12 +612,22 @@ whose account was never recorded cannot be attributed to a conversation afterwar
 Two properties of that consumer are worth stating, because they look like violations of the
 rules above and are not:
 
-**Absence is tolerated, not rejected.** Both columns are nullable and unvalidated. Scribble
-treats any write error as fatal, so a required identity would let a producer that stopped
-stamping the fields crash-loop the archival sink and archive nothing at all. Instead the row
-is stored and the unknown identity is recorded as `NULL` — which is *countable*, and is the
-gate the backfill drains against. Loud where something can act on it; not fatal where
-nothing can.
+**Absence is tolerated, not rejected.** Neither field is validated. Scribble treats any
+write error as fatal, so a required identity would let a producer that stopped stamping the
+fields crash-loop the archival sink and archive nothing at all. Instead the row is stored:
+
+- a missing `account_id` is written as `''`, the "account unknown" sentinel, and logs one
+  `ERROR MESSAGES_ACCOUNT_MISSING` line naming the event's Kafka coordinates. Not `NULL`,
+  because `messages.account_id` is headed for `NOT NULL` (Phase 3.2), where one NULL would
+  fail the whole batch and crash-loop the sink.
+- a missing `platform` is written as `NULL`. That column is not headed for `NOT NULL`.
+
+The expected `MESSAGES_ACCOUNT_MISSING` count is zero. A non-zero count is a producer bug,
+the archive-side counterpart of message-worker's `CHAT_EVENTS_ENVELOPE_MISSING`. Loud where
+something can act on it; not fatal where nothing can. A `''` row matches neither branch of
+replay's `account_id = $2 OR account_id IS NULL`, so it drops out of scoped replay instead of
+leaking into every conversation. The reasoning and the rejected alternatives are in
+`scribble/README.md`.
 
 **Per-shape extraction still exists, for history only.** Rows archived before hermes stamped
 the normalized fields carry the account only under its per-shape name, which is exactly why
