@@ -169,8 +169,8 @@ The sketch keeps our handle cache and swaps the uploader per provider:
 - The send path is unchanged: the worker reads the cached id for that number.
   `ErrTurnMediaHandle` in message-worker would go away once Turn ids are cached.
 - Turn entries would need no expiry refresh.
-- Unverified: that `media_handle` is keyed per sending account. If it is keyed
-  per platform, the cache key has to change first.
+- `media_handle` is keyed per sending account: primary key
+  `(asset_id, account_id)` (migration 24, `message-worker/mediastore.go`).
 
 ## 6. Decisions log
 

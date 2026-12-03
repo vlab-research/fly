@@ -515,6 +515,20 @@ duplicated here, so the reconciler's notion of when a handle dies and the
 writer's notion of when it expires cannot drift. **Never write a handle with a
 null expiry** — see the warning in the reconciliation section below.
 
+A NULL `expires_at` does not mean "never expires" here: `endOfLife`
+(`media.core.js`) returns `uploaded_at` plus the platform TTL when `expires_at`
+is NULL, so the reconciler still refreshes it by age. (message-worker reads a
+NULL expiry as no expiry; the two sides differ.) No handle can be marked as
+never expiring for a platform that has a TTL.
+
+**Tokens and providers.** `fanOutHandles` and `media.reconcile.js` read only
+`details.access_token` and always post to Graph; neither looks at
+`details.provider`. A Turn account is therefore uploaded to Graph with its Turn
+token and fails (one log line per asset per run). The testrunner's Turn row
+stores its token in `details.token`, so locally it fails earlier with
+`no access token for account …`. message-worker reads
+`COALESCE(access_token, token)`.
+
 #### Object storage (`api/media/storage/index.js`)
 
 The S3 API and nothing else (§4.1): no cloud-provider SDK, no provider identity

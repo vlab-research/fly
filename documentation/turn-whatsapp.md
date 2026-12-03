@@ -60,14 +60,25 @@ Changing `account_id` later starts new conversations for everyone, because
   the retry budget is reported as 130429, which dean's blocked sweep retries.
 - Each Turn number is paced to `TURN_RATE_PER_MINUTE` sends per replica (default
   60, Turn's default limit). A paced send holds a worker from the shared pool.
-- Media by id is refused on Turn accounts (our cached media ids are Meta-scoped);
-  the conversation goes to ERROR. Turn media upload is not implemented.
+- Media goes by link. Turn media upload is not implemented, and dashboard-server's
+  media fan-out and hourly reconciler treat a Turn account like any WhatsApp
+  account: they post the file to Graph `/{account_id}/media` with the Turn token,
+  which fails, so no handle is written and the worker sends the asset's public
+  URL. Each upload and each reconciler run logs one failure per asset for each
+  Turn account (`documentation/media.md`).
+- Media by id is refused on Turn accounts with `ErrTurnMediaHandle` (plain error,
+  conversation → ERROR). It fires only when a **Meta** handle exists under the
+  same `account_id`, e.g. a number that was on the Cloud API before it moved to
+  Turn. Whether Turn accepts `link` on plain media messages is unconfirmed on a
+  live number.
 - The WhatsApp send echo is emitted exactly as for the Cloud API.
 
 ## Not covered
 
-Message templates, the WhatsApp health tool and Embedded Signup all still talk
-to Meta's Graph API and do not work for a Turn number.
+Message templates, the WhatsApp health tool, Embedded Signup and media
+pre-upload all still talk to Meta's Graph API and do not work for a Turn
+number. The agreed media design for providers is
+`planning/provider-media.md` (not built).
 
 ## Connecting a Turn number
 

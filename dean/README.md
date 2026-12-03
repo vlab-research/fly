@@ -252,8 +252,8 @@ Dean uses environment variables for configuration. Key variables include:
 - `DEAN_TIMEOUT_MAX_PAST`: Maximum duration in the past to trigger timeouts (e.g., "24h", "20d"). Timeouts older than this will be ignored.
 - `DEAN_TIMEOUT_BLACKLIST`: Comma-separated list of form shortcodes to exclude from timeout processing
 - `DEAN_FOLLOWUP_PLATFORMS`: Comma-separated allowlist of platforms (`messenger`, `whatsapp`) that receive follow-ups; unknown or empty is a startup error. See "`DEAN_FOLLOWUP_PLATFORMS`" above.
-- `DEAN_ERROR_INTERVAL`: Retry interval for error states
-- `DEAN_BLOCKED_INTERVAL`: Retry interval for blocked states
+- `DEAN_ERROR_INTERVAL`: How long an ERROR conversation stays eligible for retry. It is a window, not a retry period: dean retries only while `updated + DEAN_ERROR_INTERVAL > now` (and the tag is in `DEAN_ERROR_TAGS`, `next_retry` has passed, and fewer than `DEAN_RETRY_MAX_ATTEMPTS` retries are recorded). After the window the conversation stays in ERROR.
+- `DEAN_BLOCKED_INTERVAL`: The same window for BLOCKED conversations whose `fb_error_code` is in `DEAN_FB_CODES`.
 - `DEAN_RESPONDING_INTERVAL`: Maximum time to wait for responses
 - And more...
 

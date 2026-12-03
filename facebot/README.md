@@ -21,7 +21,7 @@ Fake facebook chatbot used for testing purposes.
 
 - `POST /me/message_attachments` — Messenger attachment upload; returns `{attachment_id: "<id>"}`
 - `POST /:phoneNumberId/media` — WhatsApp media upload; returns `{id: "<id>"}`
-- `POST /v1/media` — Turn.io media upload; returns `{media: [{id: "<id>"}]}`
+- `POST /v1/media` — Turn.io media upload; returns `{media: [{id: "<id>"}]}`. It parses the request with `express.json()`, so a multipart or raw-bytes upload is recorded with an empty `body`: the record shows that a call was made, by which token, but nothing about the uploaded file
 
 ### Inspection Routes
 

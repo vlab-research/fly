@@ -658,6 +658,13 @@ modes). Summary of how it plugs into this service:
      handle yet, expired with the margin not yet caught by the reconciler) and messages still
      send.
   3. Neither URL nor attachment id present — existing validation error, unchanged.
+- The URL fallback is unconditional: every miss sends by link, on every platform and
+  provider. Resolution also runs **before the worker knows the account's provider**: the
+  provider comes from `GetAccount` inside `WhatsAppClient.SendMessage`, after
+  `ResolvedMedia` is set, and the handle lookup is by `(asset_id, account_id)` only. So a
+  Turn account is handed whatever handle exists under its account id (a Meta id), which
+  the Turn path then refuses with `ErrTurnMediaHandle`; with no handle it sends by link.
+  The agreed per-provider design is `planning/provider-media.md` (not built).
 - The three translators (`translateMessengerMedia`, `translateWhatsAppMedia`,
   `translateInstagramMedia`) take `resolved *types.MediaSendable` as an added parameter and
   branch on `resolved.Kind` when no legacy attachment id is present. The exported
