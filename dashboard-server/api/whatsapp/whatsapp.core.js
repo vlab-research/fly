@@ -1,5 +1,8 @@
 'use strict';
 
+const { PROVIDERS, accountProvider, accountKey, providerLabel } = require('../../utils/providers');
+const { UNREPORTED_HEALTH_FIELDS: D360_UNREPORTED } = require('../../utils/d360/d360.core');
+
 /**
  * Validates that code exchange input contains required fields.
  *
@@ -102,7 +105,11 @@ function selectNumbers(rows, requested) {
   const chosen = requested.length ? owned.filter(r => requested.includes(r.key)) : owned;
   return {
     ok: true,
-    numbers: chosen.map(r => ({ id: r.key, accessToken: (r.details || {}).access_token })),
+    numbers: chosen.map(r => ({
+      id: r.key,
+      accessToken: accountKey(r.details),
+      provider: accountProvider(r.details),
+    })),
   };
 }
 
@@ -119,25 +126,82 @@ function hasNotRegisteredError(healthStatus) {
   return entities.some(e => Array.isArray(e.errors) && e.errors.some(err => err.error_code === NOT_REGISTERED_ERROR));
 }
 
+const D360_NOT_REGISTERED_HINT =
+  'Error 141000: this number is not registered with the WhatsApp Cloud API. 360dialog registers ' +
+  'its numbers during onboarding, so finish the number\'s setup in the 360dialog Hub.';
+
+// Fields a provider's health read does not have, listed so a null there reads
+// as "not reported" rather than as Meta's answer.
+const UNREPORTED_FIELDS = {
+  [PROVIDERS.META]: [],
+  [PROVIDERS.D360]: D360_UNREPORTED,
+};
+
+function bodyError(body, provider) {
+  if (!body) return { code: null, message: `Empty response from ${providerLabel(provider)}` };
+  if (!body.error) return null;
+  if (typeof body.error === 'string') return { code: null, message: body.error };
+  return { code: body.error.code || null, message: body.error.message || null };
+}
+
 /**
- * Shapes Graph's answer for one phone number. Every field is named, so nothing
- * Meta adds later passes through unseen; a Graph error is kept per number so
- * one broken credential does not hide the others.
+ * Shapes one number's health read, from Graph or a provider that answers in
+ * Graph's fields. Every field is named, so nothing added later passes through
+ * unseen; an error is kept per number so one broken credential does not hide
+ * the others.
  *
  * @param {string} phoneNumberId
- * @param {Object} body - Graph's JSON for GET /{phone_number_id}?fields=HEALTH_FIELDS
+ * @param {Object} body - the JSON for HEALTH_FIELDS
+ * @param {string} [provider] - accountProvider's value; Meta when omitted
  */
-function shapeNumberHealth(phoneNumberId, body) {
+function shapeNumberHealth(phoneNumberId, body, provider = PROVIDERS.META) {
   const b = body || {};
   const pick = k => (b[k] === undefined ? null : b[k]);
+  const notRegistered = hasNotRegisteredError(b.health_status);
   return {
     phone_number_id: phoneNumberId,
+    provider,
     ...Object.fromEntries(HEALTH_FIELDS.map(k => [k, pick(k)])),
-    hint: hasNotRegisteredError(b.health_status) ? NOT_REGISTERED_HINT : null,
-    error: b.error
-      ? { code: b.error.code || null, message: b.error.message || null }
-      : body ? null : { code: null, message: 'Empty response from Facebook' },
+    unreported_fields: UNREPORTED_FIELDS[provider] || [],
+    hint: !notRegistered ? null : provider === PROVIDERS.D360 ? D360_NOT_REGISTERED_HINT : NOT_REGISTERED_HINT,
+    error: bodyError(body, provider),
   };
+}
+
+/**
+ * The health record for a number whose provider has no health read we can
+ * make. It says why rather than calling Meta with a credential Meta did not
+ * issue.
+ */
+function unsupportedNumberHealth(phoneNumberId, provider) {
+  const why = provider === PROVIDERS.TURN
+    ? 'Turn has no health API, so Fly cannot read this number\'s health; check it in Turn'
+    : `This number is connected through ${providerLabel(provider)}, which Fly cannot read health from`;
+  return {
+    ...shapeNumberHealth(phoneNumberId, {}, provider),
+    unreported_fields: [...HEALTH_FIELDS],
+    error: { code: null, message: why },
+  };
+}
+
+/**
+ * Why a number cannot be registered with the Cloud API from Fly, or null when
+ * it can. Only Meta-direct numbers are registered by us: a provider registers
+ * the numbers it serves, with its own credentials.
+ */
+function registrationUnsupported(phoneNumberId, provider) {
+  if (provider === PROVIDERS.META) return null;
+  if (provider === PROVIDERS.D360) {
+    return `phone_number_id ${phoneNumberId} is connected through 360dialog, which registers the number ` +
+      'itself during onboarding; Fly does not register it with Meta. Check it with get_whatsapp_health ' +
+      'and finish any setup in the 360dialog Hub.';
+  }
+  if (provider === PROVIDERS.TURN) {
+    return `phone_number_id ${phoneNumberId} is connected through Turn, which registers the number itself; ` +
+      'Fly does not register Turn numbers with Meta.';
+  }
+  return `phone_number_id ${phoneNumberId} is connected through ${providerLabel(provider)}; ` +
+    'Fly registers only numbers connected directly to Meta.';
 }
 
 /**
@@ -188,6 +252,8 @@ module.exports = {
   parsePhoneNumberIds,
   selectNumbers,
   shapeNumberHealth,
+  unsupportedNumberHealth,
+  registrationUnsupported,
   hasNotRegisteredError,
   registrationNeeded,
   generatePin,

@@ -46,6 +46,9 @@ const envVarsSchema = joi
     MEDIA_RECONCILE_MAX_ACTIONS: joi.number().optional().empty(''),
     MEDIA_RECONCILE_MAX_BYTES: joi.number().optional().empty(''),
     MEDIA_RECONCILE_PRUNE: joi.string().allow(['on', 'off']).optional().empty(''),
+    D360_BASE_URL: joi.string().optional().empty(''),
+    PROVIDER_WEBHOOK_BASE_URL: joi.string().optional().empty(''),
+    PROVIDER_WEBHOOK_TOKEN_KEY: joi.string().optional().empty(''),
   })
   .unknown()
   .required();
@@ -152,6 +155,18 @@ const config = {
     // 'off' keeps handles for accounts the owner no longer has. They are never
     // looked up, so this is a debugging affordance, not a correctness knob.
     prune: (envVars.MEDIA_RECONCILE_PRUNE || 'on') !== 'off',
+  },
+  // 360dialog's Messaging API, for whatsapp_business accounts whose
+  // details.provider is "360dialog". The key is per account, in credentials.
+  D360: {
+    url: envVars.D360_BASE_URL || 'https://waba-v2.360dialog.io',
+  },
+  // What the dashboard tells a provider to call when it configures a number's
+  // webhook: hermes' public origin, and the key hermes derives each number's
+  // header token from. Both unset -> connecting a 360dialog number answers 503.
+  PROVIDER_WEBHOOKS: {
+    baseUrl: envVars.PROVIDER_WEBHOOK_BASE_URL || '',
+    tokenKey: envVars.PROVIDER_WEBHOOK_TOKEN_KEY || '',
   },
   ALERTMANAGER: {
     // Unset -> /platform/notices returns { notices: [] } (feature cleanly

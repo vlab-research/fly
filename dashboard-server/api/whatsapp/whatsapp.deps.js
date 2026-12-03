@@ -8,8 +8,11 @@
 
 const { randomInt } = require('crypto');
 const { Credential } = require('../../queries');
+const { PROVIDER_WEBHOOKS } = require('../../config');
+const { d360Client } = require('../../utils/d360');
+const { isUniqueViolation } = require('../message-templates/message-templates.service');
 const { facebookNumberHealth, facebookRegisterNumber } = require('./whatsapp.facebook');
-const { makeNumberHealth, makeRegisterNumber } = require('./whatsapp.service');
+const { makeNumberHealth, makeRegisterNumber, makeConnectD360 } = require('./whatsapp.service');
 
 /*
  * A number's registration PIN is its own credentials row, keyed like the
@@ -29,11 +32,28 @@ const pinStore = {
   },
 };
 
+const NUMBER_ENTITY = 'whatsapp_business';
+
+const numberAccounts = {
+  getOwn: ({ email, phoneNumberId }) => Credential.getOne({ email, entity: NUMBER_ENTITY, key: phoneNumberId }),
+  create: ({ email, phoneNumberId, details }) =>
+    Credential.create({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email }),
+  update: ({ email, phoneNumberId, details }) =>
+    Credential.update({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email }),
+};
+
 module.exports = {
   PIN_ENTITY,
   numberHealth: makeNumberHealth({
     listAccounts: Credential.getMessagingAccounts,
     healthClient: facebookNumberHealth,
+    d360Client,
+  }),
+  connectD360: makeConnectD360({
+    d360Client,
+    accounts: numberAccounts,
+    webhook: PROVIDER_WEBHOOKS,
+    isUniqueViolation,
   }),
   registerNumber: makeRegisterNumber({
     listAccounts: Credential.getMessagingAccounts,

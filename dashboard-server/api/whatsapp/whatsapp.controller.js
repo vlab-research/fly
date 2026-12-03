@@ -15,9 +15,10 @@ const {
  * @param {Function} deps.subscribeClient - async (wabaId, accessToken) => fbResponseBody
  * @param {Function} deps.numberHealth - whatsapp.service#makeNumberHealth's function
  * @param {Function} deps.registerNumber - whatsapp.service#makeRegisterNumber's function
+ * @param {Function} deps.connectD360 - whatsapp.service#makeConnectD360's function
  * @returns {Object} - Express handler functions
  */
-function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerNumber }) {
+function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerNumber, connectD360 }) {
 
   async function exchangeCode(req, res) {
     const { code, phone_number_id, waba_id } = req.body;
@@ -75,7 +76,8 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
   }
 
   // 200 when the number is registered (now or already); 502 when Meta refused
-  // the registration or the health read, with the number's health either way.
+  // the registration or the health read, with the number's health either way;
+  // 409 when a provider, not Fly, registers the number.
   async function postRegisterNumber(req, res) {
     const phoneNumberId = req.body && req.body.phone_number_id;
     if (!phoneNumberId || typeof phoneNumberId !== 'string' || phoneNumberId.trim() === '') {
@@ -83,6 +85,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
     }
     try {
       const result = await registerNumber({ email: req.user.email, phoneNumberId: phoneNumberId.trim() });
+      if (!result.ok && result.unsupported) return res.status(409).json({ error: result.error });
       if (!result.ok) return res.status(404).json({ error: result.error, known: result.known });
       const { registration, registration_error, number } = result;
       const status = registration_error ? 502 : 200;
@@ -93,7 +96,18 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
     }
   }
 
-  return { exchangeCode, getNumberHealth, postRegisterNumber };
+  async function postConnectD360(req, res) {
+    try {
+      const result = await connectD360({ email: req.user.email, apiKey: req.body && req.body.api_key });
+      if (!result.ok) return res.status(result.status).json({ error: result.error, account: result.account });
+      return res.status(result.status).json(result.account);
+    } catch (e) {
+      console.error('360dialog connect error:', e && e.message);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  }
+
+  return { exchangeCode, getNumberHealth, postRegisterNumber, postConnectD360 };
 }
 
 module.exports = { makeHandlers };

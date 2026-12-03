@@ -1,12 +1,40 @@
 'use strict';
 
+const { PROVIDERS, accountProvider, providerLabel } = require('../../utils/providers');
+const {
+  HEALTH_FIELDS: D360_HEALTH_FIELDS,
+  IDENTITY_FIELDS: D360_IDENTITY_FIELDS,
+  parseIdentity,
+  buildAccountDetails,
+  buildWebhookConfig,
+} = require('../../utils/d360/d360.core');
 const {
   selectNumbers,
   shapeNumberHealth,
+  unsupportedNumberHealth,
+  registrationUnsupported,
   registrationNeeded,
   generatePin,
   parseRegisterResponse,
 } = require('./whatsapp.core');
+
+/**
+ * One number's health, read from the API its provider offers. A provider with
+ * no health read gets a record that says so; nothing is sent to Meta with a
+ * credential Meta did not issue.
+ */
+function makeReadHealth({ healthClient, d360Client }) {
+  return async function readHealth({ id, accessToken, provider }) {
+    if (provider === PROVIDERS.META) return shapeNumberHealth(id, await healthClient(id, accessToken));
+    if (provider === PROVIDERS.D360) {
+      if (!accessToken) {
+        return { ...shapeNumberHealth(id, {}, provider), error: { code: null, message: 'No 360dialog API key is stored for this number' } };
+      }
+      return shapeNumberHealth(id, await d360Client.healthStatus(accessToken, D360_HEALTH_FIELDS), provider);
+    }
+    return unsupportedNumberHealth(id, provider);
+  };
+}
 
 /**
  * Live sending health of the caller's WhatsApp numbers, shared by the REST
@@ -15,15 +43,16 @@ const {
  * @param {Object} deps
  * @param {Function} deps.listAccounts - async ({ email }) => messaging credential rows
  * @param {Function} deps.healthClient - async (phoneNumberId, accessToken) => Graph JSON
+ * @param {Object} deps.d360Client - utils/d360's client, for 360dialog numbers
  * @returns {Function} async ({ email, phoneNumberIds }) =>
  *   { ok: true, numbers } | { ok: false, error, known }
  */
-function makeNumberHealth({ listAccounts, healthClient }) {
+function makeNumberHealth({ listAccounts, healthClient, d360Client }) {
+  const readHealth = makeReadHealth({ healthClient, d360Client });
   return async function numberHealth({ email, phoneNumberIds = [] }) {
     const selected = selectNumbers(await listAccounts({ email }), phoneNumberIds);
     if (!selected.ok) return selected;
-    const numbers = await Promise.all(selected.numbers.map(async ({ id, accessToken }) =>
-      shapeNumberHealth(id, await healthClient(id, accessToken))));
+    const numbers = await Promise.all(selected.numbers.map(readHealth));
     return { ok: true, numbers };
   };
 }
@@ -42,7 +71,9 @@ function makeNumberHealth({ listAccounts, healthClient }) {
  *   createIfAbsent({ email, phoneNumberId, pin }) }
  * @param {Function} deps.randomInt - crypto.randomInt
  * @returns {Function} async ({ email, phoneNumberId }) =>
- *   { ok: true, registration, registration_error, number } | { ok: false, error, known }
+ *   { ok: true, registration, registration_error, number }
+ *   | { ok: false, error, known } (not the caller's number)
+ *   | { ok: false, error, unsupported: true } (a provider registers it, not Fly)
  */
 function makeRegisterNumber({ listAccounts, healthClient, registerClient, pinStore, randomInt }) {
   async function readHealth(id, accessToken) {
@@ -63,7 +94,9 @@ function makeRegisterNumber({ listAccounts, healthClient, registerClient, pinSto
   return async function registerNumber({ email, phoneNumberId }) {
     const selected = selectNumbers(await listAccounts({ email }), [phoneNumberId]);
     if (!selected.ok) return selected;
-    const [{ id, accessToken }] = selected.numbers;
+    const [{ id, accessToken, provider }] = selected.numbers;
+    const unsupported = registrationUnsupported(id, provider);
+    if (unsupported) return { ok: false, unsupported: true, error: unsupported };
 
     const before = await readHealth(id, accessToken);
     if (before.error) {
@@ -82,4 +115,72 @@ function makeRegisterNumber({ listAccounts, healthClient, registerClient, pinSto
   };
 }
 
-module.exports = { makeNumberHealth, makeRegisterNumber };
+/**
+ * Connects a WhatsApp number through 360dialog from the API key its owner
+ * generated (route A, planning/360dialog-integration.md): learn the number
+ * from the key, store the key on the caller's credentials row, and point the
+ * number's webhook at hermes with its derived token. Safe to repeat, which is
+ * also how a key is rotated or a failed webhook step retried. The key is never
+ * returned or logged.
+ *
+ * @param {Object} deps
+ * @param {Object} deps.d360Client - utils/d360's client
+ * @param {Object} deps.accounts - { getOwn({ email, phoneNumberId }), create({ email, phoneNumberId, details }),
+ *   update({ email, phoneNumberId, details }) } over whatsapp_business credentials
+ * @param {Object} deps.webhook - { baseUrl, tokenKey }
+ * @param {Function} deps.isUniqueViolation - (err) => boolean
+ * @returns {Function} async ({ email, apiKey }) =>
+ *   { ok: true, status, account } | { ok: false, status, error, account? }
+ */
+function makeConnectD360({ d360Client, accounts, webhook, isUniqueViolation }) {
+  const failure = (status, error, extra) => ({ ok: false, status, error, ...extra });
+
+  return async function connectD360({ email, apiKey }) {
+    const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!key) return failure(400, 'api_key is required');
+    if (!webhook.baseUrl || !webhook.tokenKey) {
+      return failure(503, 'Connecting 360dialog numbers is not configured on this server');
+    }
+
+    const identity = parseIdentity(await d360Client.healthStatus(key, D360_IDENTITY_FIELDS));
+    if (!identity.ok) return failure(identity.status, identity.error);
+    const phoneNumberId = identity.phoneNumberId;
+
+    const existing = await accounts.getOwn({ email, phoneNumberId });
+    const existingProvider = existing && accountProvider(existing.details);
+    if (existing && existingProvider !== PROVIDERS.D360) {
+      return failure(409, `phone_number_id ${phoneNumberId} is already connected through ` +
+        `${providerLabel(existingProvider)}. Moving a live number to 360dialog follows the provider-move ` +
+        'runbook; ask Virtual Lab to do it.');
+    }
+
+    const details = { ...(existing ? existing.details : {}), ...buildAccountDetails(key, identity) };
+    try {
+      if (existing) await accounts.update({ email, phoneNumberId, details });
+      else await accounts.create({ email, phoneNumberId, details });
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        return failure(409, `phone_number_id ${phoneNumberId} is already connected to another Fly account`);
+      }
+      throw e;
+    }
+
+    const hook = buildWebhookConfig({ baseUrl: webhook.baseUrl, tokenKey: webhook.tokenKey, accountId: phoneNumberId });
+    const account = {
+      phone_number_id: phoneNumberId,
+      display_phone_number: identity.displayPhoneNumber,
+      verified_name: identity.verifiedName,
+      provider: PROVIDERS.D360,
+      webhook_url: hook.url,
+    };
+    const answer = await d360Client.setWebhook(key, hook);
+    if (answer && answer.error) {
+      return failure(502, `The number is connected, but 360dialog refused its webhook: ` +
+        `${answer.error.message || 'no reason given'}. Participants' messages will not reach Fly until ` +
+        'it is set; submit the API key again to retry.', { account });
+    }
+    return { ok: true, status: existing ? 200 : 201, account };
+  };
+}
+
+module.exports = { makeNumberHealth, makeRegisterNumber, makeConnectD360 };
