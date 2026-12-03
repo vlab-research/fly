@@ -41,12 +41,17 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.83 -> v0.0.84: the PIN insert conflicts on (userid, entity, key), the
 # only credentials unique index production has (#219).
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
-versionDashboard: &vdashboard v0.0.86
+# v0.0.87: 360dialog connect form, partner webhook tokens, media_handle.provider
+#   (VIR-124). REQUIRES MIGRATION 38 and the provider-webhook secret.
+versionDashboard: &vdashboard v0.0.87
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
 # production now, so the guard had become noise on this service.
-versionHermes: &vhermes v0.0.5
+# v0.0.7: Kafka producer linger 1000ms -> 5ms (see production.yaml).
+# v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
+#   (VIR-124). REQUIRES the provider-webhook secret.
+versionHermes: &vhermes v0.0.8
 # THE CONVERSATION-IDENTITY ROLLOUT. Every bump in this block is the same commit
 # (ad112fa0, PR #149 merged into `staging`) and they deploy TOGETHER -- a
 # conversation is (platform, account_id, user_id), and the services disagree about
@@ -101,7 +106,9 @@ versionExodus: &vexodus v0.2.9
 # v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
 # v0.1.32: chat-events partitioner matches hermes (murmur2_random).
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
-versionMessageWorker: &vmessageworker v0.1.33
+# v0.1.34: Turn and 360dialog send paths; MEDIA_PROVIDERS replaces
+#   MEDIA_HANDLE_USE (VIR-124). REQUIRES MIGRATION 38.
+versionMessageWorker: &vmessageworker v0.1.34
 # Released and running: `media-proxy-v0.0.1` was cut on 2026-08-10 and
 # gbv-media-proxy has been 2/2 in vstag since. The former warning here ("this tag
 # does not exist in ghcr.io yet") is retired.
