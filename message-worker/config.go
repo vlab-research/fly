@@ -46,6 +46,12 @@ type Config struct {
 	TurnBaseURL       string
 	TurnRatePerMinute int
 
+	// 360dialog, for WhatsApp accounts whose credentials carry provider
+	// "360dialog". D360RatePerMinute paces each 360dialog number, per replica;
+	// zero (the default) leaves them unpaced.
+	D360BaseURL       string
+	D360RatePerMinute int
+
 	// Legacy config (kept for backwards compatibility but not used)
 	MessengerURL    string
 	MessengerAPIKey string
@@ -109,6 +115,12 @@ func LoadConfigFromEnv() (*Config, error) {
 		TurnBaseURL:       getEnvOrDefault("TURN_BASE_URL", DefaultTurnBaseURL),
 		TurnRatePerMinute: getEnvAsInt("TURN_RATE_PER_MINUTE", 60),
 
+		// 360dialog allows 80 msg/s per number by default, the same as the
+		// Cloud API, which this worker does not pace either; its 429s are
+		// retried after Retry-After.
+		D360BaseURL:       getEnvOrDefault("D360_BASE_URL", DefaultD360BaseURL),
+		D360RatePerMinute: getEnvAsInt("D360_RATE_PER_MINUTE", 0),
+
 		// Legacy config (kept for backwards compatibility)
 		MessengerURL:    os.Getenv("MESSENGER_URL"),
 		MessengerAPIKey: os.Getenv("MESSENGER_API_KEY"),
@@ -140,6 +152,11 @@ func LoadConfigFromEnv() (*Config, error) {
 	if config.TurnRatePerMinute <= 0 {
 		return nil, fmt.Errorf("TURN_RATE_PER_MINUTE must be a positive integer, got %q",
 			os.Getenv("TURN_RATE_PER_MINUTE"))
+	}
+
+	if config.D360RatePerMinute < 0 {
+		return nil, fmt.Errorf("D360_RATE_PER_MINUTE must be zero (unpaced) or a positive integer, got %q",
+			os.Getenv("D360_RATE_PER_MINUTE"))
 	}
 
 	return config, nil

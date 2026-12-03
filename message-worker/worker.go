@@ -64,6 +64,8 @@ type Worker struct {
 	mediaStore     MediaStore
 	mediaHandleUse bool
 	mediaMargin    time.Duration
+
+	accounts AccountLookup
 }
 
 func NewWorker(clients map[types.PlatformType]MessageSender, producer EventProducer, botserverURL string, logger *zap.Logger) *Worker {
@@ -221,6 +223,9 @@ func (w *Worker) resolveMedia(ctx context.Context, cmd *types.SendMessageCommand
 	cmd.ResolvedMedia = &types.MediaSendable{Kind: types.MediaByURL, URL: url}
 
 	if !w.mediaHandleUse || w.mediaStore == nil {
+		return
+	}
+	if w.sendsMediaByLinkOnly(ctx, *cmd) {
 		return
 	}
 	assetID, ok := mediaresolve.ParseAssetID(url)

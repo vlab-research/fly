@@ -28,13 +28,14 @@ type TokenStore interface {
 }
 
 // Provider is the API a messaging account is sent through. It is a property of
-// the account (credentials.details.provider), not of the platform: a Turn.io
-// number is still platform "whatsapp".
+// the account (credentials.details.provider), not of the platform: a Turn.io or
+// 360dialog number is still platform "whatsapp".
 type Provider string
 
 const (
 	ProviderMeta Provider = "meta"
 	ProviderTurn Provider = "turn"
+	ProviderD360 Provider = "360dialog"
 )
 
 // Account is what a send needs to know about the sending account.
@@ -55,6 +56,8 @@ func ParseProvider(raw string) (Provider, error) {
 		return ProviderMeta, nil
 	case string(ProviderTurn):
 		return ProviderTurn, nil
+	case string(ProviderD360):
+		return ProviderD360, nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnknownProvider, raw)
 	}

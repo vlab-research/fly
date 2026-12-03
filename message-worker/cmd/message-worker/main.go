@@ -119,13 +119,16 @@ func main() {
 	// Create WhatsApp client (real Cloud API HTTP client)
 	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore).
 		WithRetryCodes(config.WhatsAppRetryCodes).
-		WithTurn(config.TurnBaseURL, config.TurnRatePerMinute)
+		WithTurn(config.TurnBaseURL, config.TurnRatePerMinute).
+		WithD360(config.D360BaseURL, config.D360RatePerMinute)
 	clients[types.PlatformWhatsApp] = whatsappClient
 	logger.Info("registered WhatsApp client",
 		zap.String("url", config.WhatsAppGraphURL),
 		zap.Ints("retry_codes", config.WhatsAppRetryCodes),
 		zap.String("turn_base_url", config.TurnBaseURL),
-		zap.Int("turn_rate_per_minute", config.TurnRatePerMinute))
+		zap.Int("turn_rate_per_minute", config.TurnRatePerMinute),
+		zap.String("d360_base_url", config.D360BaseURL),
+		zap.Int("d360_rate_per_minute", config.D360RatePerMinute))
 
 	// Create stub clients for platforms not yet implemented
 	clients[types.PlatformInstagram] = messageworker.NewInstagramClient()
@@ -149,7 +152,8 @@ func main() {
 	}
 
 	worker := messageworker.NewWorker(clients, eventProducer, config.BotserverURL, logger).
-		WithRetryConfig(retryConfig)
+		WithRetryConfig(retryConfig).
+		WithAccounts(tokenStore)
 	logger.Info("worker initialized with botserver",
 		zap.String("botserver_url", config.BotserverURL),
 		zap.Int("retry_max_attempts", retryConfig.MaxAttempts),
@@ -235,7 +239,13 @@ func main() {
 		// still commits — log the failure rather than claiming success.
 		var handledErr *messageworker.HandledError
 		if errors.As(err, &handledErr) {
-			logger.Warn("command send failed but handled/reported",
+			// An exhausted 360dialog balance stops every send on that number
+			// until a person tops it up, so it is raised above a warning.
+			log := logger.Warn
+			if errors.Is(err, messageworker.ErrD360InsufficientBalance) {
+				log = logger.Error
+			}
+			log("command send failed but handled/reported",
 				zap.Error(handledErr.Unwrap()),
 				zap.ByteString("value", msg.Value))
 			return nil

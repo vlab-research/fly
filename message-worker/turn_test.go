@@ -28,8 +28,9 @@ func TestParseProvider(t *testing.T) {
 		{"", ProviderMeta, false},
 		{"meta", ProviderMeta, false},
 		{"turn", ProviderTurn, false},
+		{"360dialog", ProviderD360, false},
 		{"Turn", "", true},
-		{"360dialog", "", true},
+		{"360Dialog", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.raw, func(t *testing.T) {
@@ -147,7 +148,7 @@ func TestClassifyTurnError(t *testing.T) {
 		{
 			name: "429 without a code is a throughput limit, retriable", status: 429, retryAfter: 2 * time.Second,
 			body:     `rate limited`,
-			wantCode: turnRateLimitCode, wantRetry: true, wantMsg: "rate limited",
+			wantCode: throughputLimitCode, wantRetry: true, wantMsg: "rate limited",
 		},
 		{
 			name: "429 keeps a forwarded meta code and is still retriable", status: 429,
@@ -419,7 +420,7 @@ func TestTurnSend_429IsRetriedAfterRetryAfter(t *testing.T) {
 	var pe *PlatformError
 	require.True(t, errors.As(err, &pe))
 	assert.True(t, pe.Retriable)
-	assert.Equal(t, turnRateLimitCode, pe.StatusCode)
+	assert.Equal(t, throughputLimitCode, pe.StatusCode)
 	assert.Equal(t, time.Second, pe.RetryAfter)
 
 	// Through the worker's retry loop, the retry waits out Retry-After and lands.

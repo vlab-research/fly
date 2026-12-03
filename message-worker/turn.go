@@ -19,13 +19,6 @@ import (
 
 const DefaultTurnBaseURL = "https://whatsapp.turn.io"
 
-// turnRateLimitCode is the Cloud API code for an account throughput limit. A
-// Turn 429 that carries no Meta code of its own is reported as this, because
-// Turn's limit is per number like 130429, and a send that exhausts its retries
-// must land on a code dean's blocked sweep already retries rather than on a
-// bare HTTP status it does not know.
-const turnRateLimitCode = 130429
-
 // ErrTurnMediaHandle is returned for a media message addressed by a media id on
 // a Turn account. Our cached media ids (media_handle) are Meta Cloud API ids,
 // which Turn cannot resolve; Turn needs ids from its own /v1/media upload.
@@ -149,8 +142,7 @@ func turnBodyError(resp turnResponse) (code int, message string, ok bool) {
 // Meta error code, so reportError, the in-worker retry codes and dean's blocked
 // sweep treat it exactly as they treat the same code from the Cloud API.
 //
-// A 429 is Turn's own per-number limit and is always retriable, after
-// retryAfter. Other statuses are retriable by code (retriableCode) when the
+// A 429 is Turn's own per-number limit (rateLimitError). Other statuses are retriable by code (retriableCode) when the
 // body has one, else by HTTP status.
 func classifyTurnError(status int, retryAfter time.Duration, body []byte, retriableCode func(int) bool) *PlatformError {
 	var resp turnResponse
@@ -163,10 +155,7 @@ func classifyTurnError(status int, retryAfter time.Duration, body []byte, retria
 	}
 
 	if status == http.StatusTooManyRequests {
-		if !hasCode || code == 0 {
-			code = turnRateLimitCode
-		}
-		return &PlatformError{StatusCode: code, Message: message, Retriable: true, RetryAfter: retryAfter}
+		return rateLimitError(code, message, retryAfter)
 	}
 
 	if hasCode && code != 0 {

@@ -12,8 +12,8 @@ import (
 	"github.com/vlab-research/fly/message-worker/types"
 )
 
-// WhatsAppClient sends messages via the WhatsApp Cloud API, or via Turn.io for
-// accounts whose provider is Turn. It mirrors MessengerClient: a configurable
+// WhatsAppClient sends messages via the WhatsApp Cloud API, or via Turn.io or
+// 360dialog for accounts whose provider is one of those. It mirrors MessengerClient: a configurable
 // baseURL (pointed at a mock in tests), a TokenStore for the per-phone-number
 // access token and provider, and a 30s HTTP client.
 type WhatsAppClient struct {
@@ -24,6 +24,9 @@ type WhatsAppClient struct {
 
 	turnBaseURL string
 	turnPacer   *Pacer
+
+	d360BaseURL string
+	d360Pacer   *Pacer
 }
 
 func NewWhatsAppClient(baseURL string, tokenStore TokenStore) *WhatsAppClient {
@@ -54,6 +57,19 @@ func (c *WhatsAppClient) WithTurn(baseURL string, ratePerMinute int) *WhatsAppCl
 	return c
 }
 
+// WithD360 enables sends for 360dialog accounts: baseURL is 360dialog's
+// Messaging API root. ratePerMinute paces each 360dialog number; zero leaves
+// them unpaced, relying on 429 handling. Without it a 360dialog account's send
+// fails.
+func (c *WhatsAppClient) WithD360(baseURL string, ratePerMinute int) *WhatsAppClient {
+	c.d360BaseURL = baseURL
+	c.d360Pacer = nil
+	if ratePerMinute > 0 {
+		c.d360Pacer = NewPacer(ratePerMinute)
+	}
+	return c
+}
+
 // isRetriable reports whether a Cloud API error code should be retried.
 //
 // WhatsApp gets its own classification rather than borrowing Messenger's:
@@ -72,6 +88,16 @@ type WhatsAppSendRequest struct {
 	RecipientType    string `json:"recipient_type,omitempty"`
 	To               string `json:"to"`
 	types.WhatsAppMessage
+}
+
+// buildCloudSendBody is the Cloud API body, which 360dialog also takes as is.
+func buildCloudSendBody(to string, msg types.WhatsAppMessage) ([]byte, error) {
+	return json.Marshal(WhatsAppSendRequest{
+		MessagingProduct: "whatsapp",
+		RecipientType:    "individual",
+		To:               to,
+		WhatsAppMessage:  msg,
+	})
 }
 
 type WhatsAppSendResponse struct {
@@ -104,19 +130,15 @@ func (c *WhatsAppClient) SendMessage(ctx context.Context, platformAccountID, use
 		return nil, fmt.Errorf("whatsapp client expected types.WhatsAppMessage, got %T", message)
 	}
 
-	if account.Provider == ProviderTurn {
+	switch account.Provider {
+	case ProviderTurn:
 		return c.sendTurn(ctx, platformAccountID, account.Token, userID, waMsg)
+	case ProviderD360:
+		return c.sendD360(ctx, platformAccountID, account.Token, userID, waMsg)
 	}
 	token := account.Token
 
-	req := WhatsAppSendRequest{
-		MessagingProduct: "whatsapp",
-		RecipientType:    "individual",
-		To:               userID,
-		WhatsAppMessage:  waMsg,
-	}
-
-	data, err := json.Marshal(req)
+	data, err := buildCloudSendBody(userID, waMsg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
@@ -204,16 +226,70 @@ func (c *WhatsAppClient) sendTurn(ctx context.Context, platformAccountID, token,
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", turnMessagesURL(c.turnBaseURL), bytes.NewReader(data))
+	status, retryAfter, body, err := c.postProvider(ctx, turnMessagesURL(c.turnBaseURL), data, "Authorization", "Bearer "+token)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
+	}
+	if status >= 400 {
+		return nil, classifyTurnError(status, retryAfter, body, c.isRetriable)
+	}
+
+	messageID, err := parseTurnSuccess(body, c.isRetriable)
+	if err != nil {
+		return nil, err
+	}
+	return &SendMessageResponse{MessageID: messageID, Success: true}, nil
+}
+
+// sendD360 sends through 360dialog's POST /messages. The API key in the
+// D360-API-KEY header selects the number, so the account id is used only to
+// pace. Errors that are not *PlatformError (no 360dialog URL configured, an
+// exhausted balance) go to ERROR rather than BLOCKED; see sendTurn.
+func (c *WhatsAppClient) sendD360(ctx context.Context, platformAccountID, apiKey, userID string, msg types.WhatsAppMessage) (*SendMessageResponse, error) {
+	if c.d360BaseURL == "" {
+		return nil, fmt.Errorf("account %s uses provider 360dialog but the 360dialog client is not configured (D360_BASE_URL)", platformAccountID)
+	}
+
+	data, err := buildCloudSendBody(userID, msg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	if c.d360Pacer != nil {
+		if err := c.d360Pacer.Wait(ctx, platformAccountID); err != nil {
+			return nil, err
+		}
+	}
+
+	status, retryAfter, body, err := c.postProvider(ctx, d360MessagesURL(c.d360BaseURL), data, "D360-API-KEY", apiKey)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 400 {
+		return nil, classifyD360Error(status, retryAfter, body, c.isRetriable)
+	}
+
+	messageID, err := parseD360Success(body, c.isRetriable)
+	if err != nil {
+		return nil, err
+	}
+	return &SendMessageResponse{MessageID: messageID, Success: true}, nil
+}
+
+// postProvider POSTs a JSON send to a partner provider, authenticated by one
+// header, and returns the status, the Retry-After delay and the body. A
+// transport failure is a retriable *PlatformError, as on the Cloud API path.
+func (c *WhatsAppClient) postProvider(ctx context.Context, url string, data []byte, authHeader, authValue string) (int, time.Duration, []byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+token)
+	httpReq.Header.Set(authHeader, authValue)
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, &PlatformError{
+		return 0, 0, nil, &PlatformError{
 			StatusCode: 0,
 			Message:    fmt.Sprintf("HTTP request failed: %v", err),
 			Retriable:  true,
@@ -223,19 +299,9 @@ func (c *WhatsAppClient) sendTurn(ctx context.Context, platformAccountID, token,
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
+		return 0, 0, nil, fmt.Errorf("failed to read response body: %w", err)
 	}
-
-	if resp.StatusCode >= 400 {
-		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		return nil, classifyTurnError(resp.StatusCode, retryAfter, body, c.isRetriable)
-	}
-
-	messageID, err := parseTurnSuccess(body, c.isRetriable)
-	if err != nil {
-		return nil, err
-	}
-	return &SendMessageResponse{MessageID: messageID, Success: true}, nil
+	return resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), body, nil
 }
 
 // PassThreadControl is a no-op for WhatsApp: the Cloud API has no thread-control
