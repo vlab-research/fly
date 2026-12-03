@@ -194,16 +194,10 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
 
         for key in &["messages", "statuses"] {
             if let Some(items) = value.get(key).and_then(|m| m.as_array()) {
-                for item in items {
-                    match stamp_whatsapp_event(item.clone(), &phone_number_id) {
-                        Ok((user, bytes)) => {
-                            state.producer.produce(&state.config.event_topic, user, bytes);
-                        }
-                        Err(e) => {
-                            error!("[ERR] stamp_whatsapp_event: {}", e);
-                        }
-                    }
-                }
+                let events = items
+                    .iter()
+                    .map(|item| stamp_whatsapp_event(item.clone(), &phone_number_id));
+                produce_stamped(state, events).await;
             }
         }
     }
@@ -215,6 +209,28 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
 /// last path segment (`/<provider>/{account_id}/{token}`) for providers whose
 /// webhook settings cannot add a header.
 pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
+
+/// Parses a webhook body as JSON, logging errors with provider and account context.
+/// Returns BadRequest on parse failure.
+fn parse_json_body(provider: &str, account_id: &str, body: &[u8]) -> Result<Value, StatusCode> {
+    serde_json::from_slice(body).map_err(|e| {
+        error!("[ERR] {} webhook body is not JSON for account_id {}: {}", provider, account_id, e);
+        StatusCode::BAD_REQUEST
+    })
+}
+
+/// Publishes a stream of stamped events to Kafka, logging any errors.
+async fn produce_stamped<I>(state: &AppState, events: I)
+where
+    I: Iterator<Item = Result<(String, Vec<u8>), crate::event::EventError>>,
+{
+    for event in events {
+        match event {
+            Ok((user, bytes)) => state.producer.produce(&state.config.event_topic, user, bytes),
+            Err(e) => error!("[ERR] stamp_whatsapp_event: {}", e),
+        }
+    }
+}
 
 /// The account of a partner-provider webhook (`/turn`, `/360dialog`), admitted
 /// only when it presents `hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))`
@@ -282,25 +298,17 @@ pub async fn handle_turn(
         return StatusCode::OK;
     }
 
-    let payload: Value = match serde_json::from_slice(&body) {
+    let payload = match parse_json_body("turn", &account_id, &body) {
         Ok(v) => v,
-        Err(e) => {
-            error!("[ERR] turn webhook body is not JSON for account_id {}: {}", account_id, e);
-            return StatusCode::BAD_REQUEST;
-        }
+        Err(_) => return StatusCode::BAD_REQUEST,
     };
 
     let events = turn_events(&payload, &account_id);
     if events.is_empty() {
         warn!("[DROP] turn webhook with no messages/statuses for account_id {}: {}", account_id, payload);
     }
-    for event in events {
-        match event {
-            Ok((user, bytes)) => state.producer.produce(&state.config.event_topic, user, bytes),
-            Err(e) => error!("[ERR] stamp_whatsapp_event (turn, account_id {}): {}", account_id, e),
-        }
-    }
 
+    produce_stamped(&state, events.into_iter()).await;
     StatusCode::OK
 }
 
@@ -314,12 +322,9 @@ pub async fn handle_d360(
     State(state): State<AppState>,
     body: Bytes,
 ) -> StatusCode {
-    let payload: Value = match serde_json::from_slice(&body) {
+    let payload = match parse_json_body("360dialog", &account_id, &body) {
         Ok(v) => v,
-        Err(e) => {
-            error!("[ERR] 360dialog webhook body is not JSON for account_id {}: {}", account_id, e);
-            return StatusCode::BAD_REQUEST;
-        }
+        Err(_) => return StatusCode::BAD_REQUEST,
     };
 
     let (payload, dropped) = retain_account_changes(&payload, &account_id);
