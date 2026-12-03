@@ -315,6 +315,11 @@ case "$PROVIDER" in
         echo "    $WEBHOOK_BASE_URL/turn/$ACCOUNT_ID/$WEBHOOK_TOKEN"
         echo
         echo "The URL carries the number's webhook token; share it only with whoever configures Turn."
+        echo
+        echo "Turn sends media only by ids Turn issued. Upload $EMAIL's media library through Turn"
+        echo "before surveys with media go live on this number (documentation/media.md):"
+        echo "    kubectl exec -n $NAMESPACE deploy/gbv-dashboard -- node scripts/media-reconcile.js --account $ACCOUNT_ID"
+        echo "or wait for the hourly media reconciler."
         ;;
     360dialog)
         echo "Done. Participants' messages reach Fly only once the number's webhook is set:"

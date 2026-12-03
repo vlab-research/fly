@@ -90,10 +90,9 @@ Message templates, the WhatsApp health read and number registration are not
 available for a Turn number, and dashboard-server says so instead of calling
 Graph with the Turn token: template CRUD answers `400`, health returns the
 number with `error` "Turn has no health API", and `register_whatsapp_number`
-answers `409` (`documentation/360dialog-dashboard.md`). Embedded Signup and
-media pre-upload still talk to Meta's Graph API and do not work for a Turn
-number. The agreed media design for providers is
-`planning/provider-media.md` (not built).
+answers `409` (`documentation/360dialog-dashboard.md`). Embedded Signup
+still talks to Meta's Graph API and does not work for a Turn number. Media
+pre-upload goes through Turn's `/v1/media` (`documentation/media.md`).
 
 ## Connecting a Turn number
 

@@ -151,14 +151,20 @@ matters, because Meta switches routing in one step.
    which sets the webhook; for Turn the script prints the URL to paste into
    Turn. Then wait `TOKEN_CACHE_TTL` (300 s by default) so every
    message-worker replica sends through the new provider.
-5. **Media.** Cached `media_handle` ids belong to the old provider. Until
-   `planning/provider-media.md` §6 (per-provider handles and a reconcile) is
-   built: a number moved to 360dialog skips the handle lookup and sends media
-   by link, so it needs nothing; a number moved to Turn from the Cloud API
-   keeps its Meta handles under the same `account_id`, and the worker refuses
-   those sends (`ErrTurnMediaHandle`, conversation to ERROR;
-   `documentation/turn-whatsapp.md`). Do not move a number whose live surveys
-   send media to Turn until that is built.
+5. **Media.** Cached `media_handle` ids belong to the old provider, and
+   message-worker only uses ids the number's current provider issued
+   (`documentation/media.md` §6). A number moved to 360dialog sends media by
+   link and needs nothing. A number moved to Turn sends media only by a Turn
+   id: until the reconciler has re-uploaded the owner's library through Turn,
+   media sends go to ERROR (and are retried by dean once it has). The script
+   writes the row directly, so it does not start the dashboard's
+   reconcile-on-connect; before step 6, run the one-account pass from a
+   dashboard pod and check its `run complete` line shows no failures:
+   ```bash
+   kubectl exec -n <namespace> deploy/gbv-dashboard -- \
+     node scripts/media-reconcile.js --account <phone_number_id>
+   ```
+   (or wait for the hourly CronJob, `17 * * * *`).
 6. **Conversation routing.** Only now does the customer switch Conversation
    routing to the new provider in Business Suite.
 
@@ -170,11 +176,11 @@ matters, because Meta switches routing in one step.
 7. **Old provider.** Keep its flows off (Turn). Remove it only after a day of
    clean traffic.
 
-## Not covered yet
+## Media
 
-Media pre-upload still talks to Meta's Graph API (phase 7 of the plan). Media
-fan-out and the reconciler try Graph with the 360dialog key and log a failure
-per asset, as for Turn (`documentation/media.md`).
+360dialog numbers send media by link and get no cached handles; nothing sends
+the 360dialog key to Graph. Switching 360dialog to handles is a
+`MEDIA_PROVIDERS` change (`documentation/media.md` §6).
 
 ## Tests
 
