@@ -208,7 +208,7 @@ block's failures to move around.)
 | `Phone normalization via e164 transform` | serial |
 | `WhatsApp E2E` | **parallel** |
 | `Turn WhatsApp provider` | serial |
-| `360dialog WhatsApp provider: outbound` | serial |
+| `360dialog WhatsApp provider` | serial |
 | `Conversation identity: (platform, account_id, user_id)` | serial |
 
 `mocha.parallel` blocks run their `it`s concurrently, so **failures inside them are
@@ -232,15 +232,15 @@ with each other.
 `describe('Turn WhatsApp provider')` covers a WhatsApp number connected through Turn.io
 (`planning/turn-integration.md` §2.5). `WA_TURN` is seeded with
 `credentials.details.provider = 'turn'` and token `tok-wa-turn`; `stack.ts` gives hermes
-`TURN_WEBHOOK_SECRETS={"<WA_TURN>": TURN_WEBHOOK_SECRET}` and message-worker
+`PARTNER_WEBHOOK_TOKEN_KEY` (from `seed-db.ts`) and message-worker
 `TURN_BASE_URL=http://facebot:3000`.
 
 - **Inbound:** `mox.ts` `makeTurn*` builders return `{source: 'turn', accountId, body}` in Turn's
   on-premise shape (top-level `contacts[]`/`messages[]`/`statuses[]`; a status's recipient only
-  at `message.recipient_id`). `sendMessage` signs `body` and posts it to `/turn/{accountId}`,
-  throwing on any non-200. For signature and routing tests call `postTurnWebhook(accountId,
-  body, {signature, secret, subscription})` from `sender.ts`, which returns the status instead.
-  The body is serialized once and those bytes are both signed and sent.
+  at `message.recipient_id`). `sendMessage` posts `body` to `/turn/{accountId}/{token}`
+  (`webhookToken(accountId)` in `sender.ts`), throwing on any non-200. For auth tests call
+  `postTurnWebhook(accountId, body, {token, tokenAt, subscription})`, which returns the status
+  instead; `token: null` sends none, `tokenAt: 'header'` moves it to `X-Vlab-Webhook-Token`.
 - **Outbound:** poll with `receiveSentEnvelope(onWaTurn(userId))` and assert
   `provider === 'turn'` and `authToken`. Fault injection (429, `errors[]`) is described in
   `facebot/README.md`.
@@ -248,19 +248,20 @@ with each other.
 Run only these tests: `npm run build && npx mocha --colors dist/test.tc.js --exit -g "Turn WhatsApp provider"`.
 The root `before` still boots the whole stack.
 
-### 360dialog provider tests (outbound)
+### 360dialog provider tests
 
-`describe('360dialog WhatsApp provider: outbound')` holds tests 5 to 10 of
-`planning/360dialog-integration.md` ("e2e tests"). `WA_D360` is seeded with
-`details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
-`media_handle` row for the WhatsApp test asset, so the media test proves a
-cached handle is skipped rather than absent. message-worker gets
+`describe('360dialog WhatsApp provider')` holds tests 1 to 10 of
+`planning/360dialog-integration.md` ("e2e tests"). `WA_D360` is seeded under researcher A
+with `details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
+`media_handle` row for the WhatsApp test asset, so the media test proves a cached handle is
+skipped rather than absent. hermes gets `PARTNER_WEBHOOK_TOKEN_KEY`; message-worker gets
 `D360_BASE_URL=http://facebot:3000/d360`.
 
-- **Inbound:** the Cloud API envelope through hermes `/whatsapp` with
-  `phone_number_id = WA_D360` (`makeWhatsAppReferral(..., WA_D360)`,
-  `makeWhatsAppText`, `makeWhatsAppStatus`). 360dialog forwards that envelope
-  unchanged; its own route and authentication are covered by the inbound tests.
+- **Inbound:** hermes `POST /360dialog/{account_id}`. 360dialog sends Meta's Cloud API
+  body, so `asD360(makeWhatsApp*(…, WA_D360))` wraps any WhatsApp builder (`mox.ts`);
+  `sendMessage` posts it with the token in `X-Vlab-Webhook-Token`, and `postD360Webhook`
+  takes the same options as `postTurnWebhook` for auth tests. Passing another account to
+  `asD360` builds a misrouted webhook (test 4).
 - **Outbound:** `receiveSentEnvelope(onWaD360(userId))`, asserting
   `provider === '360dialog'`, `authToken` and the required body fields.
 - **Faults:** `POST /d360/faults {key, to?, count?, kind}` with `kind` one of

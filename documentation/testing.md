@@ -60,13 +60,23 @@ and assert they never observe each other's state. See
 `planning/conversation-identity-test-plan.md`.
 
 **Turn.io provider**: a fifth messaging account, `WA_TURN`, is a WhatsApp number
-with `details.provider='turn'`. Tests post Turn-shaped, HMAC-signed webhooks to
-hermes `/turn/{account_id}`, and facebot mocks Turn's `/v1/messages` (sends are
+with `details.provider='turn'`. Tests post Turn-shaped webhooks to hermes
+`/turn/{account_id}/{token}`, the token derived from the stack's
+`PARTNER_WEBHOOK_TOKEN_KEY`, and facebot mocks Turn's `/v1/messages` (sends are
 tagged `provider: 'turn'` with the Bearer token used) plus a fault-injection route
 (`POST /turn/faults`) for 429s and error bodies. The `Turn WhatsApp provider`
-block covers referral start, a full survey, signature/unknown-account rejection,
+block covers referral start, a full survey, token rejection (401/403),
 failed statuses, 429 retry, and isolation from a Meta number. See
 `documentation/turn-whatsapp.md`.
+
+**360dialog provider**: a sixth account, `WA_D360`, has
+`details.provider='360dialog'`. Tests wrap Cloud API bodies (`asD360` in
+`mox.ts`) and post them to hermes `/360dialog/{account_id}` with the token in
+`X-Vlab-Webhook-Token`; facebot mocks `/d360/messages` with fault injection. The
+`360dialog WhatsApp provider` block covers referral start, a full survey, token
+rejection, a body for another `phone_number_id` being dropped, failed statuses,
+429 retry, 131047, `insufficient_balance`, isolation from Turn and Meta numbers,
+and media by link. See `documentation/360dialog-whatsapp.md`.
 
 **Test coverage gaps**:
 - **Exporter not covered**: The exporter service (database-polling CSV export) is not integrated into the testcontainers stack. See `planning/exporter-integration-test-plan.md` for the proposal.

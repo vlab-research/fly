@@ -12,8 +12,8 @@ Built from Turn's documentation; the open assumptions and why we did this are in
 ## Data flow
 
 ```
-participant ─▶ WhatsApp ─▶ Turn ──POST /turn/{account_id}──▶ hermes
-                                   X-Turn-Hook-Signature        │ verify, rewrite to Cloud items,
+participant ─▶ WhatsApp ─▶ Turn ──POST /turn/{account_id}/{token}──▶ hermes
+                                                                │ check token, rewrite to Cloud items,
                                                                 │ stamp phone_number_id = account_id
                                                                 ▼
                           same Kafka events as POST /whatsapp ─▶ replybot ─▶ … ─▶ message-worker
@@ -36,13 +36,24 @@ Changing `account_id` later starts new conversations for everyone, because
 
 ## Inbound (hermes)
 
-- `POST /turn/{account_id}`, no GET handshake.
-- The secret for each account comes from `TURN_WEBHOOK_SECRETS`, a JSON map
-  `{account_id: hmac_secret}` held in the `hermes-turn` k8s secret
-  (`hermes/.env-turn-example`). Malformed JSON stops hermes from starting.
-- Responses: unknown account → 404, bad or missing signature → 401, a
-  subscription other than `whatsapp` → 200 and dropped, body not JSON → 400.
-  Turn stops retrying on any 4xx.
+- `POST /turn/{account_id}/{token}` (recommended) or `POST /turn/{account_id}`
+  with the token in an `X-Vlab-Webhook-Token` header. No GET handshake.
+- The token is `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`. hermes
+  computes it in-process from the path's `account_id` and one Virtual Lab key,
+  so it needs no database, no lookup and no per-number secret: only that key
+  (the `hermes-partners` k8s secret, `hermes/.env-partners-example`) and Kafka.
+  The same key and rule serve 360dialog (`documentation/360dialog-whatsapp.md`).
+  The research group never sees the key; it is ours.
+- Turn's own `X-Turn-Hook-Signature` is not checked: it is keyed with a secret
+  Turn generates per webhook, which hermes would have to store per number.
+- **Path, not header, is the recommended Turn setup**, because whether Turn's
+  webhook settings accept a custom header is unconfirmed. Both work without a code
+  change; switch to the header if Turn supports it, since a path token also lands
+  in proxy access logs.
+- Responses: no token → 401, wrong token (or one for another account) → 403,
+  key unset in hermes → 503, a subscription other than `whatsapp` → 200 and
+  dropped, body not JSON → 400. Turn stops retrying on any 4xx; there is no 404,
+  because an unknown account cannot be told apart from a forged call.
 - Turn sends the on-premise WhatsApp shape (top-level `messages[]`/`statuses[]`,
   no `entry/changes`, no `phone_number_id`). hermes produces, per item, exactly
   what `/whatsapp` produces for the same Cloud item. A status whose recipient is
@@ -90,11 +101,15 @@ number. The agreed media design for providers is
 1. In Turn, for the number: create an API token; make sure no journeys or
    automations are active (they would answer participants too).
 2. Choose `account_id`; insert the `credentials` row above for the researcher.
-3. Add `{"<account_id>": "<hmac_secret>"}` to `hermes/.env-turn-<env>`, apply with
-   `devops/secrets.sh <ns> hermes-turn hermes/.env-turn-<env>`, then
-   `kubectl rollout restart deployment/gbv-hermes -n <ns>`.
-4. In Turn, point the webhook at `https://<hermes host>/turn/<account_id>` with
-   that secret, subscription `whatsapp`.
+3. Compute the number's webhook token:
+   `bash devops/partner-webhook-token.sh hermes/.env-partners-<env> <account_id>`.
+   Nothing changes in hermes. (Once per environment only: generate
+   `PARTNER_WEBHOOK_TOKEN_KEY` into `hermes/.env-partners-<env>`, apply with
+   `devops/secrets.sh <ns> hermes-partners hermes/.env-partners-<env>`, then
+   `kubectl rollout restart deployment/gbv-hermes -n <ns>`.)
+4. In Turn, point the webhook at `https://<hermes host>/turn/<account_id>/<token>`,
+   subscription `whatsapp`. Turn's own HMAC secret for the webhook can be left
+   as Turn generates it; hermes does not use it.
 5. Ask Turn to raise the number's API limit, then raise `TURN_RATE_PER_MINUTE`
    in `devops/values/<env>.yaml` to match.
 
@@ -102,5 +117,5 @@ number. The agreed media design for providers is
 
 `facebot` mocks Turn's `/v1/messages` and `/v1/media`; the testcontainers suite
 has a `Turn WhatsApp provider` block covering referral start, a full survey,
-signature rejection, failed statuses, 429 retry and isolation from Meta numbers.
+token rejection, failed statuses, 429 retry and isolation from Meta numbers.
 See `documentation/testing.md`.

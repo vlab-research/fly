@@ -21,6 +21,39 @@ One `credentials` row, `entity = 'whatsapp_business'`, `key = <phone_number_id>`
 | `details.access_token` | The number's 360dialog API key (`D360-API-KEY`). Keys are per number; generating a new one revokes the old one and removes the number's webhook URL. |
 | `key` / `details.id` | Meta's real `phone_number_id`, not an opaque id: it is what keeps conversation state continuous when a number moves between providers. |
 
+## Inbound (hermes)
+
+```
+participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}──▶ hermes
+                                       X-Vlab-Webhook-Token: <token>     │ check token,
+                                       body: Meta's Cloud API webhook    │ drop changes for other numbers,
+                                                                         ▼ walk entries as /whatsapp
+                                              same Kafka events as POST /whatsapp ─▶ replybot ─▶ …
+```
+
+- `POST /360dialog/{account_id}` with the token in `X-Vlab-Webhook-Token`
+  (recommended: 360dialog's webhook API accepts custom headers), or
+  `POST /360dialog/{account_id}/{token}`. No GET handshake.
+- The token is `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`, the
+  same key and rule as Turn. **hermes stays stateless**: it computes the token
+  in-process from the path's `account_id` and compares it in constant time. It
+  has no database, no credentials lookup and no per-number secret; it needs only
+  `PARTNER_WEBHOOK_TOKEN_KEY` (the `hermes-partners` k8s secret) and Kafka.
+- 360dialog's own `x-360dialog-signature` is not checked: its secret is per
+  360dialog client account, so hermes would have to store one per customer.
+- The body is Meta's Cloud API webhook unchanged. hermes runs the same entry
+  walk as `/whatsapp`, so the Kafka records are byte-identical to a direct
+  Cloud API number's.
+- Each change must be for the path's account: a change whose
+  `metadata.phone_number_id` differs from `{account_id}` (or is absent) is
+  dropped with a `[DROP] 360dialog webhook ...` error log. This compares body
+  to path; nothing is looked up. The request is still answered 200, because a
+  retry cannot fix a misrouted webhook and 360dialog slows numbers whose
+  webhook keeps failing.
+- Responses: no token → 401, wrong token (or one for another account) → 403,
+  key unset in hermes → 503 (so 360dialog keeps retrying while we fix it), body
+  not JSON → 400, otherwise 200. `FB_APP_SECRET` does not apply to this route.
+
 ## Outbound (message-worker)
 
 - `POST {D360_BASE_URL}/messages` (default `https://waba-v2.360dialog.io`) with
@@ -61,6 +94,23 @@ Configuration lives in `devops/values/{staging,production}.yaml` under
 `message-worker`. Neither value does anything until an account carries
 `provider = "360dialog"`.
 
+## Connecting a number (webhook)
+
+1. Insert the `credentials` row above (reviewed script; see the plan's
+   "IaC and secrets").
+2. Compute the number's token:
+   `bash devops/partner-webhook-token.sh hermes/.env-partners-<env> <phone_number_id>`.
+   Nothing changes in hermes.
+3. Set the number's webhook with its own key:
+   `POST https://waba-v2.360dialog.io/v1/configs/webhook`,
+   `{"url": "https://<hermes host>/360dialog/<phone_number_id>", "headers": {"X-Vlab-Webhook-Token": "<token>"}}`.
+   Regenerating the API key deletes this webhook; set it again after.
+
+`PARTNER_WEBHOOK_TOKEN_KEY` is set up once per environment: generate it into
+`hermes/.env-partners-<env>` (`hermes/.env-partners-example`), apply with
+`bash devops/secrets.sh <ns> hermes-partners hermes/.env-partners-<env>`, then
+`kubectl rollout restart deployment/gbv-hermes -n <ns>`.
+
 ## Not covered yet
 
 Media pre-upload still talks to Meta's Graph API (phase 7 of the plan). Media
@@ -69,10 +119,13 @@ per asset, as for Turn (`documentation/media.md`).
 
 ## Tests
 
-- Unit: `message-worker/d360_test.go` (`go test -race ./...`).
-- e2e: `describe('360dialog WhatsApp provider: outbound')` in
-  `facebot/testrunner/test.tc.ts`, against facebot's `/d360/messages` mock and
-  its fault injection (`facebot/README.md`).
+- Unit: `message-worker/d360_test.go` (`go test -race ./...`);
+  `hermes/tests/handlers.rs` for the token (header, path, missing, wrong, unset
+  key), byte-identity with `/whatsapp` and the `phone_number_id` check.
+- e2e: `describe('360dialog WhatsApp provider')` in
+  `facebot/testrunner/test.tc.ts`: inbound through hermes `/360dialog`, outbound
+  against facebot's `/d360/messages` mock and its fault injection
+  (`facebot/README.md`).
 
 ## Needs a live number
 

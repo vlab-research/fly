@@ -237,9 +237,12 @@ The sketch keeps our handle cache and swaps the uploader per provider:
   `HMAC(our_key, account_id)` from one Virtual Lab key, sent in a header (or in the
   URL path if the provider cannot send custom headers). This replaces the
   per-account `TURN_WEBHOOK_SECRETS` env map of §2.2 and the 2026-11-19 entry above.
-  Not built: the branch still verifies `X-Turn-Hook-Signature` against
-  `TURN_WEBHOOK_SECRETS`. Still to check: whether Turn's webhook settings accept a
-  custom header.
+  Built 2026-12-03 (branch `feature/provider-hermes`): `PARTNER_WEBHOOK_TOKEN_KEY`,
+  token in `X-Vlab-Webhook-Token` or as the last path segment, `X-Turn-Hook-Signature`
+  no longer checked, `hermes-turn` secret replaced by `hermes-partners`. Responses
+  are now 401 (no token) / 403 (wrong) / 503 (key unset); the 404 for an unknown
+  account is gone. Still to check: whether Turn's webhook settings accept a custom
+  header; until then the docs recommend the path form.
 - 2026-12-03: **A malformed secret stopping hermes at startup is acceptable.** A rolling
   update keeps the old pods serving, so no guard is built for it.
 - 2026-12-03: **Media** follows `planning/provider-media.md`; §5a is superseded.

@@ -86,6 +86,9 @@ Decided 2026-12-03:
   Verifying a provider's own body signature is optional, where it gives us a
   stable secret.
 - Still to check: whether Turn's webhook settings accept a custom header.
+- Built 2026-12-03: `PARTNER_WEBHOOK_TOKEN_KEY`, header `X-Vlab-Webhook-Token` or
+  last path segment, for `/turn` and `/360dialog`; operators compute tokens with
+  `devops/partner-webhook-token.sh`. See `hermes/README.md`.
 
 ## Considered and rejected: provider as platform
 

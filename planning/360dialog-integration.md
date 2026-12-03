@@ -495,7 +495,7 @@ Sizes are build effort including tests, assuming the Turn seam as it stands.
 | # | phase | size | needed for first live survey |
 |---|---|---|---|
 | 0 | Human decisions (route A decided; contracts), a 360dialog test number, and a probe that settles the UNVERIFIED send items: error body for 131047 and an invalid recipient, 429 headers, `health_status` `id`, media by link | 1–2 days elapsed, little code | yes |
-| 1 | hermes `POST /360dialog/{account_id}`: header token, optional signature, `phone_number_id` check, constant-time fix; Rust unit and router tests | S (1–2 days) | yes |
+| 1 | **built** (signature not built, see decisions log 2026-12-03) — hermes `POST /360dialog/{account_id}`: header token, optional signature, `phone_number_id` check, constant-time fix; Rust unit and router tests | S (1–2 days) | yes |
 | 2 | worker: `ProviderD360`, `d360.go`, shared 429 rule, lenient error decoding, `insufficient_balance`, media by link for 360dialog accounts; Go tests with `-race` | S (1–2 days) | yes |
 | 3 | facebot mock and e2e suite (below) | S–M (2 days) | yes |
 | 4 | IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the provider-move runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
@@ -757,6 +757,19 @@ one step:
   - Turn numbers fail clearly on health (error in the record), registration
     (409) and templates (400); none reaches Graph with a Turn token.
   - No MCP tool connects a number: nothing in MCP writes a credential.
+- 2026-12-03: **Phase 1 built** (`feature/provider-hermes`), with these
+  differences from "Inbound (hermes)" above: the key is
+  `PROVIDER_WEBHOOK_TOKEN_KEY` from the same `provider-webhook` secret
+  dashboard-server reads, and serves Turn too;
+  the token is also accepted as a last path segment; an unset key answers 503,
+  not 401, so 360dialog keeps retrying while we fix our config;
+  `D360_PLATFORM_SECRETS` and `x-360dialog-signature` verification are **not
+  built**, because they reintroduce a per-customer secret map in hermes, which
+  the derived token exists to avoid; add them only if body integrity is wanted.
+  hermes stays stateless: no database or lookup, only the key and Kafka. e2e
+  tests 1 to 4 are built (3 without the signature case) in one
+  `360dialog WhatsApp provider` block with the outbound tests 5 to 10, whose
+  inbound now also goes through `/360dialog`.
 
 ## Doc gaps found (for the documentation pass)
 
