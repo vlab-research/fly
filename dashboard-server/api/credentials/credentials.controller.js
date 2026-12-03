@@ -1,5 +1,6 @@
 const { Credential } = require('../../queries');
 const { syncAccountMedia } = require('../media/media.deps');
+const { withoutSecrets } = require('./credentials.core');
 
 // TODO: create unified error handler to clean this up!
 // and make useful error codes
@@ -48,7 +49,7 @@ exports.getCredentials = async function (req, res) {
 
   try {
     const creds = await Credential.get({ email });
-    return res.status(200).json(creds);
+    return res.status(200).json(creds.map(withoutSecrets));
   } catch (e) {
     console.error(e)
     return res.status(500).send(e);

@@ -1,6 +1,6 @@
 'use strict';
 
-const { PROVIDERS, accountProvider, providerLabel } = require('../../utils/providers');
+const { PROVIDERS, accountProvider, providerLabel, providerCapabilities } = require('../../utils/providers');
 const {
   HEALTH_FIELDS: D360_HEALTH_FIELDS,
   IDENTITY_FIELDS: D360_IDENTITY_FIELDS,
@@ -24,15 +24,17 @@ const {
  * credential Meta did not issue.
  */
 function makeReadHealth({ healthClient, d360Client }) {
+  const readers = {
+    graph: (id, accessToken) => healthClient(id, accessToken),
+    d360: (id, apiKey) => d360Client.healthStatus(apiKey, D360_HEALTH_FIELDS),
+  };
   return async function readHealth({ id, accessToken, provider }) {
-    if (provider === PROVIDERS.META) return shapeNumberHealth(id, await healthClient(id, accessToken));
-    if (provider === PROVIDERS.D360) {
-      if (!accessToken) {
-        return { ...shapeNumberHealth(id, {}, provider), error: { code: null, message: 'No 360dialog API key is stored for this number' } };
-      }
-      return shapeNumberHealth(id, await d360Client.healthStatus(accessToken, D360_HEALTH_FIELDS), provider);
+    const { health, label } = providerCapabilities(provider);
+    if (!health) return unsupportedNumberHealth(id, provider);
+    if (!accessToken && provider !== PROVIDERS.META) {
+      return { ...shapeNumberHealth(id, {}, provider), error: { code: null, message: `No ${label} API key is stored for this number` } };
     }
-    return unsupportedNumberHealth(id, provider);
+    return shapeNumberHealth(id, await readers[health](id, accessToken), provider);
   };
 }
 

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Hook } from '../../services';
 import { groupBy } from '../../helpers';
 import { CreateBtn, Loading } from '../../components/UI';
-import { isD360Account } from '../WhatsApp360dialog/d360Connect';
+import { accountProvider, isD360Account } from '../WhatsApp360dialog/d360Connect';
 
 const accountConfs = [
   {
@@ -23,7 +23,7 @@ const accountConfs = [
     description: 'Connect your WhatsApp Business Account using the Embedded Signup flow. This feature is a temporary demonstration for Meta App Review and may change in future updates.',
     getName: c => (c.details && c.details.display_phone_number) || c.key,
     buttonText: 'Connect',
-    includes: c => !isD360Account(c),
+    includes: c => accountProvider(c) === 'meta',
   },
   {
     to: '/connect/whatsapp-360dialog',

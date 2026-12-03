@@ -4,24 +4,19 @@
  * 360dialog's Messaging API, pure parts: request shapes, response
  * normalisation and the webhook configuration we give a number. The HTTP
  * calls are in d360.util.js. Facts and open questions are in
- * planning/360dialog-integration.md ("What we know", "UNVERIFIED").
+ * documentation/360dialog-whatsapp.md.
  */
 
-const crypto = require('crypto');
-
-const DEFAULT_BASE_URL = 'https://waba-v2.360dialog.io';
+const { WEBHOOK_TOKEN_HEADER, webhookToken } = require('../provider-webhook');
 
 // The Graph phone-number fields /health_status returns on request. It has every
-// field Graph's health read uses except throughput.
+// field Graph's health read uses except throughput (see utils/providers).
 const HEALTH_FIELDS = [
   'display_phone_number', 'verified_name', 'quality_rating',
   'messaging_limit_tier', 'name_status', 'status',
 ];
-const UNREPORTED_HEALTH_FIELDS = ['throughput'];
 
 const IDENTITY_FIELDS = ['id', 'platform_type', 'display_phone_number', 'verified_name'];
-
-const WEBHOOK_TOKEN_HEADER = 'X-Vlab-Webhook-Token';
 
 /**
  * One Graph-shaped answer from whatever 360dialog sent. Meta-side failures
@@ -98,14 +93,6 @@ function buildAccountDetails(apiKey, identity) {
 }
 
 /**
- * hermes recomputes this token from the same key, so a number needs no
- * per-number secret and hermes needs no database.
- */
-function webhookToken(tokenKey, accountId) {
-  return crypto.createHmac('sha256', tokenKey).update(accountId).digest('hex');
-}
-
-/**
  * The body of POST /v1/configs/webhook for one number.
  *
  * @param {Object} opts
@@ -121,14 +108,10 @@ function buildWebhookConfig({ baseUrl, tokenKey, accountId }) {
 }
 
 module.exports = {
-  DEFAULT_BASE_URL,
   HEALTH_FIELDS,
-  UNREPORTED_HEALTH_FIELDS,
   IDENTITY_FIELDS,
-  WEBHOOK_TOKEN_HEADER,
   normaliseResponse,
   parseIdentity,
   buildAccountDetails,
-  webhookToken,
   buildWebhookConfig,
 };

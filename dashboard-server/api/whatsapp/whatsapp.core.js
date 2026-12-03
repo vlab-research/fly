@@ -1,7 +1,6 @@
 'use strict';
 
-const { PROVIDERS, accountProvider, accountKey, providerLabel } = require('../../utils/providers');
-const { UNREPORTED_HEALTH_FIELDS: D360_UNREPORTED } = require('../../utils/d360/d360.core');
+const { PROVIDERS, accountProvider, accountKey, providerCapabilities } = require('../../utils/providers');
 
 /**
  * Validates that code exchange input contains required fields.
@@ -126,19 +125,8 @@ function hasNotRegisteredError(healthStatus) {
   return entities.some(e => Array.isArray(e.errors) && e.errors.some(err => err.error_code === NOT_REGISTERED_ERROR));
 }
 
-const D360_NOT_REGISTERED_HINT =
-  'Error 141000: this number is not registered with the WhatsApp Cloud API. 360dialog registers ' +
-  'its numbers during onboarding, so finish the number\'s setup in the 360dialog Hub.';
-
-// Fields a provider's health read does not have, listed so a null there reads
-// as "not reported" rather than as Meta's answer.
-const UNREPORTED_FIELDS = {
-  [PROVIDERS.META]: [],
-  [PROVIDERS.D360]: D360_UNREPORTED,
-};
-
 function bodyError(body, provider) {
-  if (!body) return { code: null, message: `Empty response from ${providerLabel(provider)}` };
+  if (!body) return { code: null, message: `Empty response from ${providerCapabilities(provider).label}` };
   if (!body.error) return null;
   if (typeof body.error === 'string') return { code: null, message: body.error };
   return { code: body.error.code || null, message: body.error.message || null };
@@ -158,12 +146,13 @@ function shapeNumberHealth(phoneNumberId, body, provider = PROVIDERS.META) {
   const b = body || {};
   const pick = k => (b[k] === undefined ? null : b[k]);
   const notRegistered = hasNotRegisteredError(b.health_status);
+  const capabilities = providerCapabilities(provider);
   return {
     phone_number_id: phoneNumberId,
     provider,
     ...Object.fromEntries(HEALTH_FIELDS.map(k => [k, pick(k)])),
-    unreported_fields: UNREPORTED_FIELDS[provider] || [],
-    hint: !notRegistered ? null : provider === PROVIDERS.D360 ? D360_NOT_REGISTERED_HINT : NOT_REGISTERED_HINT,
+    unreported_fields: capabilities.unreportedHealthFields,
+    hint: notRegistered ? capabilities.notRegisteredHint || NOT_REGISTERED_HINT : null,
     error: bodyError(body, provider),
   };
 }
@@ -174,9 +163,8 @@ function shapeNumberHealth(phoneNumberId, body, provider = PROVIDERS.META) {
  * issue.
  */
 function unsupportedNumberHealth(phoneNumberId, provider) {
-  const why = provider === PROVIDERS.TURN
-    ? 'Turn has no health API, so Fly cannot read this number\'s health; check it in Turn'
-    : `This number is connected through ${providerLabel(provider)}, which Fly cannot read health from`;
+  const { label, healthNote } = providerCapabilities(provider);
+  const why = healthNote || `This number is connected through ${label}, which Fly cannot read health from`;
   return {
     ...shapeNumberHealth(phoneNumberId, {}, provider),
     unreported_fields: [...HEALTH_FIELDS],
@@ -190,18 +178,10 @@ function unsupportedNumberHealth(phoneNumberId, provider) {
  * the numbers it serves, with its own credentials.
  */
 function registrationUnsupported(phoneNumberId, provider) {
-  if (provider === PROVIDERS.META) return null;
-  if (provider === PROVIDERS.D360) {
-    return `phone_number_id ${phoneNumberId} is connected through 360dialog, which registers the number ` +
-      'itself during onboarding; Fly does not register it with Meta. Check it with get_whatsapp_health ' +
-      'and finish any setup in the 360dialog Hub.';
-  }
-  if (provider === PROVIDERS.TURN) {
-    return `phone_number_id ${phoneNumberId} is connected through Turn, which registers the number itself; ` +
-      'Fly does not register Turn numbers with Meta.';
-  }
-  return `phone_number_id ${phoneNumberId} is connected through ${providerLabel(provider)}; ` +
-    'Fly registers only numbers connected directly to Meta.';
+  const { label, flyRegistersNumbers, registrationNote } = providerCapabilities(provider);
+  if (flyRegistersNumbers) return null;
+  return `phone_number_id ${phoneNumberId} is connected through ${label}` +
+    (registrationNote ? `, ${registrationNote}` : '; Fly registers only numbers connected directly to Meta.');
 }
 
 /**

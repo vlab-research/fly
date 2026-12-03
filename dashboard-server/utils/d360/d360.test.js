@@ -6,8 +6,9 @@ const chai = require('chai');
 chai.should();
 
 const {
-  normaliseResponse, parseIdentity, buildWebhookConfig, webhookToken, buildAccountDetails,
+  normaliseResponse, parseIdentity, buildWebhookConfig, buildAccountDetails,
 } = require('./d360.core');
+const { webhookToken } = require('../provider-webhook');
 const { makeD360Client } = require('./d360.util');
 const { accountProvider, accountKey } = require('../providers');
 

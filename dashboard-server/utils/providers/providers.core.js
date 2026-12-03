@@ -4,7 +4,7 @@
  * Which API a messaging account is reached through. The provider belongs to
  * the account (credentials.details.provider), not to the platform: a Turn or
  * 360dialog number is still a `whatsapp_business` row. See
- * planning/provider-scaling.md, "Where providers live".
+ * documentation/turn-whatsapp.md, "The account".
  */
 
 const PROVIDERS = Object.freeze({
@@ -13,11 +13,46 @@ const PROVIDERS = Object.freeze({
   D360: '360dialog',
 });
 
-const LABELS = {
-  [PROVIDERS.META]: 'Meta',
-  [PROVIDERS.TURN]: 'Turn',
-  [PROVIDERS.D360]: '360dialog',
-};
+/*
+ * What Fly can do with a number on each provider. Callers look a provider up
+ * here rather than branching on its name, so a new provider is one entry.
+ *
+ *   health    which health reader answers for it ('graph', 'd360'), or null
+ *   templates which template API manages its templates ('graph', 'd360'), or null
+ *   flyRegistersNumbers  whether Fly registers its numbers with the Cloud API;
+ *             a partner provider registers its own numbers
+ *   unreportedHealthFields  health fields its reader does not return
+ *   healthNote / notRegisteredHint / registrationNote  operator advice
+ */
+const CAPABILITIES = Object.freeze({
+  [PROVIDERS.META]: {
+    label: 'Meta',
+    health: 'graph',
+    templates: 'graph',
+    flyRegistersNumbers: true,
+    unreportedHealthFields: [],
+  },
+  [PROVIDERS.D360]: {
+    label: '360dialog',
+    health: 'd360',
+    templates: 'd360',
+    flyRegistersNumbers: false,
+    unreportedHealthFields: ['throughput'],
+    notRegisteredHint: 'Error 141000: this number is not registered with the WhatsApp Cloud API. 360dialog registers ' +
+      'its numbers during onboarding, so finish the number\'s setup in the 360dialog Hub.',
+    registrationNote: 'which registers the number itself during onboarding; Fly does not register it with Meta. ' +
+      'Check it with get_whatsapp_health and finish any setup in the 360dialog Hub.',
+  },
+  [PROVIDERS.TURN]: {
+    label: 'Turn',
+    health: null,
+    templates: null,
+    flyRegistersNumbers: false,
+    unreportedHealthFields: [],
+    healthNote: 'Turn has no health API, so Fly cannot read this number\'s health; check it in Turn',
+    registrationNote: 'which registers the number itself; Fly does not register Turn numbers with Meta.',
+  },
+});
 
 /**
  * Absent or empty means Meta, which is every account that predates the field.
@@ -59,7 +94,26 @@ function isKnownProvider(provider) {
 }
 
 function providerLabel(provider) {
-  return LABELS[provider] || `an unknown provider ("${provider}")`;
+  return isKnownProvider(provider) ? CAPABILITIES[provider].label : `an unknown provider ("${provider}")`;
 }
 
-module.exports = { PROVIDERS, accountProvider, accountKey, isKnownProvider, providerLabel };
+/**
+ * The provider's CAPABILITIES entry. An unknown provider can do nothing, so
+ * no call is ever made with its credential.
+ *
+ * @param {string} provider - accountProvider's value
+ */
+function providerCapabilities(provider) {
+  if (isKnownProvider(provider)) return CAPABILITIES[provider];
+  return {
+    label: providerLabel(provider),
+    health: null,
+    templates: null,
+    flyRegistersNumbers: false,
+    unreportedHealthFields: [],
+  };
+}
+
+module.exports = {
+  PROVIDERS, CAPABILITIES, accountProvider, accountKey, isKnownProvider, providerLabel, providerCapabilities,
+};
