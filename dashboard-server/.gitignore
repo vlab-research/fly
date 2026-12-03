@@ -60,6 +60,7 @@ typings/
 .env-*
 !.env-example
 !.env-dev-example
+!.env-provider-webhook-example
 
 # next.js build output
 .next

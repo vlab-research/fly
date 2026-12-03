@@ -799,6 +799,25 @@ dashboard:
     - name: ALERTMANAGER_URL
       value: 'http://alertmanager-operated.monitoring:9093'
 
+    # ---- WhatsApp providers (documentation/360dialog-dashboard.md) --
+    # 360dialog's Messaging API, for whatsapp_business rows with
+    # details.provider "360dialog"; each number's key is in credentials.
+    - name: D360_BASE_URL
+      value: 'https://waba-v2.360dialog.io'
+    # Where a connected 360dialog number's webhook points: hermes' public origin
+    # (hermes serves POST /360dialog/<phone_number_id>). The token key must be
+    # the one hermes derives X-Vlab-Webhook-Token from; it lives in the
+    # `provider-webhook` secret (dashboard-server/.env-provider-webhook-example).
+    # Unset, the 360dialog connect form answers 503 and nothing else changes.
+    - name: PROVIDER_WEBHOOK_BASE_URL
+      value: 'https://fly-botserver.vlab.digital'
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
+      valueFrom:
+        secretKeyRef:
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
+          optional: true
+
     # ---- Media object storage (planning/media-abstraction.md §4.7) -----------
   # The two S3 credentials are NOT here and must never be: they live in the
   # `dashboard-media` secret, applied by devops/secrets.sh from the gitignored
