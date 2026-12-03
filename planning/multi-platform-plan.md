@@ -597,6 +597,23 @@ predictable from staging or from the docs.
   `[NO_CONVERSATION] /synthetic missing [platform] from phase2-gate-check`. Nothing
   was produced.
 
+  **2.2 DONE — vprod applied 2026-12-03 16:12:45 UTC**, helm revision 703 (PR #245),
+  then `kubectl rollout restart deployment/gbv-hermes`, rolled out 16:13:04. The pods'
+  env reads `SYNTHETIC_REQUIRE_CONVERSATION=true`. Monitored 30 minutes:
+
+  | check | result |
+  |---|---|
+  | render diff before the upgrade | only `gbv-hermes` `SYNTHETIC_REQUIRE_CONVERSATION` `'false'` → `'true'` |
+  | `[INCOMPLETE_CONVERSATION]` on the old pods, immediately before | 0 |
+  | `[NO_CONVERSATION]` (= rejected events) on the 3 new pods | **0** at every 3-minute check to 16:40, and at 16:45 |
+  | pod restarts | 0 |
+  | synthetic events archived in `messages`, 16:13 → ~16:46 | `machine_report` 3,070; moviehouse 216; dinersclub `payment:*` 15; linksniffer `linksniffer:click` 6; dean `redo` 20. The 30 minutes before carried the same mix at similar rates |
+
+  Not observed inside the window: exodus `bailout` and dean `timeout`/`follow_up`. Both
+  are scheduled and did not fire in those 33 minutes; their 7-day traffic above is fully
+  stamped. **First thing to check if either looks quiet later:** `[NO_CONVERSATION]` in
+  the hermes pods. hermes is not in Loki, so those lines live only as long as the pods do.
+
 ## Phase 3 · Remove the scaffolding — ~1 week
 
 **Readiness check and runbook (2026-12-03): `planning/multi-platform-phase3-execution.md`.** It recommends doing 3.2 before 3.1, and finds the REMOVAL GATE is a ~164 GiB scan that can be run sliced `AS OF SYSTEM TIME` in ~55 min, not 399 GiB.
