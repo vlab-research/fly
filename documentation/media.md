@@ -202,6 +202,15 @@ link sends, on Turn it means ERROR until the reconciler, which ranks
 credentials row is written, has re-uploaded. Each affected conversation needs
 one dean retry.
 
+**Known gap: `keepMoving` media on a handle-only provider.** When an image
+field has `keepMoving: true`, replybot sends the image and the next question
+as separate commands. If the image misses, its ERROR is overwritten when the
+next question's send echo moves the conversation to QOUT, so dean never
+retries it and the participant simply does not see the image. Only media that
+is the conversation's last send before waiting (no `keepMoving`) gets the
+ERROR → reconcile → retry path. Mitigation today: connect a Turn number and
+let the reconcile finish before media surveys go live on it.
+
 Out of scope: third-party URLs on a handle-only provider (they always miss:
 ERROR `MEDIA_NOT_IN_LIBRARY`, not retried) and assets owned by another researcher than the number's
 owner.

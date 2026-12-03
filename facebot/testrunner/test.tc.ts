@@ -1399,8 +1399,9 @@ describe('Test Bot flow Survey Integration Testing', () => {
       return rows[0];
     }
 
-    // The question after the image (keepMoving) is its own command and still
-    // goes out; what must not go out is the image.
+    // The image fields wait for a reply (no keepMoving), so the image is the
+    // conversation's last send and its ERROR stands until dean retries it. With
+    // keepMoving the next message's echo would move the state on first.
     async function drainSent(conv: Conversation): Promise<any[]> {
       const sent: any[] = [];
       for (;;) {
@@ -1424,7 +1425,10 @@ describe('Test Bot flow Survey Integration Testing', () => {
     async function retryAndReceiveImage(conv: Conversation): Promise<any> {
       await triggerDean(stack.network, stack.deanImage, stack.deanEnv, 'errored');
       for (let i = 0; i < 3; i++) {
-        const env = await receiveSentEnvelope(conv);
+        const env = await receiveSentEnvelope(conv).catch(async (e: Error) => {
+          const s = await getState(chatbase, conv.userId, WA_TURN);
+          throw new Error(`${e.message}\nstate after retry: ${JSON.stringify({ current_state: s && s.current_state, json: s && s.state_json })}`);
+        });
         env.provider.should.equal('turn');
         env.accountId.should.equal(WA_TURN);
         if (env.data.type === 'image') {
@@ -1444,10 +1448,10 @@ describe('Test Bot flow Survey Integration Testing', () => {
       await expectMediaError(conv);
 
       await putAssetBytes(stack, MEDIA_ASSET_TURN_MISS, bytes, 'image/png');
-      await reconcileAccount(stack, WA_TURN);
+      const log = await reconcileAccount(stack, WA_TURN);
 
       const upload = await turnUploadOf(bytes);
-      (upload !== undefined).should.equal(true, 'no Turn upload of the asset bytes');
+      (upload !== undefined).should.equal(true, `no Turn upload of the asset bytes; reconciler said:\n${log}`);
       upload.accountId.should.equal(WA_TURN);
       upload.encoding.should.equal('multipart');
       upload.type.should.equal('image/png');
@@ -1470,10 +1474,10 @@ describe('Test Bot flow Survey Integration Testing', () => {
       await expectMediaError(conv);
 
       await putAssetBytes(stack, MEDIA_ASSET_TURN_META, bytes, 'image/png');
-      await reconcileAccount(stack, WA_TURN);
+      const log = await reconcileAccount(stack, WA_TURN);
 
       const upload = await turnUploadOf(bytes);
-      (upload !== undefined).should.equal(true, 'no Turn upload of the asset bytes');
+      (upload !== undefined).should.equal(true, `no Turn upload of the asset bytes; reconciler said:\n${log}`);
       const handle = await handleOn(MEDIA_ASSET_TURN_META, WA_TURN);
       handle.provider.should.equal('turn');
       handle.platform_media_id.should.equal(upload.id);

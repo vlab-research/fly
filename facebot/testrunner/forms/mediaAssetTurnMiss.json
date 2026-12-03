@@ -36,7 +36,7 @@
       "properties": {
         "hide_marks": false,
         "button_text": "Continue",
-        "description": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"image\",\"url\":\"https://media.vlab.digital/a/44444444-4444-4444-8444-444444444444/turn-miss.png\"},\"keepMoving\":true}"
+        "description": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"image\",\"url\":\"https://media.vlab.digital/a/44444444-4444-4444-8444-444444444444/turn-miss.png\"}}"
       },
       "type": "statement"
     },

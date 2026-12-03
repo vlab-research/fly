@@ -537,7 +537,9 @@ export async function startStack(): Promise<Stack> {
   const s3 = await new GenericContainer('chrislusf/seaweedfs:4.56')
     .withNetwork(network)
     .withNetworkAliases('s3')
-    .withCommand(['server', '-s3', '-s3.port=9000', '-dir=/data'])
+    // Bind every interface: the default binds only the address seaweed detects
+    // at startup, which other containers on the network could not reach.
+    .withCommand(['server', '-s3', '-s3.port=9000', '-dir=/data', '-ip.bind=0.0.0.0'])
     .withExposedPorts(9000)
     .withWaitStrategy(Wait.forListeningPorts())
     .withStartupTimeout(180000)

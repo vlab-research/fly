@@ -126,6 +126,11 @@ both are safe and the age-based rule needs no burst of uploads.)
   sent → ERROR → reconciler re-issues it through Turn (`provider_changed`) →
   retry sends the Turn id.
 - D360-10 covers 360dialog link-only. Each test needs exactly one dean retry.
+- Found while writing them: with `keepMoving` the miss's ERROR is overwritten by
+  the next question's echo (QOUT), so dean never retries and the image is
+  silently skipped. Turn-7/8 use image fields without `keepMoving`. Needs a
+  decision (replybot: keep ERROR sticky over echoes of later messages, or have
+  message-worker hold the batch). Recorded in `documentation/media.md` §6.
 
 ## Needs live verification
 

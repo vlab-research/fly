@@ -36,7 +36,7 @@
       "properties": {
         "hide_marks": false,
         "button_text": "Continue",
-        "description": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"image\",\"url\":\"https://media.vlab.digital/a/55555555-5555-4555-8555-555555555555/turn-meta.png\"},\"keepMoving\":true}"
+        "description": "{\"type\":\"attachment\",\"attachment\":{\"type\":\"image\",\"url\":\"https://media.vlab.digital/a/55555555-5555-4555-8555-555555555555/turn-meta.png\"}}"
       },
       "type": "statement"
     },
