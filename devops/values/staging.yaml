@@ -640,7 +640,7 @@ dashboard:
     # `provider-webhook` secret (dashboard-server/.env-provider-webhook-example).
     # Unset, the 360dialog connect form answers 503 and nothing else changes.
     - name: PROVIDER_WEBHOOK_BASE_URL
-      value: 'https://staging.fly-botserver.vlab.digital'
+      value: 'https://staging.fly-providers.vlab.digital'
     - name: PROVIDER_WEBHOOK_TOKEN_KEY
       valueFrom:
         secretKeyRef:
@@ -801,15 +801,28 @@ hermes:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       kubernetes.io/ingress.class: nginx
+    # Partner-provider webhooks (Turn, 360dialog) get their own host, carrying
+    # only their routes, so they can move to a separate hermes release without
+    # every connected number's webhook URL changing. PROVIDER_WEBHOOK_BASE_URL
+    # (dashboard) names this host.
     hosts:
       - host: staging.fly-botserver.vlab.digital
         paths:
           - path: '/'
             pathType: Prefix
+      - host: staging.fly-providers.vlab.digital
+        paths:
+          - path: '/turn'
+            pathType: Prefix
+          - path: '/360dialog'
+            pathType: Prefix
     tls:
       - secretName: gbv-botserver-cert
         hosts:
           - staging.fly-botserver.vlab.digital
+      - secretName: staging-fly-providers-cert
+        hosts:
+          - staging.fly-providers.vlab.digital
 
   service:
     type: ClusterIP
