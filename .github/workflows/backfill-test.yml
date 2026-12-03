@@ -1,0 +1,48 @@
+name: backfill-test
+
+# devops/backfill rewrites chatroach.messages in production, so its suite runs
+# against a real CockroachDB built by `make test-db`. `devops/migrations/**`,
+# `devops/sql/**` and `devops/Makefile` are triggers because the schema and the
+# extraction rule live there, outside the module.
+on:
+  pull_request:
+    paths:
+      - 'devops/backfill/**'
+      - 'devops/sql/**'
+      - 'devops/migrations/**'
+      - 'devops/Makefile'
+      - '.github/workflows/backfill-test.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'devops/backfill/**'
+      - 'devops/sql/**'
+      - 'devops/migrations/**'
+      - 'devops/Makefile'
+      - '.github/workflows/backfill-test.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: devops/backfill
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: devops/backfill/go.mod
+      - name: Start test database
+        run: make -C .. test-db
+      - name: Vet
+        run: go vet ./...
+      - name: Run tests
+        env:
+          TEST_DATABASE_URL: postgres://root@localhost:5433/chatroach?sslmode=disable
+        # The integration tests skip when no database answers. In CI one must,
+        # so a skip is a failure here. `shell: bash` adds pipefail, so a failing
+        # `go test` is not masked by tee.
+        shell: bash
+        run: |
+          go test -count=1 -v ./... | tee test.log
+          ! grep -q -- '--- SKIP' test.log

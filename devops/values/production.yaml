@@ -252,7 +252,7 @@ versionMediaProxy: &vmediaproxy v0.0.1
 # One-shot, not a service: the Phase 1.5 messages backfill
 # (planning/backfill-in-cluster-job.md). Kept here anyway so its image is
 # pinned and reviewable exactly like every other image this file deploys.
-versionBackfill: &vbackfill v0.1.0
+versionBackfill: &vbackfill v0.2.0
 
 # Kafka consumer-group lag/health alerting is NOT defined here anymore. The
 # Kafka cluster, Prometheus and kminion are singletons shared by prod+staging,
@@ -1570,6 +1570,17 @@ messagesBackfill:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+# Phase 3.2 sentinel pass: devops/backfill --mode=sentinel. Defaults and the
+# meaning of each key are in devops/vlab/values.yaml; the runbook is
+# planning/multi-platform-phase3-execution.md. Off except for the run in hand.
+messagesSentinel:
+  enabled: false
+  dryRun: true
+  image:
+    repository: ghcr.io/vlab-research/backfill
+    tag: *vbackfill
+  cursorKey: ""
 
 cockroachdb:
   image:

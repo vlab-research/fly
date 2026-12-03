@@ -122,3 +122,37 @@ messagesBackfill:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+# Phase 3.2: devops/backfill --mode=sentinel, rendered by
+# templates/messages-sentinel-job.yaml. One-shot like messagesBackfill above:
+# off everywhere except for the run in hand, then off again. Runbook:
+# planning/multi-platform-phase3-execution.md.
+messagesSentinel:
+  enabled: false
+  # true counts only (migration 26's REMOVAL GATE); false writes.
+  dryRun: true
+  image:
+    repository: ghcr.io/vlab-research/backfill
+    tag: v0.2.0
+    pullPolicy: IfNotPresent
+  # REQUIRED, and a new one per run. It names the Job and the progress row in
+  # chatroach.backfill_cursor; a dry run and a live run refuse each other's key.
+  cursorKey: ""
+  # 1024 slices of 2^54 hsh values: ~115k rows, ~160 MB per slice on production.
+  slices: 1024
+  writeBatch: 100
+  # Reads are AS OF SYSTEM TIME, so they take no locks and never conflict with
+  # scribble. The UPDATE re-checks `account_id IS NULL`, so staleness is safe.
+  asOf: "-30s"
+  # 0 runs every slice. A small number bounds a first measuring run.
+  maxSlices: 0
+  statementTimeout: "10m"
+  backoffLimit: 3
+  activeDeadlineSeconds: ~
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

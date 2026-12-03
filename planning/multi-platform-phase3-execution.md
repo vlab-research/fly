@@ -331,6 +331,28 @@ Estimate: about 1.5 days to build, with tests in the existing style
 (`backfill_test.go`, `integration_test.go`). The integration suite runs against
 the pre-NOT NULL schema (§2.6).
 
+**As built (PR #243, image `backfill-v0.2.0`).** The design above, with these
+differences. The full description is in `devops/backfill/README.md`, "`--mode=sentinel`".
+
+- **No `--parallel`.** Serial is ~55 min on production, inside one off-peak
+  window, and a single contiguous position keeps the cursor trivially correct.
+- **Counts persist with the position**, as extra rows `<key>#<name>` in
+  `backfill_cursor`, written in one UPSERT. No schema change. A dry run records
+  progress too, which is what makes the gate resumable. A live run refuses a dry
+  run's key and the reverse.
+- **The Job is named after its key** (`gbv-messages-sentinel-<cursorKey>`), so
+  each run is its own Job and a key change replaces the previous Job instead of
+  failing on an immutable spec. Both Jobs render from `templates/_backfill-job.tpl`.
+- **Migration 39 is `devops/migrations/gated/39-messages-account-not-null.sql`**,
+  not top-level. Every test database is built from the top-level glob, and the
+  five suites in §2.6 would break. It moves up with 3.1; applying it to a
+  cluster does not wait for the move.
+- **`''` rows are not free to write.** `messages` has no column families, so
+  setting `account_id` rewrites the whole row, `content` included, into both
+  indexes, and the old version is kept for `gc.ttlseconds`. On vstag the 8,791
+  NULL rows held 1.39 GB of `content` (avg ~158 KB). Size production's before
+  the live run (runbook step P2).
+
 ### 4.3 3.1 code (prepared now, deployed at step 8)
 
 - Remove `OR m.account_id IS NULL` from `chatbase.js:85` and its TEMPORARY
@@ -374,6 +396,73 @@ end-to-end**, consistent with the plan's "~1 week" plus rehearsal.
 
 **#237 interaction:** do not interleave its 38a–d with steps 4–6. If its
 layout A is chosen, it goes after step 6.
+
+### 5.1 Production runbook for 3.2: dry run → sentinel → dry run → migration 39
+
+This expands steps 4–7. **Do not start without the main session's go-ahead.**
+Every step runs **off-peak, 00:00–03:00 UTC**. Kube context is always
+`gke_toixotoixo_europe-west1-b_toixo` (helm: `--kube-context`).
+
+**Before every `helm upgrade`.** Other agents deploy to the same release. Fetch
+and rebase onto `origin/main`. Merge the values change to `main` first. Then
+render the diff against the live release and confirm that the only change is
+the sentinel Job:
+
+```bash
+helm --kube-context gke_toixotoixo_europe-west1-b_toixo -n vprod get manifest gbv > /tmp/live.yaml
+helm template gbv devops/vlab -f devops/values/production.yaml -n vprod > /tmp/new.yaml
+diff <(grep -v '^\s*#' /tmp/live.yaml) <(grep -v '^\s*#' /tmp/new.yaml)
+```
+
+If anything else differs, stop. If it is someone else's unreleased change,
+coordinate before applying.
+
+**Preconditions, checked on the night:**
+- scribble's `''` fallback (§4.1) has been live in vprod for at least 24 h.
+- No CRDB node event in the last 24 h. All 4 pods are Running with flat restarts.
+- No schema job is running on `messages` (`SHOW JOBS`), and #237's 38a–d is not
+  in flight.
+- Each node has at least 30% free disk (`kubectl exec gbv-cockroachdb-N -- df -h /cockroach/cockroach-data`).
+
+| step | values change (`devops/values/production.yaml`, `messagesSentinel`) | expect | stop if |
+|---|---|---|---|
+| **P1 gate** | `enabled: true`, `dryRun: true`, `cursorKey: prod-gate-1` | ~55 min at ~3.2 s/slice. `null_found` ≈ 54,960. **`derived` = 0.** By shape: mostly `synthetic:external` (linksniffer clicks) | a slice takes > 60 s, a CRDB restart, or p99 SQL latency on the dashboards visibly up |
+| **P2 size it** | none: one read-only query, `SELECT count(*), sum(length(content)) FROM chatroach.messages AS OF SYSTEM TIME '-30s' WHERE account_id IS NULL` (an indexed scan is not available, so run it only if P1's per-slice timings were comfortable; otherwise extrapolate from staging's ~158 KB/row) | the bytes P3 rewrites, ×2 for the two indexes, divided by the store's compression ratio (`livebytes / capacity.used`). Kept for 25 h (`gc.ttlseconds` 90000) | that estimate exceeds 25% of the free disk on any node |
+| review | none | **a human reads P1's summary.** If `derived` > 0, those rows get their derived account (D4); the `DERIVED` lines list them | — |
+| **P3 sentinel** | `dryRun: false`, `cursorKey: prod-sentinel-1` | ~1 h, dominated by reads. `written` = P1's `null_found` (± rows that arrived since) | a write error, a CRDB restart (it resumes by itself, `backoffLimit: 3`; check the cursor afterwards), or disk falling below 25% free |
+| **P4 gate again** | `dryRun: true`, `cursorKey: prod-gate-2` | ~55 min. **`null_found` = 0** | anything other than 0: do not apply 39. Find the rows from the `DERIVED`/per-slice lines, then rerun P3 under a new key |
+| **P5 migration 39** | none: `kubectl exec -i ... cockroach sql < devops/migrations/gated/39-messages-account-not-null.sql` | ~25–60 min validation scan. `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL` | `23502`: safe, the column stays nullable. Rerun P3 and P4 |
+| **P6 disarm** | `enabled: false` | the Job is pruned | — |
+
+P3 and P4 fit in one night. P5 can share it only if P4 finishes before ~02:00.
+
+**Capture the logs before each upgrade.** A new `cursorKey` prunes the previous
+run's Job, with its pods and their logs:
+
+```bash
+kubectl --context gke_toixotoixo_europe-west1-b_toixo -n vprod logs job/gbv-messages-sentinel-<key> \
+  > devops/backfill-logs/sentinel-<key>.log
+```
+
+Commit the logs. The stored summary survives in `chatroach.backfill_cursor`:
+re-arming a finished key prints it and exits.
+
+**Rollback.** P1, P2 and P4 write nothing. P3 only fills NULLs. Its `''` rows
+are identifiable (`account_id = ''`; no producer writes `''` before the scribble
+fallback, and that logs `MESSAGES_ACCOUNT_MISSING`), so they can be set back to
+NULL if that were ever needed. P5: `ALTER TABLE chatroach.messages ALTER COLUMN account_id DROP NOT NULL`.
+
+**Staging rehearsal: NOT YET RUN.** It is blocked on merging PR #243 and
+publishing `backfill-v0.2.0`. When it runs, use the same steps on vstag with keys
+`stag-gate-1`, `stag-sentinel-1` and `stag-gate-2`, and record the counts here.
+On vstag, measured read-only on 2026-12-03:
+
+- 8,791 NULL rows holding 1.39 GB of `content`.
+- 1.54 GB free on a 4.9 GB PVC.
+- Compression of ~6.7x (17.0 GB live in 2.55 GB).
+
+The live run should therefore add about 0.4 GB, held for 4 h. Watch `df` during
+the run.
 
 ---
 
