@@ -72,7 +72,10 @@ Current versions (as of 2026-02-08):
   to the container, and test that module. `StatesExplorer/healthNav.test.js` and
   `Media/format.test.js` both follow it
 - Test files: `containers/App/App.test.js` (smoke),
-  `containers/StatesExplorer/healthNav.test.js`, `containers/Media/format.test.js`
+  `containers/StatesExplorer/healthNav.test.js`, `containers/Media/format.test.js`,
+  `containers/WhatsAppEmbedded/embeddedSignup.test.js`,
+  `containers/WhatsApp360dialog/d360Connect.test.js`
+- Run one area without watch mode: `CI=true npx react-scripts test --watchAll=false src/containers/WhatsApp360dialog`
 - Coverage is otherwise low; containers themselves are untested
 
 ## Authentication
@@ -118,6 +121,10 @@ src/
 - **TopQuestionsReport** — question-level analytics
 - **DurationReport** — survey duration/timing analytics
 - **BailSystems** — bail-out monitoring (participants who abandon surveys)
+- **WhatsAppEmbedded** / **WhatsApp360dialog** — connecting a WhatsApp number:
+  Meta's Embedded Signup, or pasting a 360dialog API key
+  (`documentation/360dialog-dashboard.md`). Connected Accounts lists the two
+  kinds of `whatsapp_business` row under separate entries by `details.provider`
 - **Media** — the media library: upload a file, get a permanent URL to paste into a survey. See "Media library" below
 - **MessageTemplates** — creates/manages utility message templates per `(account_id, name, language)` for out-of-window sends, on **both** Messenger pages and WhatsApp numbers (`accounts.js` merges the two). Listed name-first, since a survey field names a template but not a platform, so one name is normally registered once per account with independent statuses. **Duplicate** (`/message-templates/new?duplicate=<id>`) pre-fills body and buttons from an existing registration so placeholder and button shape stays in agreement across accounts. See `documentation/utility-messages.md` (Messenger) and `documentation/whatsapp-templates.md` (WhatsApp, and the cross-platform model)
 - **Tickets** — support inbox UI (split list/detail layout with open/closed tabs, Markdown-rendered conversations via the shared `src/components/Markdown` component) backed entirely by Linear (no local storage); see `documentation/tickets.md`

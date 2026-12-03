@@ -499,10 +499,10 @@ Sizes are build effort including tests, assuming the Turn seam as it stands.
 | 2 | worker: `ProviderD360`, `d360.go`, shared 429 rule, lenient error decoding, `insufficient_balance`, media by link for 360dialog accounts; Go tests with `-race` | S (1–2 days) | yes |
 | 3 | facebot mock and e2e suite (below) | S–M (2 days) | yes |
 | 4 | IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the provider-move runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
-| 5 | dashboard: `fanOutHandles` skips non-Meta accounts; health via `/health_status`; register guard | S (1 day) | no, but before a second customer |
-| 6 | dashboard template CRUD for 360dialog | M (2–3 days) | no; the Hub works meanwhile |
+| 5 | dashboard: `fanOutHandles` skips non-Meta accounts; health via `/health_status`; register guard | S (1 day) | no, but before a second customer. **Built 2026-12-03 except `fanOutHandles`** (media files belong to the provider-media work) |
+| 6 | dashboard template CRUD for 360dialog | M (2–3 days) | no; the Hub works meanwhile. **Built 2026-12-03** |
 | 7 | media pre-upload through 360dialog `/media`: built as part of `planning/provider-media.md` §9, not separately | — | no |
-| 8 | self-serve connect: the route A "paste your key" form | M | no |
+| 8 | self-serve connect: the route A "paste your key" form | M | no. **Built 2026-12-03** |
 | 9 | partner webhooks into alerts (quality, violation, restriction) | — | not planned: route B only |
 
 ### Build notes (2026-12-03, phases 2 and 3 outbound)
@@ -743,6 +743,20 @@ one step:
   Turn branch merges.
 - 2026-12-03: The cutover runbook is now the provider-move runbook, which adds
   the media reconcile before the routing switch.
+- 2026-12-03 (build, phases 5/6/8): what is built is in
+  `documentation/360dialog-dashboard.md`. Choices made while building:
+  - The webhook token key is `PROVIDER_WEBHOOK_TOKEN_KEY` (provider-neutral,
+    per the entry above) in an optional `provider-webhook` secret, and
+    hermes' public origin is `PROVIDER_WEBHOOK_BASE_URL`. hermes must read the
+    same key value; its env name is hermes' to choose.
+  - The connect form refuses (409) a number already on Meta or Turn: a
+    provider move stays the runbook. Re-submitting on an existing 360dialog
+    row rotates the key and re-sets the webhook.
+  - Template status refresh for 360dialog reads `GET /message_templates/{id}`
+    per PENDING row; delete treats code 100 or HTTP 404 as already gone.
+  - Turn numbers fail clearly on health (error in the record), registration
+    (409) and templates (400); none reaches Graph with a Turn token.
+  - No MCP tool connects a number: nothing in MCP writes a credential.
 
 ## Doc gaps found (for the documentation pass)
 

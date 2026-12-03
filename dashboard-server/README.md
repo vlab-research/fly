@@ -257,6 +257,17 @@ API; `POST /whatsapp/register` (MCP `register_whatsapp_number`) does, storing th
 number's two-step PIN as a `whatsapp_registration_pin` credential that `GET
 /credentials` never returns. See `documentation/agent-api.md` §6.
 
+A `whatsapp_business` row may be reached through a provider instead of Meta
+(`details.provider`: `360dialog`, `turn`). `utils/providers` reads that field
+and `utils/d360` is 360dialog's Messaging API client (pure core plus a thin
+`node-fetch` shell, base URL from `D360_BASE_URL`). Health, registration and
+template CRUD dispatch on the provider, and a provider's key is never sent to
+Graph: Turn and unknown providers are refused with a clear error.
+`POST /whatsapp/360dialog/connect` connects a number from its 360dialog API key
+and sets its webhook to hermes, using `PROVIDER_WEBHOOK_BASE_URL` and
+`PROVIDER_WEBHOOK_TOKEN_KEY` (unset → `503`). Behaviour per surface:
+`documentation/360dialog-dashboard.md`.
+
 A messaging credential's `key` **is** the platform account id (`facebook_page` →
 page id, `whatsapp_business` → phone_number_id), and those ids are globally unique
 across messaging entities, so a token can be resolved from an account id alone
