@@ -86,8 +86,11 @@ type tokenCache struct {
 	entries map[string]*cacheEntry
 }
 
+// cacheEntry is an account, or the error a row that will not change gave (an
+// unknown provider), so such a row is not queried again on every send.
 type cacheEntry struct {
 	account   Account
+	err       error
 	expiresAt time.Time
 }
 
@@ -132,8 +135,8 @@ func (s *PostgresTokenStore) GetToken(ctx context.Context, platform, platformAcc
 func (s *PostgresTokenStore) GetAccount(ctx context.Context, platform, platformAccountID string) (Account, error) {
 	cacheKey := platform + ":" + platformAccountID
 
-	if account, ok := s.cache.get(cacheKey); ok {
-		return account, nil
+	if account, err, ok := s.cache.get(cacheKey); ok {
+		return account, err
 	}
 
 	var token, rawProvider string
@@ -170,11 +173,13 @@ func (s *PostgresTokenStore) GetAccount(ctx context.Context, platform, platformA
 
 	provider, err := ParseProvider(rawProvider)
 	if err != nil {
-		return Account{}, fmt.Errorf("account %s: %w", platformAccountID, err)
+		err = fmt.Errorf("account %s: %w", platformAccountID, err)
+		s.cache.set(cacheKey, Account{}, err, s.ttl)
+		return Account{}, err
 	}
 
 	account := Account{Token: token, Provider: provider}
-	s.cache.set(cacheKey, account, s.ttl)
+	s.cache.set(cacheKey, account, nil, s.ttl)
 	return account, nil
 }
 
@@ -186,28 +191,24 @@ func (s *PostgresTokenStore) Close() {
 }
 
 // Cache methods
-func (c *tokenCache) get(key string) (Account, bool) {
+func (c *tokenCache) get(key string) (Account, error, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	entry, ok := c.entries[key]
-	if !ok {
-		return Account{}, false
+	if !ok || time.Now().After(entry.expiresAt) {
+		return Account{}, nil, false
 	}
-
-	if time.Now().After(entry.expiresAt) {
-		return Account{}, false
-	}
-
-	return entry.account, true
+	return entry.account, entry.err, true
 }
 
-func (c *tokenCache) set(key string, account Account, ttl time.Duration) {
+func (c *tokenCache) set(key string, account Account, err error, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.entries[key] = &cacheEntry{
 		account:   account,
+		err:       err,
 		expiresAt: time.Now().Add(ttl),
 	}
 }

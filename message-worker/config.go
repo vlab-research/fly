@@ -41,16 +41,11 @@ type Config struct {
 	FacebookGraphURL string // For Messenger/Instagram (e.g., "https://graph.facebook.com/v18.0" or "http://gbv-facebot")
 	WhatsAppGraphURL string // WhatsApp Cloud API base (e.g., "https://graph.facebook.com/v18.0" or a mock)
 
-	// Turn.io, for WhatsApp accounts whose credentials carry provider "turn".
-	// TurnRatePerMinute paces each Turn number, per replica; see pacer.go.
-	TurnBaseURL       string
-	TurnRatePerMinute int
-
-	// 360dialog, for WhatsApp accounts whose credentials carry provider
-	// "360dialog". D360RatePerMinute paces each 360dialog number, per replica;
-	// zero (the default) leaves them unpaced.
-	D360BaseURL       string
-	D360RatePerMinute int
+	// Partner WhatsApp providers (Turn, 360dialog), for accounts whose
+	// credentials name one: <PREFIX>_BASE_URL and <PREFIX>_RATE_PER_MINUTE,
+	// prefixes and defaults in waProviders. The rate paces each number, per
+	// replica (pacer.go).
+	Providers map[Provider]ProviderConfig
 
 	// Legacy config (kept for backwards compatibility but not used)
 	MessengerURL    string
@@ -112,16 +107,6 @@ func LoadConfigFromEnv() (*Config, error) {
 		// WhatsApp Cloud API URL (defaults to the Graph API; overridden to a mock in tests)
 		WhatsAppGraphURL: getEnvOrDefault("WHATSAPP_GRAPH_URL", "https://graph.facebook.com/v18.0"),
 
-		// Turn's documented default limit is 60 calls/min per number.
-		TurnBaseURL:       getEnvOrDefault("TURN_BASE_URL", DefaultTurnBaseURL),
-		TurnRatePerMinute: getEnvAsInt("TURN_RATE_PER_MINUTE", 60),
-
-		// 360dialog allows 80 msg/s per number by default, the same as the
-		// Cloud API, which this worker does not pace either; its 429s are
-		// retried after Retry-After.
-		D360BaseURL:       getEnvOrDefault("D360_BASE_URL", DefaultD360BaseURL),
-		D360RatePerMinute: getEnvAsInt("D360_RATE_PER_MINUTE", 0),
-
 		// Legacy config (kept for backwards compatibility)
 		MessengerURL:    os.Getenv("MESSENGER_URL"),
 		MessengerAPIKey: os.Getenv("MESSENGER_API_KEY"),
@@ -159,17 +144,35 @@ func LoadConfigFromEnv() (*Config, error) {
 	}
 	config.MediaProviders = providers
 
-	if config.TurnRatePerMinute <= 0 {
-		return nil, fmt.Errorf("TURN_RATE_PER_MINUTE must be a positive integer, got %q",
-			os.Getenv("TURN_RATE_PER_MINUTE"))
-	}
-
-	if config.D360RatePerMinute < 0 {
-		return nil, fmt.Errorf("D360_RATE_PER_MINUTE must be zero (unpaced) or a positive integer, got %q",
-			os.Getenv("D360_RATE_PER_MINUTE"))
+	if config.Providers, err = loadProviderConfigs(); err != nil {
+		return nil, err
 	}
 
 	return config, nil
+}
+
+// loadProviderConfigs reads each partner provider's base URL and rate.
+func loadProviderConfigs() (map[Provider]ProviderConfig, error) {
+	configs := map[Provider]ProviderConfig{}
+	for name, p := range waProviders {
+		if p.envPrefix == "" {
+			continue
+		}
+		rateVar := p.envPrefix + "_RATE_PER_MINUTE"
+		cfg := ProviderConfig{
+			BaseURL:       getEnvOrDefault(p.envPrefix+"_BASE_URL", p.defaultBaseURL),
+			RatePerMinute: getEnvAsInt(rateVar, p.defaultRate),
+		}
+		if cfg.RatePerMinute < 0 || (p.mustPace && cfg.RatePerMinute == 0) {
+			want := "zero (unpaced) or a positive integer"
+			if p.mustPace {
+				want = "a positive integer"
+			}
+			return nil, fmt.Errorf("%s must be %s, got %q", rateVar, want, os.Getenv(rateVar))
+		}
+		configs[name] = cfg
+	}
+	return configs, nil
 }
 
 func getEnvOrDefault(key, defaultValue string) string {

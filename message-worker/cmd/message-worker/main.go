@@ -119,16 +119,12 @@ func main() {
 	// Create WhatsApp client (real Cloud API HTTP client)
 	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore).
 		WithRetryCodes(config.WhatsAppRetryCodes).
-		WithTurn(config.TurnBaseURL, config.TurnRatePerMinute).
-		WithD360(config.D360BaseURL, config.D360RatePerMinute)
+		WithProviders(config.Providers)
 	clients[types.PlatformWhatsApp] = whatsappClient
 	logger.Info("registered WhatsApp client",
 		zap.String("url", config.WhatsAppGraphURL),
 		zap.Ints("retry_codes", config.WhatsAppRetryCodes),
-		zap.String("turn_base_url", config.TurnBaseURL),
-		zap.Int("turn_rate_per_minute", config.TurnRatePerMinute),
-		zap.String("d360_base_url", config.D360BaseURL),
-		zap.Int("d360_rate_per_minute", config.D360RatePerMinute))
+		zap.Any("providers", config.Providers))
 
 	// Create stub clients for platforms not yet implemented
 	clients[types.PlatformInstagram] = messageworker.NewInstagramClient()
@@ -237,10 +233,11 @@ func main() {
 		// still commits — log the failure rather than claiming success.
 		var handledErr *messageworker.HandledError
 		if errors.As(err, &handledErr) {
-			// An exhausted 360dialog balance stops every send on that number
-			// until a person tops it up, so it is raised above a warning.
+			// An account-level failure stops every send on that number until a
+			// person acts, so it is raised above a warning.
 			log := logger.Warn
-			if errors.Is(err, messageworker.ErrD360InsufficientBalance) {
+			var accountErr *messageworker.AccountError
+			if errors.As(err, &accountErr) {
 				log = logger.Error
 			}
 			log("command send failed but handled/reported",
