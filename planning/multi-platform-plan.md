@@ -100,6 +100,8 @@ SELECT coalesce(platform,'NULL'), count(*) FROM states
  WHERE updated > now() - INTERVAL '7 days' GROUP BY 1;
 ```
 
+**Update 2026-12-03:** the split has reversed again. In the last 7 days it was messenger 32,096 / whatsapp 184 / NULL 9. WhatsApp traffic is bursty and campaign-driven, so both figures are snapshots. See `planning/multi-platform-phase3-execution.md` §2.7.
+
 **WhatsApp is the dominant transport.** Anywhere below that reasons from "WhatsApp
 is test-only" — 2.1 in particular — is reasoning from a dead premise. The moment
 was knowable and nobody was watching for it; see the WhatsApp launch checklist
@@ -535,6 +537,8 @@ predictable from staging or from the docs.
   first half is true.
 
 ## Phase 3 · Remove the scaffolding — ~1 week
+
+**Readiness check and runbook (2026-12-03): `planning/multi-platform-phase3-execution.md`.** It recommends doing 3.2 before 3.1, and finds the REMOVAL GATE is a ~164 GiB scan that can be run sliced `AS OF SYSTEM TIME` in ~55 min, not 399 GiB.
 
 - **3.1 Drop `OR account_id IS NULL`** from `chatbase.get()`. Gate: the REMOVAL GATE
   query at the foot of migration 26 returns 0. Delete B8-5a and B8-6 and tighten

@@ -1,0 +1,389 @@
+# Phase 3 execution plan: `messages.account_id` NOT NULL, then drop `OR account_id IS NULL`
+
+<!-- Search aliases: phase 3, phase3, 3.1, 3.2, 3.4, sentinel pass, removal gate,
+     account_id NOT NULL, drop OR account_id IS NULL, remove the scaffolding. -->
+
+**Status 2026-12-03: plan only. Nothing here has been applied anywhere.**
+Every number below was measured read-only on `vprod` / `vstag` on 2026-12-03
+unless it carries another date. `planning/multi-platform-plan.md` stays
+authoritative for phase order. This file is the readiness check and runbook for
+its Phase 3. The 3.2 spec it builds on is `planning/messages-account-not-null-todo.md`.
+
+---
+
+## 1. Verdict
+
+**Phase 3 can start now, but not by flipping anything.** The data condition
+Phase 3 needs already holds in production. Three things do not exist yet, and
+they are the real prerequisites:
+
+1. **scribble must stop writing NULL** (§4.1). Today it writes NULL on purpose
+   when an event has no `account_id` (`scribble/message.go:17-30`, `scribble/account.go:31-42`,
+   pinned by `scribble/message_test.go:116-131`). Under NOT NULL, one such
+   event fails its whole batch. `scribble.go:33,38` then exits with
+   `log.Fatalf`, so `scribble-messages` crash-loops and archives nothing. This
+   code change has to ship **before** the NOT NULL migration.
+2. **A sentinel and gate tool.** It does not exist. §4.2 proposes it as a mode
+   of `devops/backfill`.
+3. **Four human decisions** (§3).
+
+**Phase 3 does not have to wait for Phase 2 to be flipped** (§2.1). Phase 2
+enforces a condition. That condition has measured true for at least two months.
+
+---
+
+## 2. Current state, measured
+
+### 2.1 Is Phase 3 gated on Phase 2?
+
+**Per the documents: only implicitly.** The phases are numbered in order, but
+`multi-platform-plan.md` § "Non-negotiable sequencing" lists no 2.x → 3.x
+edge. The only Phase 2 edge it names is 1.3 → 2.2.
+
+**Per the mechanism: Phase 3 needs "no producer emits an event without
+`account_id`". Phase 2 enforces that at the source.** The condition holds now:
+
+| signal | window | reading |
+|---|---|---|
+| `CHAT_EVENTS_ENVELOPE_MISSING` (message-worker, Loki) | weekly buckets, 2026-10-01 (Loki's floor) → 2026-12-03 | **0 in every week.** Sanity check: the same container logged 91,166 `error` lines in one day, so the filter itself works |
+| `CHAT_EVENTS_ENVELOPE_MISSING` (`kubectl logs`, current pods) | 24 h | 0 |
+| `CONVERSATION_TUPLE_MISSING` / `EVENT_PLATFORM_GUESSED` / `EVENT_ACCOUNT_MISSING` (replybot, Loki) | daily, 2026-11-27 → 12-03 | 0 on 6 of 7 days; the 12-01 query timed out (replybot logs ~33.7M lines/day) |
+| hermes `[INCOMPLETE_CONVERSATION]` (the 2.2 signal) | all logs of the 3 current pods, up since 2026-10-26 | **0.** hermes logs at `hermes=info` and wrote only 34–51 lines per pod in 38 days, so this history is complete |
+| new `messages` rows with NULL `account_id` | last 2 days, all 9,402 users whose `states.updated` is in that window | **0** (§2.2) |
+| `SHOW STATISTICS` `null_count` on `messages.account_id` | 2026-08-31 → 2026-11-21, while `row_count` grew 108.07M → 117.66M | **54,960, flat** |
+
+Live gate values: vprod `STRICT_EVENT_ENVELOPE=false` and
+`SYNTHETIC_REQUIRE_CONVERSATION=false`. vstag `STRICT_EVENT_ENVELOPE=true` and
+`SYNTHETIC_REQUIRE_CONVERSATION=false`. Read from the Deployments' env.
+
+⚠️ **hermes is not in Loki.** No `container="hermes"` label exists, so the
+2.2 signal survives only as long as the hermes pods live. That is a gap in
+`devops/LOGGING.md`'s coverage.
+
+### 2.2 NULL producers: none
+
+The NULL-writer check was a read-only, indexed, bounded query. It took the 9,402
+distinct `userid`s from `states` with `updated > now() - 2 days`. It then ran
+10 batched `SELECT count(*)` with `AS OF SYSTEM TIME '-10s'` on
+`messages@messages_userid_account_timestamp_idx` with
+`userid IN (...) AND account_id IS NULL AND timestamp > now() - 2 days`.
+EXPLAIN shows tight spans `/userid/NULL/<ts> - /userid/NULL`. No full scan, no
+writes. **Result: 0 rows.** For the first 1,000 users: 12,614 rows in the window,
+0 with `account_id = ''`, and 0 with NULL `platform`.
+
+**Is `null_count` exact?** CockroachDB's sampler counts NULLs over every row
+it scans, not only over the histogram sample. These are full collections:
+`partial_predicate` is NULL and `row_count` equals the table size. So 54,960
+is very likely exact as of 2026-11-21 07:22 UTC, though this is not proven. Flat
+across 9.6M new rows means no producer has written a NULL since the backfill.
+`platform` `null_count` is also flat, at 55,188,638.
+
+### 2.3 What the ~55k NULL rows are (sample, 1/64 of the keyspace)
+
+The sample was 16 read-only `AS OF SYSTEM TIME` primary-key range scans,
+`hsh ∈ [0, 2^58)` in slices of 2^54. It ran 2026-12-03 ~13:05 UTC, at peak, and
+took **3.24 s per slice**.
+
+| | |
+|---|---|
+| NULL rows found | 841 → ×64 ≈ **53,800** (agrees with 54,960) |
+| **derivable by the backfill rule (the REMOVAL GATE)** | **0 of 841** |
+| invalid JSON | 0 |
+| `synthetic` / `external` / `linksniffer:click` with `page: ""` | 839 |
+| `message_worker` `message_sent`, no page (2026-06-28, before the 2026-08-17 envelope fix) | 1 |
+| `synthetic` `moviehouse:play`, no page | 1 |
+| by year | 2021: 410, 2022: 430, 2026: 1 |
+| distinct users | 831 |
+| those users' `states` | END 539, BLOCKED 169, QOUT 94, WAIT_EXTERNAL_EVENT 23, ERROR 9, START 1. **None updated in the last 90 days**; newest 2026-07-06 |
+
+What this means for 3.1: `''` rows stop replaying under a strict
+`account_id = $2`. In the sample, every affected conversation is dormant. The 23
+`WAIT_EXTERNAL_EVENT` conversations from 2023 would lose a linksniffer click from
+their fold if they were ever refolded.
+
+### 2.4 Table and cost facts that replace stale numbers
+
+| fact | value | note |
+|---|---|---|
+| `messages` row count | 117,656,347 (stats 2026-11-21) | |
+| `primary` | 167,510 MB / 1,542 ranges | `SHOW RANGES ... WITH DETAILS` |
+| `messages_userid_account_timestamp_idx` (covering, stores `content`) | 167,676 MB / 1,418 ranges | |
+| REMOVAL GATE plan | `FULL SCAN` of the covering index (~164 GiB) | **not "399 GiB / 16,532 ranges".** That figure predates the range-size change and is stale |
+| full primary scan, observed | the `AUTO CREATE STATS` job on `messages`, 2026-11-21 06:57:37 → 07:22:05 = **24 min 28 s** | the cluster already absorbs a full scan of this table every 2–3 weeks |
+| sliced AOST read, observed | 3.24 s per 1/1024 of `hsh`, at peak | ≈ **55 min** for the whole keyspace, serial |
+| CRDB version | v24.1.28; `sql.defaults.statement_timeout` = 0 | |
+| CRDB pods | all 4 restarted 2026-11-29, 0 restarts since | |
+| vstag `messages` | 162,884 rows, **8,791 NULL `account_id` (5.4%)**, 5.8 GB per copy | a real rehearsal population |
+
+### 2.5 `SET NOT NULL` on v24.1.28 (local probe)
+
+This was probed on a throwaway local single node, v24.1.28. Nothing was run
+against a cluster.
+
+- It runs as a schema-change job. On failure it rolls back cleanly with
+  `23502 validation of column "account_id" NOT NULL failed on row: ...`, and the
+  column stays nullable.
+- **The validation query is
+  `SELECT <all cols> FROM [<table id> AS t] WHERE NOT (account_id IS NOT NULL) LIMIT _`**
+  (app `$ internal-validate check constraint`). It has no forced index. With
+  only today's indexes it plans as `messages@primary FULL SCAN (SOFT LIMIT)`. On
+  vprod that is ~164 GiB, comparable to the 24-minute stats scan.
+- While the job runs, writes are checked against a transient
+  `account_id_auto_not_null CHECK (account_id IS NOT NULL) NOT VALID`. A NULL
+  insert is rejected **during** validation, not only after it.
+- An insert that omits the column is also rejected (`23502`). There is no
+  default.
+- `DROP NOT NULL` is a fast job. It leaves no residue once it finishes.
+- **UNVERIFIED:** whether a partial index `... WHERE account_id IS NULL` would
+  make the planner serve the validation from an empty index instead of a full
+  scan. The probe ran out of local disk before it answered. Worth one test, but
+  a ~25–60 min off-peak scan is affordable anyway (§2.4).
+
+### 2.6 Every consumer of `messages.account_id`
+
+The whole repo was grepped for SQL touching `messages`.
+
+| consumer | reads `account_id`? | effect of `''` / NOT NULL |
+|---|---|---|
+| replybot `Chatbase.get()` `replybot/lib/chatbase/chatbase.js:82-86` | scoped: `account_id = $2 OR account_id IS NULL`; unscoped: no filter | `''` rows match neither branch of a scoped read, so they stop replaying (§2.3). Unscoped reads still see them |
+| replybot `Chatbase.put()` `chatbase.js:102` | inserts **without** `account_id` | only tests call it (`chatbase.test.js`). It fails under NOT NULL, so delete it or make it take an account |
+| replybot `lib/responses/debugger.js:29,37` (`SELECT *`), `pgstream.js:73` | no | none |
+| scribble `scribble/message.go` | **writes NULL when absent** | **the blocker, §4.1** |
+| `devops/backfill` | `WHERE account_id IS NULL` | becomes a no-op. Reused in §4.2 |
+| exporter full-messages export `exporter/exporter/exporter.py:733` | no (`userid, timestamp, content`) | none |
+| `event-exporter/export_synthetic_events.py:51` (offline script) | no | none |
+| dashboard-server, dean, exodus, dinersclub, linksniffer, formcentral, sql-exporter, grafana, alerts | **no reads of `messages` at all** | none |
+| message-worker `worker.go:275` | comment only | none |
+
+**Tests that insert NULL or omit `account_id`**, and break under the NOT NULL
+migration in the test DB:
+
+- `scribble/message_test.go:116-131`: asserts NULL. Rewrite it to assert `''`.
+- `devops/backfill/integration_test.go:123,530,561`: these tests are the
+  backfill's own contract. Either seed them before the migration, or apply
+  migrations up to 37 only in that suite.
+- `replybot/lib/chatbase/chatbase.test.js`: through `put()`.
+- `exporter/exporter/tests/test_export_snapshot_integration.py:67`.
+- `facebot/testrunner/test.tc.ts:1835` (`seedHistoricalArchivedEvent`, B8-5a
+  and B8-5b's first row) and B8-6 (`:2227-2264`). That test greps
+  `planning/conversation-identity-test-plan.md` for its marker and for the
+  literal `account_id IS NULL`.
+
+### 2.7 Other blockers and in-flight work
+
+- **Open incident (`planning/platform-guess-expiry.md`).** It is about
+  `states.platform` and Dean, not `messages.account_id`, so it does not block
+  Phase 3. Current readings: Dean Task B is **not merged**.
+  `dean/queries.go:107,121,136,151` still has 4 `COALESCE(platform, 'messenger')`
+  sites (Respondings, Errored, Blocked, Payments). v0.0.48/49 fixed follow-ups
+  only. Task E (block without pointer, #168) is merged. G3 "FIRED" husks:
+  whatsapp_business **198, newest 2026-11-04** (baseline 75 on 09-05), and none
+  in the 29 days since. 2,188 `INTERNAL getForm` ERROR rows: 1,949 are
+  NULL-platform `facebook_page` conversations with `md` intact, updated today.
+  That is a different population and is not investigated here. **Do not
+  schedule 3.1's replybot deploy on top of an incident deploy.** Both change how
+  conversations refold.
+- **WhatsApp launch checklist W1–W3.** Untouched by this plan. W3 is folded into
+  decision D1.
+- **The WhatsApp share has collapsed since the "90%" reading.** Measured with
+  `states.platform`, `updated` in the last 7 days: **messenger 32,096 /
+  whatsapp 184 / NULL 9.** The weekly series is bursty and campaign-driven. Week
+  of 08-31: WA 13,386. 11-09: WA 2,066. 11-16: 3. 11-23: 21. 11-30: 182.
+  Each row is bucketed by its *last* update, so earlier weeks undercount. **Both
+  "90%" and "0.6%" are snapshots.** WhatsApp is now an intermittent,
+  campaign-sized transport.
+- **PR #237 (`feature/messages-single-copy`)** rebuilds `messages`' storage.
+  Its published version keeps `account_id` out of the key and says it is
+  independent of 3.2. If the user picks its layout A (`account_id` in the PK),
+  3.2 is a hard prerequisite: `42P15`, a nullable column cannot enter a key.
+  Either way, #237 §"Do not run at the same time" forbids running its migrations
+  alongside the sentinel pass. If #237 lands first, the sentinel tool's walk
+  re-points from `hsh` slices to `userid` slices (#237 §6).
+- **Migration numbers.** 34 is taken by PR #202 and 38a–d by PR #237. Use the
+  next free number at merge time, suggested **39**.
+- **Other open PRs touching this area:** #191 (run migrations as an in-cluster
+  Job) would be the natural runner for the 3.2 migration if it merges first.
+  Nothing else open touches `messages`, `chatbase`, scribble or the envelope.
+
+---
+
+## 3. Decisions the human must make
+
+**All six decided by the user on 2026-12-03:**
+
+| # | decision |
+|---|---|
+| D1 | **Flip production `STRICT_EVENT_ENVELOPE` now** (option a), while WhatsApp traffic is low. Done as a Phase 2.1 change, separate from Phase 3. |
+| D2 | **Flip 2.2 `SYNTHETIC_REQUIRE_CONVERSATION` once moviehouse et al. are verified** to send the triple at their current deploys. Separate from Phase 3. |
+| D3 | **3.2 before 3.1.** A successful `SET NOT NULL` is 3.1's gate. |
+| D4 | **A NULL row the backfill rule can attribute gets the derived account**, counted and reported; the sentinel pass does not abort on it. |
+| D5 | **Accept (a):** the ~54k `''` rows stop replaying after 3.1. Their users are dormant. |
+| D6 | **scribble writes `''` plus a log tag** (`MESSAGES_ACCOUNT_MISSING`). |
+
+The analysis that led to each decision follows, unchanged.
+
+
+**D1 — 2.1 / W3: flip production `STRICT_EVENT_ENVELOPE`? Not required for
+Phase 3. Your call.**
+
+- The recorded "low risk because WhatsApp is test-only" premise died at 90%
+  (2026-09-03). The 90% has since also gone: WhatsApp is 184 of ~32,300
+  conversations in the last 7 days, but it bursts to thousands in a campaign
+  week.
+- The gate has never fired. `CHAT_EVENTS_ENVELOPE_MISSING` is 0 in every week
+  since 2026-10-01 (prod), and staging has run strict since 2026-08-22.
+- So flipping today changes nothing observable. The risk is a *future*
+  message-worker regression. With strict on, it stalls every WhatsApp survey
+  (echo dropped). With strict off, it archives an unattributed row and replays
+  from the wrong account set.
+- Options:
+  - **(a)** Flip now, while WhatsApp traffic is low. The blast radius is
+    smallest at the moment of flip.
+  - **(b)** Flip before the next WhatsApp campaign.
+  - **(c)** Leave it off, and rely on §4.1's archive-side fallback plus an alert
+    on the log tag.
+
+**D2 — 2.2 `SYNTHETIC_REQUIRE_CONVERSATION`. Also not required for Phase 3.**
+hermes logged 0 `[INCOMPLETE_CONVERSATION]` in 38 days. The precondition in
+`conversation-identity.md` §5.4 (moviehouse sends the triple) needs
+re-verifying at moviehouse's current deploy before a flip. It remains a presence
+gate, not a correctness gate (2.2's own warning).
+
+**D3 — The Phase 3 order: 3.2 before 3.1 (recommended).**
+
+- `multi-platform-plan.md` lists 3.1 first. `messages-account-not-null-todo.md`
+  step 5 says to remove the clause "only then", that is, after NOT NULL.
+- The test-plan's removal condition
+  (`conversation-identity-test-plan.md:75-81`) requires "zero NULL rows in every
+  environment". That is reachable only after 3.2's sentinel pass.
+- Done 3.2-first, `SET NOT NULL` succeeding **is** 3.1's gate. It is exact, and
+  it is enforced by the database.
+
+**D4 — What the sentinel pass does with a row the rule *can* derive.** The sample
+found 0 such rows. Recommended: write the derived value (exactly what the
+backfill would), count it and report it, rather than abort.
+
+**D5 — Should the `''` rows keep replaying?** After 3.1, the ~55k `''` rows drop
+out of scoped replay. The sample says every affected conversation is dormant.
+
+- Options:
+  - **(a)** Accept. Recommended: the docs' principle is "NULL/'' is the honest
+    answer".
+  - **(b)** Attribute a row to the account when its user has exactly one other
+    account. This is an inference, not a derivation, and the docs have argued
+    against it.
+  - **(c)** Keep `OR account_id = ''` in `get()`. This is not recommended: it
+    reintroduces exactly the cross-account leak 3.1 removes.
+
+**D6 — The scribble fallback shape (§4.1).** Write `''` plus a log tag
+(recommended). The alternatives are `''` with no tag, or a column `DEFAULT ''`.
+A default does not help scribble, which passes an explicit NULL, and it would
+mask any future writer that omits the column.
+
+---
+
+## 4. Work to build before anything is applied
+
+### 4.1 scribble: never write NULL `account_id`
+
+- `Message.AccountID` becomes a `string`. Absent is `''`. Log one greppable tag
+  per event, suggested `MESSAGES_ACCOUNT_MISSING`. Keep the invariant "a missing
+  identity must not fail the batch". The test changes from NULL to `''`.
+- `platform` stays nullable. Its NOT NULL is out of scope
+  (`multi-platform-plan.md` § Out of scope).
+- Ship it to vstag, then vprod (scribble v0.0.35), **before** step 6. Under
+  today's nullable schema it is harmless. NULL producers measure zero, so it
+  should write no `''` rows at all.
+
+### 4.2 `devops/backfill --mode=sentinel`: gate and sentinel in one resumable job
+
+**Yes, reuse `devops/backfill`**, but not its read-write batch loop. That loop
+cost 32.8 s per 20k-row batch because it rewrote every row. Here almost nothing
+is written. Per slice:
+
+1. **Read, without locks:** `AS OF SYSTEM TIME '-30s'`
+   `SELECT hsh, userid, (<account expr>), (<platform expr>) FROM chatroach.messages WHERE hsh >= $lo AND hsh < $hi AND account_id IS NULL`.
+   This is the measured 3.24 s query. It is a primary-key range scan, it holds
+   no locks, and it does not conflict with scribble.
+2. **Write, small:** `UPDATE chatroach.messages SET account_id = COALESCE(<derived>, ''), platform = COALESCE(platform, <derived platform>) WHERE (hsh, userid) IN (<≤ ~100 keys>) AND account_id IS NULL`.
+   These are point writes by primary key. The `IS NULL` re-check makes them
+   idempotent.
+3. **Advance** `chatroach.backfill_cursor` under a new key such as
+   `sentinel-3.2` (migration 31, already applied). This is the slice's `hi`, so a
+   `57P01` restart resumes there.
+4. **Report** per slice: `null_found`, `derived` (the REMOVAL GATE's numerator),
+   and `sentinel` (rows set to `''`).
+
+`--dry-run` does steps 1 and 4 only. **That dry run IS migration 26's REMOVAL
+GATE, sliced, exact and resumable.** It also gives the exact unattributable
+count.
+
+Defaults: 1024 slices of 2^54 over the signed int64 range, so ~160 MB per slice.
+`--parallel` defaults to 1.
+
+The same image and Job template as Phase 1.5 (`devops/vlab/templates/messages-backfill-job.yaml`)
+can run it. Add a `messagesSentinel` values block that is off by default. It
+must connect as `root`: the `chatroach` service user has only `INSERT`/`SELECT`
+on `messages` (`backfill-in-cluster-job.md`, "Three things this runbook did not
+anticipate").
+
+Estimate: about 1.5 days to build, with tests in the existing style
+(`backfill_test.go`, `integration_test.go`). The integration suite runs against
+the pre-NOT NULL schema (§2.6).
+
+### 4.3 3.1 code (prepared now, deployed at step 8)
+
+- Remove `OR m.account_id IS NULL` from `chatbase.js:85` and its TEMPORARY
+  comment.
+- Delete `put()`, or require an account in it.
+- Delete B8-5a and B8-6. Tighten B8-5b. Retire `seedHistoricalArchivedEvent`.
+- Edit the `NULL-ACCOUNT-ID TOLERANCE REMOVAL CONDITION` block in
+  `planning/conversation-identity-test-plan.md` in the same change, because B8-6
+  greps it.
+- Rewrite the comments that describe the clause as present:
+  `devops/migrations/26` §4, `29` header, and `message-worker/worker.go:275`.
+
+---
+
+## 5. Execution steps
+
+Times are UTC. "Off-peak" means 00:00–03:00. Every apply goes through a repo
+file. Use `kubectl exec -i ... cockroach sql < file` rather than
+`run-migration.sh`, which can report a committed migration as failed
+(`conversation-identity.md` §5.2 traps). Always verify against the schema, not
+the exit code.
+
+| # | what | how (IaC) | gate to proceed | verify | rollback | window / est. |
+|---|---|---|---|---|---|---|
+| 0 | Human decisions D1–D6 | **decided 2026-12-03** (§3) | — | — | — | — |
+| 1 | scribble `''` fallback (§4.1) | PR; bump scribble tag in `values/staging.yaml`, then `values/production.yaml`; `helm upgrade`; rollout | vstag: 24 h, no scribble restarts, `MESSAGES_ACCOUNT_MISSING` = 0 | `kubectl get pods` (restarts flat); recent-NULL probe §2.2 still 0 | previous image tag | any time; ~1 day incl. review |
+| 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
+| 3 | **Rehearse on vstag** (8,791 NULLs): dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
+| 4 | **vprod dry run = REMOVAL GATE**, exact | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
+| 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. `''` rows are identifiable by content, so they can be reverted to NULL if ever required | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
+| 6 | **3.2 migration** `ALTER TABLE chatroach.messages ALTER COLUMN account_id SET NOT NULL` | new `devops/migrations/39-*.sql`, applied by `kubectl exec` | step 5 verified; step 1 live in vprod ≥ 24 h; no other schema job on `messages` | `SHOW JOBS` (match a short prefix; descriptions truncate at 69 chars); `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL`; scribble-messages restarts flat | `ALTER ... DROP NOT NULL` (fast job) | off-peak; **~25–60 min** validation scan (est. from the 24.5 min full stats scan). A `23502` failure is safe: the column stays nullable |
+| 7 | Disarm the Job | `messagesSentinel.enabled: false`, `helm upgrade` | logs captured | Job `NotFound` | — | minutes |
+| 8 | **3.1** replybot release (§4.3) | replybot tag bump, staging → production | step 6 done (NOT NULL is the gate); vstag soak 24 h | replay p50/p99 unchanged; `EXPLAIN` of `get()` shows one span `/userid/acct`; no `HISTORY_LIMIT` / empty-replay spikes | previous replybot tag | business hours; ~1 day incl. soak |
+| 9 | Disarm the stale gate | edit migration 26 §4 and the todo doc: gate satisfied, with date and counts | — | — | — | docs |
+| 10 | **3.4** `pageid` → `account_id` rename | own PR, last | 3.1 soaked | — | — | separate plan |
+
+**Critical path:** about 3 working days of build and review (1, 2 in parallel),
+then about 0.5 day of staging, then 3 off-peak windows on prod (4 · 5 · 6; 5 and
+6 can share one night), then about 1 day for 3.1. **About 1.5 weeks
+end-to-end**, consistent with the plan's "~1 week" plus rehearsal.
+
+**#237 interaction:** do not interleave its 38a–d with steps 4–6. If its
+layout A is chosen, it goes after step 6.
+
+---
+
+## 6. What this changes in the other docs
+
+- `multi-platform-plan.md` Phase 3: links here. The 3.2 cost line is
+  corrected: the gate is ~164 GiB, not 399, and is now an `AS OF SYSTEM TIME`
+  sliced scan of ~55 min. The 7-day platform split is updated.
+- `conversation-identity.md` §3.5 / §3.6 / §4: corrected. Migrations 26, 27,
+  28a and 28b are applied on vprod (verified 2026-12-03: `chat_log` PK
+  `(userid, timestamp, direction, pageid)`, `responses` PK
+  `(userid, timestamp, question_ref, pageid)` and no retained old unique
+  index), and the backfill has run.
