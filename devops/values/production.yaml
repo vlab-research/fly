@@ -203,7 +203,7 @@ versionFormcentral: &vformcentral v0.0.14-wa
 #   and the MinIO lifecycle rule expires them after 1 day, not 3.
 # v0.8.1: presigned download links last 24h (was 7h); lifecycle rule
 #   expire-exports-2d keeps objects 2 days so they outlive the link.
-versionExporter: &vexporter v0.8.1
+versionExporter: &vexporter v0.8.3
 # v0.2.3 -> v0.2.5: carries e2bdfae8 "fix(scribble,exodus): stop discarding a
 # second account's rows" -- multi-account specific, so it only manifests once a
 # participant exists on two accounts. Part of the same rollout stack.

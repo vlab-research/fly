@@ -79,7 +79,7 @@ versionDinersclub: &vdinersclub v0.0.54
 versionFormcentral: &vformcentral v0.0.14-wa
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
 # v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
-versionExporter: &vexporter v0.8.1
+versionExporter: &vexporter v0.8.3
 # v0.2.6: unknown bail id answers 404, not 500; see production.yaml.
 # v0.2.7: malformed timing rejected at write; timing errors recorded (VIR-57);
 # see production.yaml.

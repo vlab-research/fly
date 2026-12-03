@@ -38,6 +38,8 @@ The date/time pickers always operate in UTC to match how `messages.timestamp` is
 - The window applies to `messages.timestamp` only, in the per-batch message query inside `export_full_messages` (`exporter/exporter/exporter.py`).
 - **Inclusive start, exclusive end** (`timestamp >= start AND timestamp < end`) — this makes contiguous windows naturally non-overlapping.
 - **User discovery is not bounded.** The exporter first finds distinct `userid`s from the `responses` table for the survey, then queries `messages` for those users within the window. A user who responded years ago is still eligible if they have messages inside the window.
+- **Only the survey's accounts.** Messages are read on the accounts the survey's users answered on (the distinct `responses.pageid`), plus rows with no `account_id`. A user's messages on any other account are not exported. That matters on WhatsApp, where the `userid` is a phone number that one person keeps across every study they join on different numbers.
+- **A window is cheap.** Because the account is constrained, the bounds narrow the index scan (`(userid, account_id, timestamp)`). Without that constraint, every message the users ever had would be read and then filtered. A short window on a large survey costs in proportion to the rows in it, not to the users' whole history. See "Full messages: streamed batches" in `exporter/README.md`.
 - The output filename embeds the bounds (e.g. `{survey}_full_messages_20251001T000000Z_to_20251101T000000Z.csv.gz`) so multiple windowed runs for the same survey don't clobber each other. Unbounded runs keep the original `{survey}_full_messages.csv.gz` filename.
 
 ## Wire Format

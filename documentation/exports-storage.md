@@ -174,8 +174,11 @@ object name ends `.csv.gz`. Objects are uploaded with
 client (browser, curl, an agent) receives the `.gz` bytes as-is instead of some
 decompressing them transparently and others not. Researchers gunzip the file.
 
-The exporter writes the CSV straight through `gzip.open` (level 6,
-`open_export_file` in `exporter/exporter/exporter.py`), so the uncompressed CSV
+The exporter writes the CSV straight through ISA-L's `igzip.open` (level 2 of
+its 0-3, `open_export_file` in `exporter/exporter/exporter.py`). ISA-L is
+Intel's gzip implementation. It writes standard gzip, compresses several times
+faster than zlib at level 6, and the files come out no larger. Compression was
+most of a large export's CPU time. The uncompressed CSV
 never exists on the pod's disk and the gzip trailer is written when the file is
 closed, before upload. The upload is a file upload, so memory does not depend on
 export size. The Google backend uses the same content type.
