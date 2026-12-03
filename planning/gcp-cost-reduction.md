@@ -8,7 +8,16 @@ nor the node pool is in Terraform.
 
 - Quick wins 1–3 (`dropboxer`, ingress IP, Loki disk) — ✅ done 2026-10-01.
   Runbooks are under [Quick wins](#quick-wins-2026-10).
-- Quick win 4 (orphaned PVCs) — not approved; ~$1/month, hygiene only.
+- Quick win 4 (orphaned PVCs) — ✅ done 2026-12-03, by hand (no file governed
+  them). Nine PVCs no pod mounted and no StatefulSet would recreate, ~21 GB,
+  ~$1.30/month: `vprod/datadir-db-cockroachdb-0`, `vprod/data-redis-redis-ha-server-0`,
+  `vprod/redis-data-fly-redis-master-0`, and in `default` and `monitoring` the
+  2020–21 `gbv-zookeeper`, `gbv-kafka` (×2), `gbv-cockroachdb`, `corona-agrius-redis`
+  (its disk was already gone) and `prometheus-oper` Alertmanager claims. Each
+  disk was snapshotted first (`gcloud compute snapshots list
+  --filter=labels.reason=orphan-pvc-cleanup`, ~1.2 GB, ~$0.06/month); delete
+  the snapshots after 2027-03-01 if nothing has needed them. `analytics/umami-backups`
+  looks unattached but is mounted by its nightly CronJob, so it stays.
 - **Billing export** — standard and detailed usage cost, switched on
   2026-12-02 (Console, billing account `01CA2F-134945-38E431`, into
   `toixotoixo:billing_export`). It has no API, so it is not in Terraform.
