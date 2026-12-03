@@ -2,11 +2,11 @@ package main
 
 // --mode=sentinel: the functional core.
 //
-// Finds every chatroach.messages row whose account_id is still NULL, classifies
-// it, and decides what to write: the derived account when the backfill rule can
-// attribute the row, otherwise the sentinel ''. With --dry-run nothing is
-// written, and the run is migration 26's REMOVAL GATE, sliced, exact and
-// resumable.
+// Finds every chatroach.messages row whose account_id is still NULL and decides
+// what to write: the derived account when the backfill rule can attribute the
+// row, otherwise the user's only account when they have exactly one, otherwise
+// the sentinel ''. With --dry-run nothing is written, and the run is migration
+// 26's REMOVAL GATE, sliced, exact and resumable.
 //
 // Every function in this file is pure. sentinel_runner.go is the shell.
 
@@ -138,26 +138,72 @@ type NullRow struct {
 
 // --- Deciding ---
 
-type Class string
+// Outcome is what happened to one NULL row. Every row has exactly one.
+type Outcome string
 
 const (
-	// ClassDerived: the backfill rule attributes this row. Any of these means the
-	// backfill did not finish, and it is the REMOVAL GATE's numerator.
-	ClassDerived Class = "derived"
-	// ClassNoAccount: valid JSON that names no account anywhere.
-	ClassNoAccount Class = "no_account"
-	// ClassBadJSON: content that is not JSON at all.
-	ClassBadJSON Class = "bad_json"
+	// OutcomeDerived: the backfill rule attributes this row. Any of these means
+	// the backfill did not finish, and it is the REMOVAL GATE's numerator.
+	OutcomeDerived Outcome = "derived"
+	// OutcomeInferred: the rule finds no account, and the row's user has exactly
+	// one account elsewhere in messages. That account is the row's true value,
+	// and the one scoped replay already reads it into (decision D5).
+	OutcomeInferred Outcome = "inferred_single_account"
+	// OutcomeNoOtherAccount: the rule finds none and the user has no account
+	// anywhere else either. The row gets the sentinel.
+	OutcomeNoOtherAccount Outcome = "no_other_account"
+	// OutcomeAmbiguous: the rule finds none and the user has two or more
+	// accounts, so choosing one would be a guess. The row gets the sentinel.
+	OutcomeAmbiguous Outcome = "ambiguous"
 )
 
-func Classify(r NullRow) Class {
-	switch {
-	case r.Account != nil:
-		return ClassDerived
-	case !r.ValidJSON:
-		return ClassBadJSON
+// Reason is why a row gets the account it gets. Accounts is the size of the
+// user's candidate set, which is what tells the two sentinel outcomes apart.
+type Reason struct {
+	Outcome  Outcome
+	Accounts int
+}
+
+func (r Reason) String() string {
+	if r.Outcome == OutcomeAmbiguous {
+		return fmt.Sprintf("%s (%d accounts)", r.Outcome, r.Accounts)
+	}
+	return string(r.Outcome)
+}
+
+// Candidates is the user's distinct real accounts: neither ” nor repeated. ”
+// is the sentinel this pass writes, and counting it as an account would turn a
+// user with one real account into an ambiguous one.
+func Candidates(accounts []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range accounts {
+		if a == SentinelAccount || seen[a] {
+			continue
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ResolveAccount decides one NULL row's account: the rule's when it derives one;
+// otherwise the user's only account, when they have exactly one; otherwise ”.
+// userAccounts is every account_id the user has in messages. Content that is not
+// JSON still has a userid, so it is inferred like any other row.
+func ResolveAccount(r NullRow, userAccounts []string) (string, Reason) {
+	if r.Account != nil {
+		return *r.Account, Reason{Outcome: OutcomeDerived}
+	}
+	c := Candidates(userAccounts)
+	switch len(c) {
+	case 0:
+		return SentinelAccount, Reason{Outcome: OutcomeNoOtherAccount}
+	case 1:
+		return c[0], Reason{Outcome: OutcomeInferred, Accounts: 1}
 	default:
-		return ClassNoAccount
+		return SentinelAccount, Reason{Outcome: OutcomeAmbiguous, Accounts: len(c)}
 	}
 }
 
@@ -186,25 +232,33 @@ type Write struct {
 	Platform string
 }
 
-// Decide applies the rule's answer when there is one and the sentinel when there
-// is not. A derived row gets exactly what the backfill would have written.
-func Decide(r NullRow) Write {
-	w := Write{Hsh: r.Hsh, UserID: r.UserID, Account: SentinelAccount}
-	if r.Account != nil {
-		w.Account = *r.Account
-	}
+// Decision is a write together with the reason for it.
+type Decision struct {
+	Write
+	Reason Reason
+}
+
+// Decide is ResolveAccount plus the platform: a row gets the rule's platform
+// when it derives one, whichever way its account was found.
+func Decide(r NullRow, userAccounts []string) Decision {
+	acct, why := ResolveAccount(r, userAccounts)
+	w := Write{Hsh: r.Hsh, UserID: r.UserID, Account: acct}
 	if r.Platform != nil {
 		w.Platform = *r.Platform
 	}
-	return w
+	return Decision{Write: w, Reason: why}
 }
 
-// Tally is the counts for one slice or a whole run.
+// Tally is the counts for one slice or a whole run. Derived, Inferred,
+// NoOtherAccount and Ambiguous partition NullFound. BadJSON cuts across them:
+// it counts rows whose content is not JSON, whatever their outcome.
 type Tally struct {
-	NullFound int64
-	Derived   int64
-	NoAccount int64
-	BadJSON   int64
+	NullFound      int64
+	Derived        int64
+	Inferred       int64
+	NoOtherAccount int64
+	Ambiguous      int64
+	BadJSON        int64
 	// Written is rows the UPDATEs changed. Always 0 in a dry run. Less than
 	// NullFound in a live run means some rows were filled by someone else
 	// between the read and the write.
@@ -213,16 +267,18 @@ type Tally struct {
 }
 
 // Sentinel is the number of rows that get ”.
-func (t Tally) Sentinel() int64 { return t.NoAccount + t.BadJSON }
+func (t Tally) Sentinel() int64 { return t.NoOtherAccount + t.Ambiguous }
 
 func (t Tally) Plus(o Tally) Tally {
 	out := Tally{
-		NullFound: t.NullFound + o.NullFound,
-		Derived:   t.Derived + o.Derived,
-		NoAccount: t.NoAccount + o.NoAccount,
-		BadJSON:   t.BadJSON + o.BadJSON,
-		Written:   t.Written + o.Written,
-		Labels:    map[string]int64{},
+		NullFound:      t.NullFound + o.NullFound,
+		Derived:        t.Derived + o.Derived,
+		Inferred:       t.Inferred + o.Inferred,
+		NoOtherAccount: t.NoOtherAccount + o.NoOtherAccount,
+		Ambiguous:      t.Ambiguous + o.Ambiguous,
+		BadJSON:        t.BadJSON + o.BadJSON,
+		Written:        t.Written + o.Written,
+		Labels:         map[string]int64{},
 	}
 	for k, v := range t.Labels {
 		out.Labels[k] += v
@@ -233,39 +289,125 @@ func (t Tally) Plus(o Tally) Tally {
 	return out
 }
 
-// SlicePlan is everything decided about one slice before any write happens.
-type SlicePlan struct {
-	Tally   Tally
-	Writes  []Write
-	Derived []Write
+// UsersToLookUp is the distinct userids whose rows the rule cannot attribute:
+// the only rows whose outcome depends on the user's other accounts.
+func UsersToLookUp(rows []NullRow) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rows {
+		if r.Account == nil && !seen[r.UserID] {
+			seen[r.UserID] = true
+			out = append(out, r.UserID)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
-func PlanSlice(rows []NullRow) SlicePlan {
+// SlicePlan is everything decided about one slice before any write happens.
+type SlicePlan struct {
+	Tally  Tally
+	Writes []Write
+	// Notable is every row that is not a plain inference: derived rows (the gate
+	// expects none) and the rows that get ''. They are listed for a human.
+	Notable []Decision
+}
+
+// PlanSlice decides every row, given each user's accounts as the lookup found
+// them. A user missing from userAccounts has none.
+func PlanSlice(rows []NullRow, userAccounts map[string][]string) SlicePlan {
 	p := SlicePlan{Tally: Tally{Labels: map[string]int64{}}}
 	for _, r := range rows {
 		p.Tally.NullFound++
 		p.Tally.Labels[Label(r)]++
-
-		w := Decide(r)
-		p.Writes = append(p.Writes, w)
-
-		switch Classify(r) {
-		case ClassDerived:
-			p.Tally.Derived++
-			p.Derived = append(p.Derived, w)
-		case ClassBadJSON:
+		if !r.ValidJSON {
 			p.Tally.BadJSON++
-		case ClassNoAccount:
-			p.Tally.NoAccount++
+		}
+
+		d := Decide(r, userAccounts[r.UserID])
+		p.Writes = append(p.Writes, d.Write)
+
+		switch d.Reason.Outcome {
+		case OutcomeDerived:
+			p.Tally.Derived++
+		case OutcomeInferred:
+			p.Tally.Inferred++
+		case OutcomeNoOtherAccount:
+			p.Tally.NoOtherAccount++
+		case OutcomeAmbiguous:
+			p.Tally.Ambiguous++
+		}
+		if d.Reason.Outcome != OutcomeInferred {
+			p.Notable = append(p.Notable, d)
 		}
 	}
 	return p
 }
 
+// --- Looking up a user's accounts ---
+
+// AccountCursor is one user's position in the account lookup: the next account
+// wanted is the smallest one greater than After.
+type AccountCursor struct {
+	UserID string
+	After  string
+}
+
+// NextAccountQuery finds, for each cursor, the user's next account after
+// cursor.After in messages_userid_account_timestamp_idx, or no row when there
+// is none. Starting from After = ” skips both NULL and ” (NULL > ” is never
+// true), so only real accounts are found.
+//
+// Each user is its own uncorrelated LIMIT 1 branch, and that is the point: every
+// branch is one index seek that reads one entry. A correlated, LATERAL or
+// recursive form is decorrelated by the optimizer into a lookup join that reads
+// every one of the user's index entries, and this index stores `content`.
+// Repeating the query from each user's last answer walks their distinct
+// accounts in N+1 seeks however many messages they have.
+//
+// AS OF SYSTEM TIME as in SliceReadQuery: lock-free, and no conflict with
+// scribble.
+func NextAccountQuery(cs []AccountCursor, asOf string) (string, []interface{}) {
+	aost := ""
+	if asOf != "" {
+		aost = fmt.Sprintf(" AS OF SYSTEM TIME '%s'", asOf)
+	}
+
+	branches := make([]string, len(cs))
+	args := make([]interface{}, 0, 2*len(cs))
+	for i, c := range cs {
+		u, a := 2*i+1, 2*i+2
+		branches[i] = fmt.Sprintf(`(SELECT $%d::STRING AS userid, account_id
+     FROM chatroach.messages@messages_userid_account_timestamp_idx
+    WHERE userid = $%d AND account_id > $%d::STRING
+    ORDER BY account_id LIMIT 1)`, u, u, a)
+		args = append(args, c.UserID, c.After)
+	}
+
+	return fmt.Sprintf("SELECT userid, account_id FROM (\n   %s\n)%s",
+		strings.Join(branches, "\n   UNION ALL "), aost), args
+}
+
+// AdvanceCursors records one round's answers and returns the cursors still open:
+// those that found an account, now positioned after it. found maps a userid to
+// the account the round found for it.
+func AdvanceCursors(acc map[string][]string, cs []AccountCursor, found map[string]string) []AccountCursor {
+	var next []AccountCursor
+	for _, c := range cs {
+		a, ok := found[c.UserID]
+		if !ok {
+			continue
+		}
+		acc[c.UserID] = append(acc[c.UserID], a)
+		next = append(next, AccountCursor{UserID: c.UserID, After: a})
+	}
+	return next
+}
+
 // Chunk splits writes into UPDATEs of at most size rows, so no statement holds
-// more than a handful of row locks.
-func Chunk(ws []Write, size int) [][]Write {
-	var out [][]Write
+// more than a handful of row locks, and lookups into statements of bounded size.
+func Chunk[T any](ws []T, size int) [][]T {
+	var out [][]T
 	for len(ws) > size {
 		out = append(out, ws[:size])
 		ws = ws[size:]
@@ -332,12 +474,14 @@ type SentinelProgress struct {
 // Counters flattens progress into the named counts stored under the key.
 func Counters(p SentinelProgress) map[string]int64 {
 	c := map[string]int64{
-		"null_found":  p.Totals.NullFound,
-		"derived":     p.Totals.Derived,
-		"no_account":  p.Totals.NoAccount,
-		"bad_json":    p.Totals.BadJSON,
-		"written":     p.Totals.Written,
-		counterSlices: int64(p.Slices),
+		"null_found":                  p.Totals.NullFound,
+		"derived":                     p.Totals.Derived,
+		string(OutcomeInferred):       p.Totals.Inferred,
+		string(OutcomeNoOtherAccount): p.Totals.NoOtherAccount,
+		string(OutcomeAmbiguous):      p.Totals.Ambiguous,
+		"bad_json":                    p.Totals.BadJSON,
+		"written":                     p.Totals.Written,
+		counterSlices:                 int64(p.Slices),
 	}
 	if p.DryRun {
 		c[counterModeDry] = 1
@@ -359,8 +503,12 @@ func FromCounters(c map[string]int64) (t Tally, slices int, dryRun, liveRun bool
 			t.NullFound = v
 		case k == "derived":
 			t.Derived = v
-		case k == "no_account":
-			t.NoAccount = v
+		case k == string(OutcomeInferred):
+			t.Inferred = v
+		case k == string(OutcomeNoOtherAccount):
+			t.NoOtherAccount = v
+		case k == string(OutcomeAmbiguous):
+			t.Ambiguous = v
 		case k == "bad_json":
 			t.BadJSON = v
 		case k == "written":
@@ -494,12 +642,14 @@ func SummaryLines(p SentinelProgress) []string {
 	t := p.Totals
 	lines := []string{
 		fmt.Sprintf("SUMMARY mode=%s slices=%d/%d done=%t", mode, p.SlicesDone, p.Slices, p.Done),
-		fmt.Sprintf("  null_found  %d", t.NullFound),
-		fmt.Sprintf("  derived     %d   <- migration 26 REMOVAL GATE: rows the rule attributes. Must be 0 for the gate to pass.", t.Derived),
-		fmt.Sprintf("  no_account  %d", t.NoAccount),
-		fmt.Sprintf("  bad_json    %d", t.BadJSON),
-		fmt.Sprintf("  sentinel    %d   (no_account + bad_json: rows that get '')", t.Sentinel()),
-		fmt.Sprintf("  written     %d", t.Written),
+		fmt.Sprintf("  null_found               %d", t.NullFound),
+		fmt.Sprintf("  derived                  %d   <- migration 26 REMOVAL GATE: rows the rule attributes. Must be 0 for the gate to pass.", t.Derived),
+		fmt.Sprintf("  inferred_single_account  %d   (the user's only account)", t.Inferred),
+		fmt.Sprintf("  no_other_account         %d   (gets '')", t.NoOtherAccount),
+		fmt.Sprintf("  ambiguous                %d   (2+ accounts; gets '')", t.Ambiguous),
+		fmt.Sprintf("  bad_json                 %d   (content not JSON, counted in the outcomes above too)", t.BadJSON),
+		fmt.Sprintf("  sentinel                 %d   (no_other_account + ambiguous: rows that get '')", t.Sentinel()),
+		fmt.Sprintf("  written                  %d", t.Written),
 	}
 
 	type kv struct {
@@ -517,7 +667,7 @@ func SummaryLines(p SentinelProgress) []string {
 		return ls[i].k < ls[j].k
 	})
 	for _, l := range ls {
-		lines = append(lines, fmt.Sprintf("  by shape    %-40s %d", l.k, l.v))
+		lines = append(lines, fmt.Sprintf("  by shape                 %-40s %d", l.k, l.v))
 	}
 	return lines
 }

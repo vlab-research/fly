@@ -34,7 +34,7 @@ func runSentinel(cfg config) error {
 	if cfg.dryRun {
 		fmt.Println("  DRY RUN      counting only: migration 26's REMOVAL GATE. Nothing is written to messages.")
 	} else {
-		fmt.Println("  LIVE         NULL account_id -> derived account, or '' where the rule finds none")
+		fmt.Println("  LIVE         NULL account_id -> derived account, else the user's only account, else ''")
 	}
 	fmt.Println("=========================================")
 

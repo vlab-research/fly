@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -130,28 +131,63 @@ func TestSliceReadQueryGuardsEveryJSONCast(t *testing.T) {
 
 // --- Deciding ---
 
-func TestClassifyAndDecide(t *testing.T) {
+func TestResolveAccount(t *testing.T) {
 	cases := []struct {
 		name     string
 		row      NullRow
-		class    Class
+		accounts []string
 		account  string
-		platform string
+		reason   Reason
 	}{
-		{"derivable", NullRow{Account: strp("ACC"), Platform: strp("messenger"), ValidJSON: true}, ClassDerived, "ACC", "messenger"},
-		{"derivable, no platform", NullRow{Account: strp("ACC"), ValidJSON: true}, ClassDerived, "ACC", ""},
-		{"no account", NullRow{ValidJSON: true, Source: "synthetic"}, ClassNoAccount, "", ""},
-		{"no account, platform known", NullRow{ValidJSON: true, Platform: strp("whatsapp")}, ClassNoAccount, "", "whatsapp"},
-		{"not json", NullRow{ValidJSON: false}, ClassBadJSON, "", ""},
+		{"derived wins over a single other account", NullRow{Account: strp("ACC"), ValidJSON: true}, []string{"OTHER"}, "ACC", Reason{Outcome: OutcomeDerived}},
+		{"derived wins over an ambiguous user", NullRow{Account: strp("ACC"), ValidJSON: true}, []string{"A", "B"}, "ACC", Reason{Outcome: OutcomeDerived}},
+		{"a single other account is inferred", NullRow{ValidJSON: true}, []string{"A"}, "A", Reason{Outcome: OutcomeInferred, Accounts: 1}},
+		{"the same account on many rows is still one", NullRow{ValidJSON: true}, []string{"A", "A", "A"}, "A", Reason{Outcome: OutcomeInferred, Accounts: 1}},
+		{"no other account gets the sentinel", NullRow{ValidJSON: true}, nil, "", Reason{Outcome: OutcomeNoOtherAccount}},
+		{"two accounts are ambiguous", NullRow{ValidJSON: true}, []string{"A", "B"}, "", Reason{Outcome: OutcomeAmbiguous, Accounts: 2}},
+		{"'' is not a candidate", NullRow{ValidJSON: true}, []string{"", "A"}, "A", Reason{Outcome: OutcomeInferred, Accounts: 1}},
+		{"'' alone is no account", NullRow{ValidJSON: true}, []string{""}, "", Reason{Outcome: OutcomeNoOtherAccount}},
+		{"bad JSON with a single account infers", NullRow{ValidJSON: false}, []string{"A"}, "A", Reason{Outcome: OutcomeInferred, Accounts: 1}},
+		{"bad JSON with no account gets the sentinel", NullRow{ValidJSON: false}, nil, "", Reason{Outcome: OutcomeNoOtherAccount}},
 	}
 	for _, c := range cases {
-		if got := Classify(c.row); got != c.class {
-			t.Errorf("%s: class %s, want %s", c.name, got, c.class)
+		acct, why := ResolveAccount(c.row, c.accounts)
+		if acct != c.account || why != c.reason {
+			t.Errorf("%s: (%q, %+v), want (%q, %+v)", c.name, acct, why, c.account, c.reason)
 		}
-		w := Decide(c.row)
-		if w.Account != c.account || w.Platform != c.platform {
-			t.Errorf("%s: wrote (%q, %q), want (%q, %q)", c.name, w.Account, w.Platform, c.account, c.platform)
-		}
+	}
+}
+
+func TestReasonNamesTheAmbiguityAndTheOutcomesDiffer(t *testing.T) {
+	if got := (Reason{Outcome: OutcomeAmbiguous, Accounts: 3}).String(); got != "ambiguous (3 accounts)" {
+		t.Errorf("ambiguous reason = %q", got)
+	}
+	if got := (Reason{Outcome: OutcomeNoOtherAccount}).String(); got != "no_other_account" {
+		t.Errorf("no-account reason = %q", got)
+	}
+}
+
+func TestDecideCarriesTheRulesPlatformWhicheverWayTheAccountWasFound(t *testing.T) {
+	d := Decide(NullRow{Hsh: 9, UserID: "u", Platform: strp("whatsapp"), ValidJSON: true}, []string{"PHONE"})
+	want := Write{Hsh: 9, UserID: "u", Account: "PHONE", Platform: "whatsapp"}
+	if d.Write != want || d.Reason.Outcome != OutcomeInferred {
+		t.Errorf("decided %+v", d)
+	}
+	if d := Decide(NullRow{ValidJSON: true}, nil); d.Platform != "" || d.Account != "" {
+		t.Errorf("no platform derived must write none: %+v", d)
+	}
+}
+
+func TestUsersToLookUpIsTheDistinctUsersOfUnderivedRows(t *testing.T) {
+	rows := []NullRow{
+		{UserID: "b"}, {UserID: "a"}, {UserID: "b"},
+		{UserID: "derived-only", Account: strp("ACC")},
+	}
+	if got := UsersToLookUp(rows); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Errorf("users = %v", got)
+	}
+	if got := UsersToLookUp(nil); len(got) != 0 {
+		t.Errorf("no rows must look up no one: %v", got)
 	}
 }
 
@@ -169,36 +205,89 @@ func TestLabel(t *testing.T) {
 	}
 }
 
-func TestPlanSliceCountsEveryClassAndWritesEveryRow(t *testing.T) {
+func TestPlanSliceCountsEveryOutcomeAndWritesEveryRow(t *testing.T) {
 	rows := []NullRow{
 		{Hsh: 1, UserID: "a", Account: strp("ACC"), ValidJSON: true, Source: "messenger"},
-		{Hsh: 2, UserID: "b", ValidJSON: true, Source: "synthetic", EventType: "linksniffer:click"},
-		{Hsh: 3, UserID: "c", ValidJSON: true, Source: "synthetic", EventType: "linksniffer:click"},
-		{Hsh: 4, UserID: "d", ValidJSON: false},
+		{Hsh: 2, UserID: "single", ValidJSON: true, Source: "synthetic", EventType: "linksniffer:click"},
+		{Hsh: 3, UserID: "single", ValidJSON: false},
+		{Hsh: 4, UserID: "two", ValidJSON: true, Source: "synthetic", EventType: "linksniffer:click"},
+		{Hsh: 5, UserID: "none", ValidJSON: false},
 	}
-	p := PlanSlice(rows)
+	accounts := map[string][]string{"single": {"S"}, "two": {"X", "Y"}}
+	p := PlanSlice(rows, accounts)
 
-	want := Tally{NullFound: 4, Derived: 1, NoAccount: 2, BadJSON: 1, Labels: map[string]int64{
-		"messenger": 1, "synthetic:linksniffer:click": 2, "<invalid-json>": 1,
+	want := Tally{NullFound: 5, Derived: 1, Inferred: 2, NoOtherAccount: 1, Ambiguous: 1, BadJSON: 2, Labels: map[string]int64{
+		"messenger": 1, "synthetic:linksniffer:click": 2, "<invalid-json>": 2,
 	}}
 	if !reflect.DeepEqual(p.Tally, want) {
 		t.Errorf("tally = %+v\nwant   %+v", p.Tally, want)
 	}
-	if p.Tally.Sentinel() != 3 {
-		t.Errorf("sentinel = %d, want 3", p.Tally.Sentinel())
+	if p.Tally.Sentinel() != 2 {
+		t.Errorf("sentinel = %d, want 2", p.Tally.Sentinel())
 	}
-	if len(p.Writes) != 4 {
-		t.Errorf("%d writes for 4 rows", len(p.Writes))
+	if got := []string{p.Writes[0].Account, p.Writes[1].Account, p.Writes[2].Account, p.Writes[3].Account, p.Writes[4].Account}; !reflect.DeepEqual(got, []string{"ACC", "S", "S", "", ""}) {
+		t.Errorf("accounts written = %q", got)
 	}
-	if len(p.Derived) != 1 || p.Derived[0].Account != "ACC" {
-		t.Errorf("derived = %+v", p.Derived)
+
+	var notable []string
+	for _, d := range p.Notable {
+		notable = append(notable, fmt.Sprintf("%d:%s", d.Hsh, d.Reason))
+	}
+	if want := []string{"1:derived", "4:ambiguous (2 accounts)", "5:no_other_account"}; !reflect.DeepEqual(notable, want) {
+		t.Errorf("notable = %v, want %v", notable, want)
 	}
 }
 
 func TestPlanSliceOfNothing(t *testing.T) {
-	p := PlanSlice(nil)
+	p := PlanSlice(nil, nil)
 	if p.Tally.NullFound != 0 || len(p.Writes) != 0 {
 		t.Errorf("%+v", p)
+	}
+}
+
+// --- Looking up a user's accounts ---
+
+func TestNextAccountQueryIsOneHistoricalIndexSeekPerUser(t *testing.T) {
+	q, args := NextAccountQuery([]AccountCursor{{UserID: "u'1"}, {UserID: "u2", After: "A"}}, "-30s")
+	if got := strings.Count(q, "LIMIT 1"); got != 2 {
+		t.Errorf("%d LIMIT 1 branches for 2 users:\n%s", got, q)
+	}
+	for _, want := range []string{
+		"@messages_userid_account_timestamp_idx",
+		"ORDER BY account_id LIMIT 1",
+		"UNION ALL",
+		"AS OF SYSTEM TIME '-30s'",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("lookup lacks %q:\n%s", want, q)
+		}
+	}
+	if strings.Contains(q, "u'1") || strings.Contains(q, "LATERAL") {
+		t.Errorf("values must be parameters, and no branch may be correlated:\n%s", q)
+	}
+	if want := []interface{}{"u'1", "", "u2", "A"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("args = %v", args)
+	}
+	if q, _ := NextAccountQuery([]AccountCursor{{UserID: "u"}}, ""); strings.Contains(q, "AS OF SYSTEM TIME") {
+		t.Errorf("an empty --as-of must read current data:\n%s", q)
+	}
+}
+
+func TestAdvanceCursorsWalksEachUsersAccountsUntilNoneIsLeft(t *testing.T) {
+	acc := map[string][]string{}
+	open := []AccountCursor{{UserID: "none"}, {UserID: "one"}, {UserID: "two"}}
+
+	open = AdvanceCursors(acc, open, map[string]string{"one": "A", "two": "X"})
+	if want := []AccountCursor{{UserID: "one", After: "A"}, {UserID: "two", After: "X"}}; !reflect.DeepEqual(open, want) {
+		t.Fatalf("round 1 left %v", open)
+	}
+	open = AdvanceCursors(acc, open, map[string]string{"two": "Y"})
+	open = AdvanceCursors(acc, open, map[string]string{})
+	if len(open) != 0 {
+		t.Errorf("cursors still open: %v", open)
+	}
+	if want := map[string][]string{"one": {"A"}, "two": {"X", "Y"}}; !reflect.DeepEqual(acc, want) {
+		t.Errorf("accounts = %v", acc)
 	}
 }
 
@@ -223,7 +312,7 @@ func TestChunk(t *testing.T) {
 	if len(cs) != 3 || len(cs[0]) != 100 || len(cs[2]) != 50 || cs[2][49].Hsh != 249 {
 		t.Errorf("chunks: %d", len(cs))
 	}
-	if len(Chunk(nil, 100)) != 0 {
+	if len(Chunk[Write](nil, 100)) != 0 {
 		t.Error("no writes must make no statements")
 	}
 	if len(Chunk(ws[:100], 100)) != 1 {
@@ -261,7 +350,7 @@ func TestSentinelUpdateQueryReChecksNULLAndNeverOverwritesPlatform(t *testing.T)
 func sampleProgress() SentinelProgress {
 	return SentinelProgress{
 		Found: true, NextSlice: 17, SlicesDone: 17, Slices: 1024, DryRun: true,
-		Totals: Tally{NullFound: 900, Derived: 1, NoAccount: 898, BadJSON: 1, Labels: map[string]int64{
+		Totals: Tally{NullFound: 900, Derived: 1, Inferred: 890, NoOtherAccount: 6, Ambiguous: 3, BadJSON: 1, Labels: map[string]int64{
 			"synthetic:linksniffer:click": 897, "<invalid-json>": 1, "synthetic:moviehouse:play": 1, "messenger": 1,
 		}},
 	}
@@ -381,7 +470,16 @@ func TestCheckResumable(t *testing.T) {
 
 func TestSummaryLinesNameTheGateAndSortShapesLargestFirst(t *testing.T) {
 	lines := strings.Join(SummaryLines(sampleProgress()), "\n")
-	for _, want := range []string{"mode=dry-run", "null_found  900", "derived     1", "REMOVAL GATE", "sentinel    899"} {
+	for _, want := range []string{
+		"mode=dry-run", "REMOVAL GATE",
+		"null_found               900",
+		"derived                  1",
+		"inferred_single_account  890",
+		"no_other_account         6",
+		"ambiguous                3",
+		"bad_json                 1",
+		"sentinel                 9",
+	} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("summary lacks %q:\n%s", want, lines)
 		}
