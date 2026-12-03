@@ -15,11 +15,11 @@
  * Performance note: the controller pre-collects all shortcodes the owner
  * uses under this survey_name (and any sibling survey_names that share a
  * shortcode — i.e. anything that could possibly match) and passes them in
- * as $3. The pre-filter `current_form = ANY($3)` prunes states down to a
- * tiny candidate set using the `states (current_state, current_form, ...)`
- * indexes before the lateral fires; the lateral then only disambiguates
- * versions on those candidate rows. Without that pre-filter the lateral
- * runs against every row in `states`.
+ * as $3. The pre-filter `current_form = ANY($3)` narrows states to the rows
+ * of those shortcodes through the `states (current_form, payment_error_code)`
+ * index; the scalar subquery then only disambiguates versions on those
+ * candidate rows. Without that pre-filter the scalar subquery would run on
+ * every row of `states`.
  *
  * Notes:
  *  - State rows with NULL form_start_time (user hasn't started a form yet)

@@ -699,15 +699,43 @@ described in [Local verification](#local-verification).
   Re-check its reads before Tier 1b Phase 2.
 
 **#11 `Response.all` page**
-- **Source and caller:** `response.queries.js:25-55`. Only MCP `get_responses`
-  calls it; the dashboard client has no caller.
-- **Why every page is expensive:**
-  - A survey_name spans many survey versions; one production study has 191.
-  - The keyset order `(timestamp, userid, question_ref)` matches no index.
-  - So every page reads all of the study's responses and top-k sorts them.
-- **Why no index:** no index can merge 191 ordered streams.
-- **Recommended:** page in primary-key order `(userid, timestamp, question_ref)`
-  with `surveyid = ANY($ids)`, so a page stops after 25 matches. Not verified.
+- **Source and callers:** `_all` in `response.queries.js`.
+  - Public REST `GET /api/v1/responses`, and MCP `get_responses`.
+  - vlab's inference connector (`vlab/inference/sources/fly/main.go`) pulls
+    incrementally with `pageSize=500`. It stores each row's `token` and resumes
+    from the last one on its next run, so it reads the end of the study.
+  - The dashboard client has no caller.
+- **Why every page was expensive:**
+  - A survey_name spans many survey versions; "Girl Effect" has 294.
+  - The keyset order `(timestamp, userid, question_ref)` matched no index.
+  - So every page read all of the study's responses and top-k sorted them:
+    ~82 MiB a page on prod.
+- **Order and token must not change.** Paging in primary-key or
+  `(surveyid, userid, …)` order reads 25 rows a page (checked on prod), but it
+  breaks vlab:
+  - Its stored tokens would fail to decode.
+  - New answers would sort before its saved cursor and be skipped for good.
+- **Fix (VIR-131, migration 39):**
+  - A key-only index `responses (surveyid, timestamp, userid, question_ref)`.
+  - A plain `timestamp >= cursor` bound, which CockroachDB uses as a range on
+    each version. It does not build that range from the tuple comparison.
+  - Full rows are fetched for the page alone.
+  - A per-version `LATERAL … LIMIT` does not help: v24.1 decorrelates it into
+    a window over every row of the study.
+- **Measured locally** (prod statistics injected; 300 versions, 78k rows,
+  `pageSize=500`):
+
+  | Cursor | Old | New |
+  |---|---|---|
+  | start | 78,318 rows / 11 MiB | 78,829 / 5.5 MiB |
+  | middle | 78,318 / 11 MiB | 40,946 / 2.9 MiB |
+  | near the end | 78,318 / 11 MiB | 3,333 / 270 KiB |
+  | end | 78,318 / 11 MiB | 534 / 54 KiB |
+
+  - Old and new returned identical rows and tokens. This held at page sizes 7,
+    25 and 500, both from the start and from a token the old code issued.
+- **Remaining cost:** a walk from the start still reads every key after the
+  cursor. If that ever matters, page through bounded time windows.
 
 **#12 and #14, states `detail`, `list`, `count` and `summary`**
 - **Source:** `SCOPE_SQL` in `states.queries.js:47-67`.
