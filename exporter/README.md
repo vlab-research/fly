@@ -17,6 +17,14 @@ from the start. How long the export itself takes does not matter, so the
 timeout can be short: without the heartbeat it would have to outlast the
 slowest export, and a killed export would wait that long to be retried.
 
+On SIGTERM (a deploy, a node drain) the exporter stops claiming, releases the
+jobs it is running back to `Requested` without counting the attempt
+(`release_job()`), and exits at once (`handle_sigterm()`). Kubernetes would
+kill it mid-export 30 s later anyway; released, a job goes to another pod on
+its next poll rather than after `STUCK_TIMEOUT_MINUTES`. The process is PID 1
+in its container, where SIGTERM does nothing without a handler, so without
+this a pod being replaced kept claiming jobs until it was killed.
+
 ## Export Types & Sources
 
 **KAFKA_TOPIC:** The topic on which to listen for message

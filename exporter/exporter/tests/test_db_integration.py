@@ -13,7 +13,7 @@ from datetime import datetime, timezone, timedelta
 import pytest
 
 from exporter.db import execute, query
-from exporter.main import FullMessagesExportOptions, claim_job, mark_failed, reset_for_retry
+from exporter.main import FullMessagesExportOptions, claim_job, mark_failed, release_job, reset_for_retry
 
 pytestmark = pytest.mark.integration
 
@@ -135,6 +135,33 @@ class TestResetForRetry:
         ))
         assert row[0] == "Requested"
         assert row[1] is None
+
+
+class TestReleaseJob:
+    def _row(self, db_url, export_id):
+        return next(query(
+            db_url,
+            "SELECT status, locked_at, retry_count FROM export_status WHERE id = %s",
+            vals=(export_id,),
+        ))
+
+    def test_requeues_a_running_job_without_counting_the_attempt(
+        self, db_url, export_id, insert_export
+    ):
+        insert_export(export_id, status="Writing", retry_count=2, locked_at=datetime.now(timezone.utc))
+        release_job(db_url, export_id)
+        assert self._row(db_url, export_id) == ("Requested", None, 1)
+
+    def test_the_released_job_is_claimed_again(self, db_url, export_id, insert_export):
+        insert_export(export_id, status="Processing", retry_count=1, locked_at=datetime.now(timezone.utc))
+        release_job(db_url, export_id)
+        job = claim_job(db_url, max_retries=3, stuck_timeout_minutes=10)
+        assert str(job["id"]) == export_id and job["retry_count"] == 1
+
+    def test_leaves_a_job_that_finished_meanwhile(self, db_url, export_id, insert_export):
+        insert_export(export_id, status="Finished", retry_count=1)
+        release_job(db_url, export_id)
+        assert self._row(db_url, export_id) == ("Finished", None, 1)
 
 
 class TestMarkFailed:

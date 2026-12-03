@@ -6,7 +6,11 @@ import pytest
 from exporter.main import (
     ChatLogExportOptions,
     FullMessagesExportOptions,
+    Shutdown,
     check_timing,
+    handle_sigterm,
+    release_job,
+    worker_loop,
     claim_job,
     heartbeat,
     heartbeating,
@@ -288,3 +292,94 @@ class TestCheckTiming:
     def test_timeout_within_three_heartbeats_fails(self):
         with pytest.raises(ValueError, match="STUCK_TIMEOUT_MINUTES=2"):
             check_timing(2, 60)
+
+
+class TestReleaseJob:
+    @patch("exporter.main.execute")
+    def test_requeues_without_counting_the_attempt(self, mock_execute):
+        release_job("db-url", "job-1")
+        sql = mock_execute.call_args.args[1]
+        assert "status = 'Requested', locked_at = NULL" in sql
+        assert "retry_count = GREATEST(retry_count - 1, 0)" in sql
+        assert "status NOT IN ('Requested', 'Finished', 'Failed')" in sql
+        assert mock_execute.call_args.kwargs["vals"] == ("job-1",)
+
+
+class TestShutdown:
+    def test_records_claimed_jobs_until_done(self):
+        s = Shutdown()
+        assert s.claim(0, lambda: {"id": "a"}) == {"id": "a"}
+        assert s.claim(1, lambda: None) is None
+        s.claim(2, lambda: {"id": "b"})
+        s.done(0)
+        assert s.begin() == ["b"]
+
+    def test_refuses_claims_once_begun_without_asking_the_db(self):
+        s = Shutdown()
+        s.begin()
+        claim = MagicMock()
+        assert s.claim(0, claim) is None
+        claim.assert_not_called()
+        assert s.requested.is_set()
+
+
+class TestHandleSigterm:
+    @patch("exporter.main.release_job")
+    def test_releases_running_jobs_then_exits(self, mock_release):
+        s = Shutdown()
+        s.claim(0, lambda: {"id": "a"})
+        s.claim(1, lambda: {"id": "b"})
+        exit = MagicMock()
+        handle_sigterm("db-url", s, exit=exit)
+        assert mock_release.call_args_list == [call("db-url", "a"), call("db-url", "b")]
+        exit.assert_called_once_with(0)
+        assert s.requested.is_set()
+
+    @patch("exporter.main.release_job")
+    def test_a_failed_release_does_not_stop_the_others_or_the_exit(self, mock_release):
+        mock_release.side_effect = [RuntimeError("db went away"), None]
+        s = Shutdown()
+        s.claim(0, lambda: {"id": "a"})
+        s.claim(1, lambda: {"id": "b"})
+        exit = MagicMock()
+        handle_sigterm("db-url", s, exit=exit)
+        assert mock_release.call_count == 2
+        exit.assert_called_once_with(0)
+
+
+class TestWorkerLoop:
+    @patch("exporter.main.run_job")
+    @patch("exporter.main.claim_job")
+    def test_runs_claimed_jobs_and_stops_claiming_on_shutdown(self, mock_claim, mock_run):
+        s = Shutdown()
+        job = {"id": "a", "retry_count": 1}
+        mock_claim.side_effect = [job, None]
+
+        def run(*a, **k):
+            assert s.begin() == ["a"]
+        mock_run.side_effect = run
+
+        worker_loop(0, "db-url", 3, 10, 0.01, s)
+
+        mock_run.assert_called_once()
+        assert mock_claim.call_count == 1
+        assert s.begin() == []
+
+    @patch("exporter.main.claim_job")
+    def test_exits_at_once_when_shutdown_was_requested(self, mock_claim):
+        s = Shutdown()
+        s.begin()
+        worker_loop(0, "db-url", 3, 10, 60, s)
+        mock_claim.assert_not_called()
+
+    @patch("exporter.main.claim_job")
+    def test_shutdown_interrupts_the_poll_sleep(self, mock_claim):
+        s = Shutdown()
+        mock_claim.return_value = None
+        t = threading.Thread(target=worker_loop, args=(0, "db-url", 3, 10, 3600, s))
+        t.start()
+        while mock_claim.call_count == 0:
+            threading.Event().wait(0.01)
+        s.begin()
+        t.join(timeout=5)
+        assert not t.is_alive()

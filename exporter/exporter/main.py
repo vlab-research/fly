@@ -1,4 +1,5 @@
 import os
+import signal
 import threading
 import time
 from contextlib import contextmanager
@@ -135,6 +136,18 @@ def heartbeating(cnf, export_id, interval):
         t.join()
 
 
+def release_job(cnf, export_id):
+    """
+    Hands a job this process can no longer finish back to the queue, without
+    counting the attempt: being shut down is not the export's failure.
+    """
+    execute(cnf, """
+        UPDATE export_status
+        SET status = 'Requested', locked_at = NULL, retry_count = GREATEST(retry_count - 1, 0)
+        WHERE id = %s AND status NOT IN ('Requested', 'Finished', 'Failed')
+    """, vals=(export_id,))
+
+
 def reset_for_retry(cnf, export_id):
     execute(cnf, """
         UPDATE export_status SET status = 'Requested', locked_at = NULL WHERE id = %s
@@ -190,18 +203,73 @@ def run_job(cnf, job, max_retries, worker="", heartbeat_seconds=HEARTBEAT_SECOND
             mark_failed(cnf, job['id'], e)
 
 
-def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, poll_interval):
-    log.info(f"worker {thread_id} started")
-    while True:
+class Shutdown:
+    """
+    Whether this process is shutting down, and which job each worker is
+    running. Claiming a job and recording it happen under one lock with the
+    shutdown check, so every job is either refused or seen by begin().
+    """
+
+    def __init__(self):
+        self.requested = threading.Event()
+        self._lock = threading.Lock()
+        self._running = {}
+
+    def claim(self, worker_id, claim):
+        with self._lock:
+            if self.requested.is_set():
+                return None
+            job = claim()
+            if job is not None:
+                self._running[worker_id] = job['id']
+            return job
+
+    def done(self, worker_id):
+        with self._lock:
+            self._running.pop(worker_id, None)
+
+    def begin(self):
+        """Refuses every later claim. Returns the ids of the jobs in flight."""
+        with self._lock:
+            self.requested.set()
+            return list(self._running.values())
+
+
+def handle_sigterm(cnf, shutdown, exit=os._exit):
+    """
+    Releases the jobs in flight and exits at once. Kubernetes kills the pod
+    30 s after SIGTERM, mid-export, so finishing is not an option; released,
+    a job goes to another pod on its next poll instead of waiting out
+    STUCK_TIMEOUT_MINUTES.
+    """
+    jobs = shutdown.begin()
+    log.info(f"SIGTERM: releasing {len(jobs)} running export(s) and exiting")
+    for export_id in jobs:
         try:
-            job = claim_job(database_url, max_retries, stuck_timeout_minutes)
+            release_job(cnf, export_id)
+        except Exception as e:
+            log.error(f"could not release export {export_id}, it will be reset as stuck: {e}")
+    exit(0)
+
+
+def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, poll_interval,
+                shutdown):
+    log.info(f"worker {thread_id} started")
+    while not shutdown.requested.is_set():
+        try:
+            job = shutdown.claim(
+                thread_id, lambda: claim_job(database_url, max_retries, stuck_timeout_minutes)
+            )
             if job is None:
-                time.sleep(poll_interval)
+                shutdown.requested.wait(poll_interval)
                 continue
-            run_job(database_url, job, max_retries, worker=f"worker {thread_id} ")
+            try:
+                run_job(database_url, job, max_retries, worker=f"worker {thread_id} ")
+            finally:
+                shutdown.done(thread_id)
         except BaseException as e:
             log.error(f"worker {thread_id} unexpected error: {e}")
-            time.sleep(poll_interval)
+            shutdown.requested.wait(poll_interval)
 
 
 def check_timing(stuck_timeout_minutes, heartbeat_seconds):
@@ -219,11 +287,15 @@ def check_timing(stuck_timeout_minutes, heartbeat_seconds):
 def app():
     check_timing(STUCK_TIMEOUT_MINUTES, HEARTBEAT_SECONDS)
     log.info(f"starting {WORKER_THREADS} export worker threads (poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_EXPORT_RETRIES})")
+    shutdown = Shutdown()
+    # The handler runs on this, the main thread, between its sleeps.
+    signal.signal(signal.SIGTERM, lambda *_: handle_sigterm(DATABASE_URL, shutdown))
 
     def start_worker(i):
         t = threading.Thread(
             target=worker_loop,
-            args=(i, DATABASE_URL, MAX_EXPORT_RETRIES, STUCK_TIMEOUT_MINUTES, POLL_INTERVAL_SECONDS),
+            args=(i, DATABASE_URL, MAX_EXPORT_RETRIES, STUCK_TIMEOUT_MINUTES, POLL_INTERVAL_SECONDS,
+                  shutdown),
             daemon=True,
             name=f"export-worker-{i}",
         )
