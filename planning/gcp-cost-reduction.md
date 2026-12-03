@@ -45,9 +45,11 @@ nor the node pool is in Terraform.
   once the last old daily full (2026-12-01) ages out at 42 days and its soft
   delete passes (~2027-01-19). Deleting old daily fulls early would save ~$50
   once, at the cost of restore points; not done.
-- **Cluster shrink:** the recommended first move is 4 → 3 nodes, not
-  `highmem` → `standard`. It saves the same money and is gated only on the
-  range-size work already in flight. See [Shrinking the cluster](#shrinking-the-cluster).
+- **Cluster shrink:** saves nothing on the bill until the compute commitment
+  ends on **2027-09-22**: the commitment is already ~4 × `e2-highmem-4`. Do the
+  memory and CPU work before then, so the cluster can change shape and the
+  commitment can be resized at that date. 4 → 3 nodes remains the first move.
+  See [Shrinking the cluster](#shrinking-the-cluster).
 
 CockroachDB has its own plans. Start at
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md).
@@ -81,12 +83,10 @@ Two things the estimate could not see:
   `gen-lang-client-0960368275` ($195) are Gemini API spend, not Fly or vlab.
   Every spike in the account's daily cost is Gemini. Filter on
   `project.id = 'toixotoixo'`.
-- **Compute has a 3-year Flexible Committed Use Discount.** A $306/month fee,
-  fully offset by usage credits (`FEE_UTILIZATION_OFFSET`), so it is fully used.
-  VMs cost ~$311/month, so 4 → 3 nodes saves at most ~$78/month, and less if
-  usage falls below the commitment. Check its size and end date (Console →
-  Billing → Commitments; `gcloud compute commitments list` cannot see it)
-  before counting on node savings.
+- **Compute has a 3-year Flexible Committed Use Discount until 2027-09-22.**
+  See [The compute commitment](#the-compute-commitment). It already pays for
+  the four nodes' vCPU and memory, so no node change lowers the bill before
+  then.
 
 ## The bill, estimated from measured usage (2026-12-01)
 
@@ -114,6 +114,35 @@ free tier credit). The billing export would show them.
 the two big buckets are ~47% (~$736/month). None of those three needs any
 CockroachDB work, and together they are worth more than any change to the node
 pool.
+
+## The compute commitment
+
+From Console → Billing → Committed use discounts (read 2026-12-03;
+`gcloud compute commitments list` cannot see it):
+
+| | |
+|---|---|
+| Type | Compute Flexible CUD, scope global, billing account "Virtual Lab" |
+| Commitment | **$0.4266/hour** (~$307–317/month) |
+| Term | 3 years, ends **2027-09-22**. The console shows a term start of 2026-02-05, but the commitment's name says it was recommended on 2024-09-20; the end date is the one that matters |
+
+What it means:
+
+- **It cannot be cancelled, reduced or exchanged.** The fee is billed every hour
+  whether or not anything uses it.
+- **It is about the size of today's nodes.** 4 × `e2-highmem-4` cost ~$311/month
+  at the discounted rate, ~$5 above the commitment. Any smaller shape (3 nodes,
+  `standard-4`, custom) uses less than the commitment and still pays all of it.
+  Until 2027-09-22 a node change saves at most that ~$5.
+- **It covers only vCPU and memory.** Disks, networking and storage are billed
+  on top and can still come down.
+- **It applies across the billing account,** to Compute Engine, GKE Autopilot
+  and Cloud Run in any project. Compute freed here is only a saving if
+  something else on the account would use it.
+
+Before 2027-09-22: finish the memory and CPU work and settle the next shape.
+At 2027-09-22: change the node pool, then buy a new commitment (1-year is the
+safer term) sized to the new floor, or none.
 
 ## Billing export to BigQuery
 
@@ -279,8 +308,10 @@ more money than the machine-type change, and it needs far less in front of it.
 | 3 × `custom-4-24GB` | 379 | 202 + 41 | After 3 nodes is stable and memory is trimmed |
 | 3 × `standard-4` | 323 | 258 + 41 | No: ~38 GiB allocatable, ~50 GiB requested |
 
-On any shape, a **1-year committed use discount** takes ~37% off vCPU and memory
-(3-year: ~55%). There is no commitment today.
+The dollar figures above are list prices. Today's nodes are billed under the
+commitment (~$311/month, not $581), and every shape here costs the full
+commitment until 2027-09-22. The savings column is what each shape is worth
+after that date, at list price, before any new commitment.
 
 ### Recommended path
 
@@ -310,10 +341,11 @@ On any shape, a **1-year committed use discount** takes ~37% off vCPU and memory
      topics' real `min.insync.replicas` before you rely on this.
    - The node pool is not in Terraform. Import it into `infra/envs/prod`
      first, so the resize is a file change.
-4. **Buy a commitment at the floor, not the peak.** Resource-based E2 CUDs are
-   for vCPU and GB in the region, not for a machine type. A 1-year commitment
-   on **12 vCPU + 48 GB** stays valid whatever 3-node shape comes next, and saves
-   ~$120/month at once. Grow the memory commitment once the shape is settled.
+4. **Time the shrink to 2027-09-22,** when the compute commitment ends
+   (see [The compute commitment](#the-compute-commitment)). Steps 1–3 can be
+   proven before then, but a smaller pool saves nothing while it runs. At the
+   end date, size any new commitment to the new floor, not the peak: 1 year,
+   covering only what the smallest planned shape needs.
 5. **Continue the memory plan** (operator, v25.4, ~4 GiB per pod) and take
    `custom-4-24GB` or `standard-4` when the numbers allow. That is the last
    ~$60–110/month, not the first.
