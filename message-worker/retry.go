@@ -3,6 +3,7 @@ package messageworker
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"syscall"
 	"time"
 )
@@ -25,6 +26,8 @@ type RetryConfig struct {
 
 	// sleep waits between attempts; nil is a real sleep. Tests replace it.
 	sleep func(ctx context.Context, d time.Duration) error
+	// random returns a number in [0, 1) for jitter; nil is math/rand/v2.
+	random func() float64
 }
 
 // maxUnbudgetedRetryAfter bounds a Retry-After when MaxElapsed is unset, so a
@@ -88,6 +91,10 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 	if sleep == nil {
 		sleep = sleepCtx
 	}
+	random := config.random
+	if random == nil {
+		random = rand.Float64
+	}
 	started := time.Now()
 
 	// Counted rather than derived from the loop variable: every break below
@@ -112,7 +119,7 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 		if config.MaxElapsed == 0 && retryAfter > maxUnbudgetedRetryAfter {
 			retryAfter = maxUnbudgetedRetryAfter
 		}
-		wait := nextWait(backoff, retryAfter)
+		wait := nextWait(backoff, retryAfter, random())
 
 		// Stop if the next sleep would exceed the time budget. Checked before
 		// sleeping rather than after, so the budget is a ceiling on total time
@@ -135,13 +142,24 @@ func RetryWithBackoff(ctx context.Context, config RetryConfig, fn func() error) 
 }
 
 // nextWait is how long to sleep before the next attempt: the backoff ladder's
-// delay, or the platform's Retry-After when that is longer, since retrying
-// before it is spent only earns another rejection. Retry-After does not move
-// the ladder, and it is not capped by MaxBackoff; MaxElapsed, or
-// maxUnbudgetedRetryAfter without one, bounds it.
-func nextWait(backoff, retryAfter time.Duration) time.Duration {
-	if retryAfter > backoff {
-		return retryAfter
+// delay with equal jitter (somewhere between half and all of it), so senders
+// that failed together do not retry together; or the platform's Retry-After
+// when that is longer, since retrying before it is spent only earns another
+// rejection. Retry-After does not move the ladder, is not jittered and is not
+// capped by MaxBackoff; MaxElapsed, or maxUnbudgetedRetryAfter without one,
+// bounds it. r is in [0, 1).
+func nextWait(backoff, retryAfter time.Duration, r float64) time.Duration {
+	half := backoff / 2
+	return max(half+time.Duration(r*float64(backoff-half)), retryAfter)
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
-	return backoff
 }

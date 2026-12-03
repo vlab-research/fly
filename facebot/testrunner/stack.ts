@@ -484,9 +484,6 @@ export async function startStack(): Promise<Stack> {
     // Turn-connected accounts (credentials.details.provider = 'turn') send to
     // facebot's POST /v1/messages instead of /{phone_number_id}/messages.
     TURN_BASE_URL: 'http://facebot:3000',
-    // The per-account limiter is not under test here; at the production default
-    // of 60/min it would only add latency to the Turn flows.
-    TURN_RATE_PER_MINUTE: '6000',
     // 360dialog-connected accounts send to facebot's POST /d360/messages.
     D360_BASE_URL: 'http://facebot:3000/d360',
   };

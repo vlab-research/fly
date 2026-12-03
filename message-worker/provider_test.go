@@ -285,13 +285,13 @@ func answer(body string) func(http.ResponseWriter, int) {
 	return func(w http.ResponseWriter, _ int) { _, _ = w.Write([]byte(body)) }
 }
 
-// providerClient sends every account through provider p at url, unpaced, with
+// providerClient sends every account through provider p at url, with
 // the Meta Cloud API at metaURL.
 func providerClient(p Provider, url, metaURL string) *WhatsAppClient {
 	store := NewStaticTokenStore("cred").WithProvider(p)
 	return NewWhatsAppClient(metaURL, store).
 		WithRetryCodes([]int{131056}).
-		WithProviders(map[Provider]ProviderConfig{p: {BaseURL: url}})
+		WithProviders(map[Provider]string{p: url})
 }
 
 func TestProviderSend_Request(t *testing.T) {
@@ -338,7 +338,7 @@ func TestMetaSend_UnchangedWithPartnersConfigured(t *testing.T) {
 			defer meta.Close()
 
 			client := NewWhatsAppClient(meta.server.URL, NewStaticTokenStore("meta-token")).
-				WithProviders(map[Provider]ProviderConfig{p: {BaseURL: partner.server.URL, RatePerMinute: 60}})
+				WithProviders(map[Provider]string{p: partner.server.URL})
 			resp, err := client.SendMessage(context.Background(), "PHONE_1", "27123", helloText, nil)
 			require.NoError(t, err)
 			assert.Equal(t, "wamid.test", resp.MessageID)
@@ -400,28 +400,6 @@ func TestProviderSend_MetaBlockIsNotRetried(t *testing.T) {
 	assert.Equal(t, 1, attempts)
 }
 
-func TestProviderSend_Pacing(t *testing.T) {
-	srv := newProviderServer(answer(`{"messages":[{"id":"wamid.p"}]}`))
-	defer srv.server.Close()
-
-	// Turn is paced by default; 360dialog is not.
-	assert.NotNil(t, NewWhatsAppClient("", nil).routes[ProviderTurn].pacer)
-	assert.Nil(t, NewWhatsAppClient("", nil).routes[ProviderD360].pacer)
-	assert.Nil(t, NewWhatsAppClient("", nil).routes[ProviderMeta].pacer)
-
-	client := providerClient(ProviderTurn, srv.server.URL, "http://meta.invalid")
-	pacer, slept := fakePacer(60)
-	route := client.routes[ProviderTurn]
-	route.pacer = pacer
-	client.routes[ProviderTurn] = route
-	for i := 0; i < 3; i++ {
-		_, err := client.SendMessage(context.Background(), "WA_P", "27123", helloText, nil)
-		require.NoError(t, err)
-	}
-	assert.Equal(t, []time.Duration{time.Second, 2 * time.Second}, *slept)
-	assert.Len(t, srv.requests(), 3)
-}
-
 // ---- worker -------------------------------------------------------------------
 
 // An exhausted balance reaches botserver as STATE_ACTIONS (ERROR, which dean
@@ -458,38 +436,26 @@ func TestWorker_D360InsufficientBalanceReportsStateActions(t *testing.T) {
 
 // ---- config -----------------------------------------------------------------
 
-func TestLoadConfig_ProviderDefaultsAndValidation(t *testing.T) {
+func TestLoadConfig_ProviderBaseURLs(t *testing.T) {
 	for _, v := range requiredEnv {
 		t.Setenv(v.name, "1")
 	}
-	for _, name := range []string{"TURN_BASE_URL", "TURN_RATE_PER_MINUTE", "D360_BASE_URL", "D360_RATE_PER_MINUTE"} {
-		t.Setenv(name, "")
-	}
+	t.Setenv("TURN_BASE_URL", "")
+	t.Setenv("D360_BASE_URL", "")
 
 	cfg, err := LoadConfigFromEnv()
 	require.NoError(t, err)
-	assert.Equal(t, map[Provider]ProviderConfig{
-		ProviderTurn: {BaseURL: "https://whatsapp.turn.io", RatePerMinute: 60},
-		ProviderD360: {BaseURL: "https://waba-v2.360dialog.io", RatePerMinute: 0},
+	assert.Equal(t, map[Provider]string{
+		ProviderTurn: "https://whatsapp.turn.io",
+		ProviderD360: "https://waba-v2.360dialog.io",
 	}, cfg.Providers)
 
 	t.Setenv("TURN_BASE_URL", "http://facebot:3000")
-	t.Setenv("TURN_RATE_PER_MINUTE", "600")
 	t.Setenv("D360_BASE_URL", "http://facebot:3000/d360")
-	t.Setenv("D360_RATE_PER_MINUTE", "4800")
 	cfg, err = LoadConfigFromEnv()
 	require.NoError(t, err)
-	assert.Equal(t, map[Provider]ProviderConfig{
-		ProviderTurn: {BaseURL: "http://facebot:3000", RatePerMinute: 600},
-		ProviderD360: {BaseURL: "http://facebot:3000/d360", RatePerMinute: 4800},
+	assert.Equal(t, map[Provider]string{
+		ProviderTurn: "http://facebot:3000",
+		ProviderD360: "http://facebot:3000/d360",
 	}, cfg.Providers)
-
-	t.Setenv("TURN_RATE_PER_MINUTE", "0")
-	_, err = LoadConfigFromEnv()
-	require.ErrorContains(t, err, "TURN_RATE_PER_MINUTE must be a positive integer")
-
-	t.Setenv("TURN_RATE_PER_MINUTE", "60")
-	t.Setenv("D360_RATE_PER_MINUTE", "-1")
-	_, err = LoadConfigFromEnv()
-	require.ErrorContains(t, err, "D360_RATE_PER_MINUTE must be zero (unpaced) or a positive integer")
 }

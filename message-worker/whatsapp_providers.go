@@ -14,14 +14,10 @@ import (
 // shared by all of them. API facts and their sources are in
 // documentation/turn-whatsapp.md and documentation/360dialog-whatsapp.md.
 type waProvider struct {
-	// Config is read from <envPrefix>_BASE_URL and <envPrefix>_RATE_PER_MINUTE;
-	// empty for Meta, whose URL is WHATSAPP_GRAPH_URL.
+	// The API root is read from <envPrefix>_BASE_URL; envPrefix is empty for
+	// Meta, whose URL is WHATSAPP_GRAPH_URL.
 	envPrefix      string
 	defaultBaseURL string
-	// defaultRate is sends per minute per number, per replica; 0 is unpaced.
-	defaultRate int
-	// mustPace refuses a rate of 0.
-	mustPace bool
 
 	url  func(baseURL, accountID string) string
 	auth func(h http.Header, credential string)
@@ -47,12 +43,11 @@ var waProviders = map[Provider]waProvider{
 	},
 
 	// Turn identifies the number by its token, so no number is in the path.
-	// Its documented default limit is 60 calls a minute per number.
+	// Its documented default limit is 60 calls a minute per number; a 429 is
+	// retried on the jittered backoff ladder (retry.go).
 	ProviderTurn: {
 		envPrefix:      "TURN",
 		defaultBaseURL: "https://whatsapp.turn.io",
-		defaultRate:    60,
-		mustPace:       true,
 		url:            func(baseURL, _ string) string { return strings.TrimRight(baseURL, "/") + "/v1/messages" },
 		auth:           bearerAuth,
 		body:           buildTurnSendBody,
@@ -60,8 +55,7 @@ var waProviders = map[Provider]waProvider{
 	},
 
 	// 360dialog takes the Cloud API body as is; the API key selects the number.
-	// It allows 80 msg/s per number by default, as the Cloud API does, so it
-	// is unpaced like Meta and its 429s are retried after Retry-After.
+	// It allows 80 msg/s per number by default, as the Cloud API does.
 	ProviderD360: {
 		envPrefix:      "D360",
 		defaultBaseURL: "https://waba-v2.360dialog.io",

@@ -183,9 +183,8 @@ func TestRetryWithBackoff_ExponentialBackoff(t *testing.T) {
 	RetryWithBackoff(context.Background(), config, fn)
 	duration := time.Since(start)
 
-	// Expected backoffs: 50ms, 100ms, 200ms
-	// Total: ~350ms minimum
-	minExpectedDuration := 300 * time.Millisecond
+	// Ladder 50ms, 100ms, 200ms, each jittered down by at most half.
+	minExpectedDuration := 175 * time.Millisecond
 	if duration < minExpectedDuration {
 		t.Errorf("Expected at least %v duration, got %v", minExpectedDuration, duration)
 	}

@@ -41,11 +41,10 @@ type Config struct {
 	FacebookGraphURL string // For Messenger/Instagram (e.g., "https://graph.facebook.com/v18.0" or "http://gbv-facebot")
 	WhatsAppGraphURL string // WhatsApp Cloud API base (e.g., "https://graph.facebook.com/v18.0" or a mock)
 
-	// Partner WhatsApp providers (Turn, 360dialog), for accounts whose
-	// credentials name one: <PREFIX>_BASE_URL and <PREFIX>_RATE_PER_MINUTE,
-	// prefixes and defaults in waProviders. The rate paces each number, per
-	// replica (pacer.go).
-	Providers map[Provider]ProviderConfig
+	// Partner WhatsApp providers' (Turn, 360dialog) API roots, for accounts
+	// whose credentials name one: <PREFIX>_BASE_URL, prefixes and defaults in
+	// waProviders.
+	Providers map[Provider]string
 
 	// Legacy config (kept for backwards compatibility but not used)
 	MessengerURL    string
@@ -144,35 +143,14 @@ func LoadConfigFromEnv() (*Config, error) {
 	}
 	config.MediaProviders = providers
 
-	if config.Providers, err = loadProviderConfigs(); err != nil {
-		return nil, err
+	config.Providers = map[Provider]string{}
+	for name, p := range waProviders {
+		if p.envPrefix != "" {
+			config.Providers[name] = getEnvOrDefault(p.envPrefix+"_BASE_URL", p.defaultBaseURL)
+		}
 	}
 
 	return config, nil
-}
-
-// loadProviderConfigs reads each partner provider's base URL and rate.
-func loadProviderConfigs() (map[Provider]ProviderConfig, error) {
-	configs := map[Provider]ProviderConfig{}
-	for name, p := range waProviders {
-		if p.envPrefix == "" {
-			continue
-		}
-		rateVar := p.envPrefix + "_RATE_PER_MINUTE"
-		cfg := ProviderConfig{
-			BaseURL:       getEnvOrDefault(p.envPrefix+"_BASE_URL", p.defaultBaseURL),
-			RatePerMinute: getEnvAsInt(rateVar, p.defaultRate),
-		}
-		if cfg.RatePerMinute < 0 || (p.mustPace && cfg.RatePerMinute == 0) {
-			want := "zero (unpaced) or a positive integer"
-			if p.mustPace {
-				want = "a positive integer"
-			}
-			return nil, fmt.Errorf("%s must be %s, got %q", rateVar, want, os.Getenv(rateVar))
-		}
-		configs[name] = cfg
-	}
-	return configs, nil
 }
 
 func getEnvOrDefault(key, defaultValue string) string {

@@ -24,37 +24,21 @@ type WhatsAppClient struct {
 	routes     map[Provider]waRoute
 }
 
-// waRoute is a provider as configured: where it is and how fast it may be sent to.
+// waRoute is a provider as configured: where it is.
 type waRoute struct {
 	waProvider
 	baseURL string
-	pacer   *Pacer // nil: unpaced
-}
-
-// ProviderConfig is a partner provider's API root and its rate per number per
-// minute, per replica; 0 leaves it unpaced.
-type ProviderConfig struct {
-	BaseURL       string
-	RatePerMinute int
-}
-
-func newWARoute(p waProvider, cfg ProviderConfig) waRoute {
-	route := waRoute{waProvider: p, baseURL: cfg.BaseURL}
-	if cfg.RatePerMinute > 0 {
-		route.pacer = NewPacer(cfg.RatePerMinute)
-	}
-	return route
 }
 
 // NewWhatsAppClient sends Meta accounts' messages to the Cloud API at baseURL,
-// and partner providers' to their default API roots at their default rates
-// until WithProviders says otherwise.
+// and partner providers' to their default API roots until WithProviders says
+// otherwise.
 func NewWhatsAppClient(baseURL string, tokenStore TokenStore) *WhatsAppClient {
 	routes := make(map[Provider]waRoute, len(waProviders))
 	for name, p := range waProviders {
-		routes[name] = newWARoute(p, ProviderConfig{BaseURL: p.defaultBaseURL, RatePerMinute: p.defaultRate})
+		routes[name] = waRoute{p, p.defaultBaseURL}
 	}
-	routes[ProviderMeta] = newWARoute(waProviders[ProviderMeta], ProviderConfig{BaseURL: baseURL})
+	routes[ProviderMeta] = waRoute{waProviders[ProviderMeta], baseURL}
 	return &WhatsAppClient{
 		tokenStore: tokenStore,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
@@ -74,10 +58,10 @@ func (c *WhatsAppClient) WithRetryCodes(codes []int) *WhatsAppClient {
 	return c
 }
 
-// WithProviders configures partner providers (Config.Providers).
-func (c *WhatsAppClient) WithProviders(configs map[Provider]ProviderConfig) *WhatsAppClient {
-	for name, cfg := range configs {
-		c.routes[name] = newWARoute(waProviders[name], cfg)
+// WithProviders sets partner providers' API roots (Config.Providers).
+func (c *WhatsAppClient) WithProviders(baseURLs map[Provider]string) *WhatsAppClient {
+	for name, baseURL := range baseURLs {
+		c.routes[name] = waRoute{waProviders[name], baseURL}
 	}
 	return c
 }
@@ -122,13 +106,6 @@ func (c *WhatsAppClient) SendMessage(ctx context.Context, platformAccountID, use
 	data, err := route.body(userID, waMsg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	// The account id paces even where the provider does not need it in the URL.
-	if route.pacer != nil {
-		if err := route.pacer.Wait(ctx, platformAccountID); err != nil {
-			return nil, err
-		}
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", route.url(route.baseURL, platformAccountID), bytes.NewReader(data))

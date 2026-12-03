@@ -1000,21 +1000,24 @@ message-worker:
   # Sized against the measured WhatsApp 131056 cooldown of <= 88.6s. Under a
   # doubling delay the attempt count is a poor proxy for elapsed time, so the
   # ladder is bounded by MAX_RETRY_ELAPSED and the attempt count is set high
-  # enough not to bind:
+  # enough not to bind. Each delay is jittered to between half and all of its
+  # ladder value, so the attempts land somewhere between these two rows:
   #
-  #   attempt   1   2    3    4   5   6    7    8    9   10   11   12    13    14
-  #   at (s)    0  0.2  0.6  1.4  3  6.2  12.6 25.4 40.4 55.4 70.4 85.4 100.4 115.4
+  #   attempt            1  2    3    4    5    6    7     8     9     10   ...  25
+  #   at (s), full delays 0  0.2  0.6  1.4  3.0  6.2  12.6  25.4  40.4  55.4  (budget ends ~115s)
+  #   at (s), half delays 0  0.1  0.3  0.7  1.5  3.1  6.3   12.7  20.2  27.7  ... 140
   #
-  # Attempts 13 and 14 land after the cooldown, which is the point. A shorter
-  # budget looks reasonable and never succeeds: cap 30s / budget 95s gives 10
-  # attempts ending at 81s, entirely inside the cooldown.
+  # Either way the last attempts land after the cooldown, which is the point,
+  # and the 120s budget binds before 25 attempts do. A shorter budget looks
+  # reasonable and never succeeds: cap 30s / budget 95s gives 10 attempts
+  # ending at 81s, entirely inside the cooldown.
   #
   # A parked worker costs one worker of NUM_WORKERS and delays no other
   # recipient -- burrow v0.2.0 processes a key on one worker at a time, so a
   # rate-limited user cannot contend with themselves or block anyone else.
   # That is what makes a ladder this long affordable.
   - name: MAX_RETRY_ATTEMPTS
-    value: "15"
+    value: "25"
   - name: INITIAL_BACKOFF_MS
     value: "200"
   - name: MAX_BACKOFF_MS
@@ -1031,22 +1034,14 @@ message-worker:
     # different code spaces, and whatsapp_client.go used to borrow this list,
     # which is why no WhatsApp rate limit was ever retried.
     value: "1200,551"
-  # Turn.io sends, for whatsapp_business accounts with details.provider=turn.
-  # TURN_RATE_PER_MINUTE paces each Turn number per replica; Turn's default
-  # API limit is 60 calls/min per number, so raise this only after Turn raises
-  # ours. See planning/turn-integration.md.
+  # Partner provider API roots, for whatsapp_business accounts whose
+  # details.provider is turn or 360dialog. Their per-number rate limits are
+  # handled by retrying a 429 on the retry ladder above (Retry-After when
+  # given). See documentation/turn-whatsapp.md, documentation/360dialog-whatsapp.md.
   - name: TURN_BASE_URL
     value: "https://whatsapp.turn.io"
-  - name: TURN_RATE_PER_MINUTE
-    value: "60"
-  # 360dialog sends, for whatsapp_business accounts with
-  # details.provider=360dialog. D360_RATE_PER_MINUTE "0" leaves each number
-  # unpaced (360dialog allows 80 msg/s per number, as the Cloud API does) and
-  # relies on 429 handling. See planning/360dialog-integration.md.
   - name: D360_BASE_URL
     value: "https://waba-v2.360dialog.io"
-  - name: D360_RATE_PER_MINUTE
-    value: "0"
   - name: WHATSAPP_RETRY_CODES
     # Cloud API error codes retried in the worker. Comma-separated; empty
     # disables in-worker code retries entirely.

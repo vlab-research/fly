@@ -11,9 +11,11 @@ import (
 
 // ---- Retry-After ------------------------------------------------------------
 
-// recordSleeps makes cfg record its waits instead of sleeping.
+// recordSleeps makes cfg record its waits instead of sleeping, with jitter at
+// its maximum so the waits are the ladder's own delays.
 func recordSleeps(cfg *RetryConfig) *[]time.Duration {
 	slept := []time.Duration{}
+	cfg.random = func() float64 { return 1 }
 	cfg.sleep = func(ctx context.Context, d time.Duration) error {
 		slept = append(slept, d)
 		return nil
@@ -22,9 +24,24 @@ func recordSleeps(cfg *RetryConfig) *[]time.Duration {
 }
 
 func TestNextWait(t *testing.T) {
-	assert.Equal(t, 200*time.Millisecond, nextWait(200*time.Millisecond, 0))
-	assert.Equal(t, 2*time.Second, nextWait(200*time.Millisecond, 2*time.Second))
-	assert.Equal(t, time.Second, nextWait(time.Second, 500*time.Millisecond))
+	ms := time.Millisecond
+	assert.Equal(t, 100*ms, nextWait(200*ms, 0, 0), "jitter takes off at most half")
+	assert.Equal(t, 150*ms, nextWait(200*ms, 0, 0.5))
+	assert.Equal(t, 2*time.Second, nextWait(200*ms, 2*time.Second, 0.5), "Retry-After is a floor")
+	assert.Equal(t, 500*ms, nextWait(time.Second, 500*ms, 0), "jitter is never cut below Retry-After")
+	assert.Equal(t, 750*ms, nextWait(time.Second, 500*ms, 0.5))
+}
+
+func TestRetryWithBackoff_JittersTheLadder(t *testing.T) {
+	cfg := RetryConfig{MaxAttempts: 5, InitialBackoff: 100 * time.Millisecond, MaxBackoff: 400 * time.Millisecond}
+	slept := recordSleeps(&cfg)
+	cfg.random = func() float64 { return 0.5 }
+	_, err := RetryWithBackoff(context.Background(), cfg, func() error {
+		return &PlatformError{StatusCode: 503, Retriable: true}
+	})
+	require.Error(t, err)
+	ms := time.Millisecond
+	assert.Equal(t, []time.Duration{75 * ms, 150 * ms, 300 * ms, 300 * ms}, *slept)
 }
 
 func TestRetryWithBackoff_HonoursRetryAfter(t *testing.T) {
