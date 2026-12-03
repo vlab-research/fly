@@ -243,6 +243,32 @@ spec:
               SKU, the delivered value and the declared window.
             runbook_url: "{{ $runbook }}#paymentpindrift"
 
+        # ---- Respondents waiting overdue on a payment ----------------------
+        #
+        # Reads the respondent's state through sql_exporter rather than
+        # dinersclub's counters, so it also catches a payment stuck with no
+        # failure reported. One alert per survey, so it names who is affected.
+        # sql_exporter reads only the production database, so there is no
+        # namespace matcher: its series carry namespace="monitoring".
+        - alert: PaymentWaitingOverdue
+          expr: |
+            sum by (provider, researcher, survey) (
+              survey_payment_waiting_overdue
+            ) > {{ $p.overdueWaitThreshold }}
+          for: {{ $p.overdueWaitFor }}
+          labels:
+            severity: warning
+            component: payments
+          annotations:
+            summary: "{{`{{ $value | printf \"%.0f\" }}`}} respondents of {{`{{ $labels.survey }}`}} waiting over 15 min on a {{`{{ $labels.provider }}`}} payment"
+            description: >-
+              {{`{{ $value | printf "%.0f" }}`}} respondents of {{`{{ $labels.survey }}`}}
+              ({{`{{ $labels.researcher }}`}}) have been waiting on a
+              {{`{{ $labels.provider }}`}} payment for between 15 minutes and
+              14 days. The payments row of the live-traffic dashboard breaks it
+              down by shortcode and page.
+            runbook_url: "{{ $runbook }}#paymentwaitingoverdue"
+
         # ---- dinersclub is broken, rather than the payments ----------------
         #
         # Faults in dinersclub itself: a malformed Kafka message, a database
