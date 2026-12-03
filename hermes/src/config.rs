@@ -32,10 +32,8 @@ impl Config {
         Ok(Config {
             event_topic: std::env::var("BOTSERVER_EVENT_TOPIC")
                 .map_err(|_| "BOTSERVER_EVENT_TOPIC not set")?,
-            verify_token: std::env::var("VERIFY_TOKEN")
-                .map_err(|_| "VERIFY_TOKEN not set")?,
-            kafka_brokers: std::env::var("KAFKA_BROKERS")
-                .map_err(|_| "KAFKA_BROKERS not set")?,
+            verify_token: std::env::var("VERIFY_TOKEN").map_err(|_| "VERIFY_TOKEN not set")?,
+            kafka_brokers: std::env::var("KAFKA_BROKERS").map_err(|_| "KAFKA_BROKERS not set")?,
             kafka_connection_timeout_ms: std::env::var("KAFKA_CONNECTION_TIMEOUT")
                 .ok()
                 .and_then(|s| s.parse().ok())

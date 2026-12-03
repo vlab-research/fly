@@ -67,7 +67,10 @@ pub async fn require_meta_signature(
         .unwrap_or(false);
 
     if !valid {
-        error!("[ERR] webhook signature verification failed for {}", parts.uri.path());
+        error!(
+            "[ERR] webhook signature verification failed for {}",
+            parts.uri.path()
+        );
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -184,12 +187,18 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
             .to_string();
 
         if value.get("messages").is_none() && value.get("statuses").is_none() {
-            warn!("[DROP] whatsapp change with no messages/statuses: {}", change);
+            warn!(
+                "[DROP] whatsapp change with no messages/statuses: {}",
+                change
+            );
         }
 
         // Log when phone_number_id is empty (no account_id derivable)
         if phone_number_id.is_empty() {
-            warn!("[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change: {}", change);
+            warn!(
+                "[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change: {}",
+                change
+            );
         }
 
         for key in &["messages", "statuses"] {
@@ -197,7 +206,7 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
                 let events = items
                     .iter()
                     .map(|item| stamp_whatsapp_event(item.clone(), &phone_number_id));
-                produce_stamped(state, events).await;
+                produce_stamped(state, events);
             }
         }
     }
@@ -210,23 +219,27 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
 /// webhook settings cannot add a header.
 pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
 
-/// Parses a webhook body as JSON, logging errors with provider and account context.
-/// Returns BadRequest on parse failure.
+/// A partner webhook body as JSON, or 400.
 fn parse_json_body(provider: &str, account_id: &str, body: &[u8]) -> Result<Value, StatusCode> {
     serde_json::from_slice(body).map_err(|e| {
-        error!("[ERR] {} webhook body is not JSON for account_id {}: {}", provider, account_id, e);
+        error!(
+            "[ERR] {} webhook body is not JSON for account_id {}: {}",
+            provider, account_id, e
+        );
         StatusCode::BAD_REQUEST
     })
 }
 
-/// Publishes a stream of stamped events to Kafka, logging any errors.
-async fn produce_stamped<I>(state: &AppState, events: I)
+/// Produces each stamped event; one that failed to stamp is logged and skipped.
+fn produce_stamped<I>(state: &AppState, events: I)
 where
     I: Iterator<Item = Result<(String, Vec<u8>), crate::event::EventError>>,
 {
     for event in events {
         match event {
-            Ok((user, bytes)) => state.producer.produce(&state.config.event_topic, user, bytes),
+            Ok((user, bytes)) => state
+                .producer
+                .produce(&state.config.event_topic, user, bytes),
             Err(e) => error!("[ERR] stamp_whatsapp_event: {}", e),
         }
     }
@@ -250,11 +263,16 @@ impl FromRequestParts<AppState> for PartnerAccount {
         let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
             .await
             .map_err(|_| StatusCode::NOT_FOUND)?;
-        let account_id = params.get("account_id").cloned().ok_or(StatusCode::NOT_FOUND)?;
-        let presented = params
-            .get("token")
-            .map(String::as_str)
-            .or_else(|| parts.headers.get(WEBHOOK_TOKEN_HEADER).and_then(|v| v.to_str().ok()));
+        let account_id = params
+            .get("account_id")
+            .cloned()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let presented = params.get("token").map(String::as_str).or_else(|| {
+            parts
+                .headers
+                .get(WEBHOOK_TOKEN_HEADER)
+                .and_then(|v| v.to_str().ok())
+        });
 
         let path = parts.uri.path().split('/').nth(1).unwrap_or("");
         match check_webhook_token(
@@ -268,11 +286,17 @@ impl FromRequestParts<AppState> for PartnerAccount {
                 Err(StatusCode::SERVICE_UNAVAILABLE)
             }
             TokenCheck::Missing => {
-                error!("[ERR] /{} webhook for account_id {} has no webhook token", path, account_id);
+                error!(
+                    "[ERR] /{} webhook for account_id {} has no webhook token",
+                    path, account_id
+                );
                 Err(StatusCode::UNAUTHORIZED)
             }
             TokenCheck::Invalid => {
-                error!("[ERR] /{} webhook for account_id {} has a wrong webhook token", path, account_id);
+                error!(
+                    "[ERR] /{} webhook for account_id {} has a wrong webhook token",
+                    path, account_id
+                );
                 Err(StatusCode::FORBIDDEN)
             }
         }
@@ -300,15 +324,18 @@ pub async fn handle_turn(
 
     let payload = match parse_json_body("turn", &account_id, &body) {
         Ok(v) => v,
-        Err(_) => return StatusCode::BAD_REQUEST,
+        Err(status) => return status,
     };
 
     let events = turn_events(&payload, &account_id);
     if events.is_empty() {
-        warn!("[DROP] turn webhook with no messages/statuses for account_id {}: {}", account_id, payload);
+        warn!(
+            "[DROP] turn webhook with no messages/statuses for account_id {}: {}",
+            account_id, payload
+        );
     }
 
-    produce_stamped(&state, events.into_iter()).await;
+    produce_stamped(&state, events.into_iter());
     StatusCode::OK
 }
 
@@ -324,7 +351,7 @@ pub async fn handle_d360(
 ) -> StatusCode {
     let payload = match parse_json_body("360dialog", &account_id, &body) {
         Ok(v) => v,
-        Err(_) => return StatusCode::BAD_REQUEST,
+        Err(status) => return status,
     };
 
     let (payload, dropped) = retain_account_changes(&payload, &account_id);
@@ -392,7 +419,8 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
             for event_data in events {
                 // Log when account_id is not derivable (malformed webhook)
                 if messenger_account_id(event_data).is_none() {
-                    let reason = if event_data.get("message")
+                    let reason = if event_data
+                        .get("message")
                         .and_then(|m| m.get("is_echo"))
                         .and_then(|e| e.as_bool())
                         .unwrap_or(false)
@@ -401,12 +429,17 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
                     } else {
                         "no recipient"
                     };
-                    warn!("[NO_CONVERSATION_MESSENGER] could not derive account_id ({}): {}", reason, event_data);
+                    warn!(
+                        "[NO_CONVERSATION_MESSENGER] could not derive account_id ({}): {}",
+                        reason, event_data
+                    );
                 }
 
                 match stamp_event(event_data.clone(), "messenger") {
                     Ok((user, bytes)) => {
-                        state.producer.produce(&state.config.event_topic, user, bytes);
+                        state
+                            .producer
+                            .produce(&state.config.event_topic, user, bytes);
                     }
                     Err(e) => {
                         error!("[ERR] stamp_event: {}", e);
@@ -460,7 +493,10 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
     }
 
     if !handled {
-        warn!("[DROP] webhook entry with no processable payload: {}", entry);
+        warn!(
+            "[DROP] webhook entry with no processable payload: {}",
+            entry
+        );
     }
 
     Ok(())
@@ -548,7 +584,9 @@ pub async fn handle_synthetic(
     }
 
     let bytes = serde_json::to_vec(&message).expect("serialization is infallible");
-    state.producer.produce(&state.config.event_topic, user, bytes);
+    state
+        .producer
+        .produce(&state.config.event_topic, user, bytes);
 
     StatusCode::OK
 }

@@ -1,4 +1,7 @@
-use axum::{body::Body, http::{Request, StatusCode}};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use hermes::{
     config::Config,
     handlers::{build_router, AppState},
@@ -19,7 +22,10 @@ struct MockProducer {
 
 impl MockProducer {
     fn new() -> Self {
-        MockProducer { calls: Mutex::new(vec![]), ready: true }
+        MockProducer {
+            calls: Mutex::new(vec![]),
+            ready: true,
+        }
     }
 
     fn get_calls(&self) -> Vec<(String, String, Vec<u8>)> {
@@ -29,7 +35,10 @@ impl MockProducer {
 
 impl EventProducer for MockProducer {
     fn produce(&self, topic: &str, key: String, payload: Vec<u8>) {
-        self.calls.lock().unwrap().push((topic.to_string(), key, payload));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((topic.to_string(), key, payload));
     }
 
     fn is_ready(&self) -> bool {
@@ -164,7 +173,10 @@ async fn single_handover_event_produces_one_record() {
     assert_eq!(key, "user123");
     let event: serde_json::Value = serde_json::from_slice(data).unwrap();
     assert_eq!(event["source"], "messenger");
-    assert_eq!(event["pass_thread_control"]["new_owner_app_id"], "our_app_id");
+    assert_eq!(
+        event["pass_thread_control"]["new_owner_app_id"],
+        "our_app_id"
+    );
 }
 
 #[tokio::test]
@@ -490,7 +502,10 @@ async fn whatsapp_missing_changes_returns_200_no_produce() {
     let app = make_app(producer.clone());
 
     let resp = app
-        .oneshot(json_post("/whatsapp", json!({ "entry": [{ "id": "WABA" }] })))
+        .oneshot(json_post(
+            "/whatsapp",
+            json!({ "entry": [{ "id": "WABA" }] }),
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -536,7 +551,11 @@ async fn health_returns_200_when_ready() {
     let producer = Arc::new(MockProducer::new()); // ready = true
     let app = make_app(producer);
 
-    let req = Request::builder().method("GET").uri("/health").body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .method("GET")
+        .uri("/health")
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -544,7 +563,10 @@ async fn health_returns_200_when_ready() {
 // --- X-Hub-Signature-256 enforcement (FB_APP_SECRET set) ---
 
 fn make_config_with_secret() -> Config {
-    Config { fb_app_secret: Some("app-secret".into()), ..make_config() }
+    Config {
+        fb_app_secret: Some("app-secret".into()),
+        ..make_config()
+    }
 }
 
 fn wa_message_payload() -> serde_json::Value {
@@ -587,7 +609,11 @@ async fn signed_whatsapp_post_with_valid_signature_produces() {
     let app = make_app_with_config(producer.clone(), make_config_with_secret());
 
     let resp = app
-        .oneshot(signed_json_post("/whatsapp", wa_message_payload(), "app-secret"))
+        .oneshot(signed_json_post(
+            "/whatsapp",
+            wa_message_payload(),
+            "app-secret",
+        ))
         .await
         .unwrap();
 
@@ -600,7 +626,10 @@ async fn unsigned_whatsapp_post_rejected_when_secret_configured() {
     let producer = Arc::new(MockProducer::new());
     let app = make_app_with_config(producer.clone(), make_config_with_secret());
 
-    let resp = app.oneshot(json_post("/whatsapp", wa_message_payload())).await.unwrap();
+    let resp = app
+        .oneshot(json_post("/whatsapp", wa_message_payload()))
+        .await
+        .unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(producer.get_calls().len(), 0);
@@ -612,7 +641,11 @@ async fn wrongly_signed_whatsapp_post_rejected() {
     let app = make_app_with_config(producer.clone(), make_config_with_secret());
 
     let resp = app
-        .oneshot(signed_json_post("/whatsapp", wa_message_payload(), "wrong-secret"))
+        .oneshot(signed_json_post(
+            "/whatsapp",
+            wa_message_payload(),
+            "wrong-secret",
+        ))
         .await
         .unwrap();
 
@@ -673,7 +706,10 @@ async fn verify_handshake_and_synthetic_bypass_signature_check() {
     assert_eq!(resp.status(), StatusCode::OK);
 
     let synthetic = json!({ "user": "u1", "event": "external" });
-    let resp = app.oneshot(json_post("/synthetic", synthetic)).await.unwrap();
+    let resp = app
+        .oneshot(json_post("/synthetic", synthetic))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(producer.get_calls().len(), 1);
 }
@@ -862,7 +898,10 @@ async fn whatsapp_produces_account_id_from_phone_number_id_and_platform() {
 const TOKEN_KEY: &str = "partner-token-key";
 
 fn make_partner_config() -> Config {
-    Config { provider_webhook_token_key: Some(TOKEN_KEY.into()), ..make_config() }
+    Config {
+        provider_webhook_token_key: Some(TOKEN_KEY.into()),
+        ..make_config()
+    }
 }
 
 /// Where a partner webhook request carries its token.
@@ -902,7 +941,10 @@ fn good_token(at: TokenAt, account_id: &str) -> Option<(TokenAt, String)> {
 
 async fn status_and_calls(config: Config, req: Request<Body>) -> (StatusCode, usize) {
     let producer = Arc::new(MockProducer::new());
-    let resp = make_app_with_config(producer.clone(), config).oneshot(req).await.unwrap();
+    let resp = make_app_with_config(producer.clone(), config)
+        .oneshot(req)
+        .await
+        .unwrap();
     (resp.status(), producer.get_calls().len())
 }
 
@@ -913,11 +955,20 @@ fn token_rejections(account_id: &str) -> Vec<(Option<(TokenAt, String)>, StatusC
     vec![
         (None, StatusCode::UNAUTHORIZED),
         (Some((TokenAt::Header, "".into())), StatusCode::UNAUTHORIZED),
-        (Some((TokenAt::Header, other_key.clone())), StatusCode::FORBIDDEN),
+        (
+            Some((TokenAt::Header, other_key.clone())),
+            StatusCode::FORBIDDEN,
+        ),
         (Some((TokenAt::Path, other_key)), StatusCode::FORBIDDEN),
-        (Some((TokenAt::Header, other_account.clone())), StatusCode::FORBIDDEN),
+        (
+            Some((TokenAt::Header, other_account.clone())),
+            StatusCode::FORBIDDEN,
+        ),
         (Some((TokenAt::Path, other_account)), StatusCode::FORBIDDEN),
-        (Some((TokenAt::Header, "not-hex".into())), StatusCode::FORBIDDEN),
+        (
+            Some((TokenAt::Header, "not-hex".into())),
+            StatusCode::FORBIDDEN,
+        ),
     ]
 }
 
@@ -954,13 +1005,24 @@ fn turn_items() -> (serde_json::Value, serde_json::Value) {
 }
 
 fn turn_post(body: &serde_json::Value, at: TokenAt, subscription: Option<&str>) -> Request<Body> {
-    let headers: Vec<(&str, &str)> =
-        subscription.map(|s| vec![("x-turn-hook-subscription", s)]).unwrap_or_default();
-    partner_post("turn", TURN_ACCOUNT, body, good_token(at, TURN_ACCOUNT), &headers)
+    let headers: Vec<(&str, &str)> = subscription
+        .map(|s| vec![("x-turn-hook-subscription", s)])
+        .unwrap_or_default();
+    partner_post(
+        "turn",
+        TURN_ACCOUNT,
+        body,
+        good_token(at, TURN_ACCOUNT),
+        &headers,
+    )
 }
 
 /// A Cloud API body carrying the same items, for byte-identity checks.
-fn cloud_body(account_id: &str, messages: &serde_json::Value, statuses: &serde_json::Value) -> serde_json::Value {
+fn cloud_body(
+    account_id: &str,
+    messages: &serde_json::Value,
+    statuses: &serde_json::Value,
+) -> serde_json::Value {
     json!({
         "object": "whatsapp_business_account",
         "entry": [{
@@ -1022,8 +1084,11 @@ async fn turn_with_token_in_header_or_path_produces_same_events_as_whatsapp() {
 #[tokio::test]
 async fn turn_absent_subscription_header_is_processed() {
     let (messages, _) = turn_items();
-    let (status, calls) =
-        status_and_calls(make_partner_config(), turn_post(&json!({ "messages": messages }), TokenAt::Header, None)).await;
+    let (status, calls) = status_and_calls(
+        make_partner_config(),
+        turn_post(&json!({ "messages": messages }), TokenAt::Header, None),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(calls, 2);
 }
@@ -1055,7 +1120,13 @@ async fn turn_bad_or_missing_token_is_rejected_and_produces_nothing() {
     let (messages, _) = turn_items();
     let body = json!({ "messages": messages });
     for (token, expected) in token_rejections(TURN_ACCOUNT) {
-        let req = partner_post("turn", TURN_ACCOUNT, &body, token.clone(), &[("x-turn-hook-subscription", "whatsapp")]);
+        let req = partner_post(
+            "turn",
+            TURN_ACCOUNT,
+            &body,
+            token.clone(),
+            &[("x-turn-hook-subscription", "whatsapp")],
+        );
         let (status, calls) = status_and_calls(make_partner_config(), req).await;
         assert_eq!(status, expected, "token {:?}", token);
         assert_eq!(calls, 0);
@@ -1070,9 +1141,15 @@ async fn turn_signature_header_alone_is_not_enough() {
         TURN_ACCOUNT,
         &json!({ "messages": messages }),
         None,
-        &[("x-turn-hook-signature", "PzqzmGtlarsXrz6xRD7WwI74//n+qDkVkJ0bQhrsib4=")],
+        &[(
+            "x-turn-hook-signature",
+            "PzqzmGtlarsXrz6xRD7WwI74//n+qDkVkJ0bQhrsib4=",
+        )],
     );
-    assert_eq!(status_and_calls(make_partner_config(), req).await, (StatusCode::UNAUTHORIZED, 0));
+    assert_eq!(
+        status_and_calls(make_partner_config(), req).await,
+        (StatusCode::UNAUTHORIZED, 0)
+    );
 }
 
 #[tokio::test]
@@ -1081,7 +1158,13 @@ async fn partner_routes_without_a_key_are_503() {
     let (messages, _) = turn_items();
     for route in ["turn", "360dialog"] {
         for at in [TokenAt::Header, TokenAt::Path] {
-            let req = partner_post(route, TURN_ACCOUNT, &json!({ "messages": messages }), good_token(at, TURN_ACCOUNT), &[]);
+            let req = partner_post(
+                route,
+                TURN_ACCOUNT,
+                &json!({ "messages": messages }),
+                good_token(at, TURN_ACCOUNT),
+                &[],
+            );
             assert_eq!(
                 status_and_calls(make_config(), req).await,
                 (StatusCode::SERVICE_UNAVAILABLE, 0),
@@ -1100,11 +1183,29 @@ async fn path_token_wins_over_header_token() {
     let good = webhook_token(TOKEN_KEY, TURN_ACCOUNT);
     let bad = webhook_token("not-our-key", TURN_ACCOUNT);
 
-    let req = partner_post("turn", TURN_ACCOUNT, &body, Some((TokenAt::Path, good.clone())), &[("x-vlab-webhook-token", &bad)]);
-    assert_eq!(status_and_calls(make_partner_config(), req).await, (StatusCode::OK, 2));
+    let req = partner_post(
+        "turn",
+        TURN_ACCOUNT,
+        &body,
+        Some((TokenAt::Path, good.clone())),
+        &[("x-vlab-webhook-token", &bad)],
+    );
+    assert_eq!(
+        status_and_calls(make_partner_config(), req).await,
+        (StatusCode::OK, 2)
+    );
 
-    let req = partner_post("turn", TURN_ACCOUNT, &body, Some((TokenAt::Path, bad)), &[("x-vlab-webhook-token", &good)]);
-    assert_eq!(status_and_calls(make_partner_config(), req).await, (StatusCode::FORBIDDEN, 0));
+    let req = partner_post(
+        "turn",
+        TURN_ACCOUNT,
+        &body,
+        Some((TokenAt::Path, bad)),
+        &[("x-vlab-webhook-token", &good)],
+    );
+    assert_eq!(
+        status_and_calls(make_partner_config(), req).await,
+        (StatusCode::FORBIDDEN, 0)
+    );
 }
 
 #[tokio::test]
@@ -1112,8 +1213,11 @@ async fn turn_non_whatsapp_subscription_is_200_and_dropped() {
     let (messages, _) = turn_items();
     let body = json!({ "messages": messages });
     for subscription in ["turn", "journey_outbound", "channel"] {
-        let (status, calls) =
-            status_and_calls(make_partner_config(), turn_post(&body, TokenAt::Header, Some(subscription))).await;
+        let (status, calls) = status_and_calls(
+            make_partner_config(),
+            turn_post(&body, TokenAt::Header, Some(subscription)),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "subscription {}", subscription);
         assert_eq!(calls, 0);
     }
@@ -1124,7 +1228,13 @@ async fn turn_non_whatsapp_subscription_is_200_and_dropped() {
 const D360_ACCOUNT: &str = "109870685575255";
 
 fn d360_post(body: &serde_json::Value, at: TokenAt) -> Request<Body> {
-    partner_post("360dialog", D360_ACCOUNT, body, good_token(at, D360_ACCOUNT), &[])
+    partner_post(
+        "360dialog",
+        D360_ACCOUNT,
+        body,
+        good_token(at, D360_ACCOUNT),
+        &[],
+    )
 }
 
 #[tokio::test]
@@ -1169,7 +1279,10 @@ async fn d360_change_for_another_phone_number_id_is_200_and_dropped() {
     // Only the matching change of a mixed body is produced.
     let mut mixed = cloud_body(D360_ACCOUNT, &messages, &json!([]));
     let foreign = other["entry"][0]["changes"][0].clone();
-    mixed["entry"][0]["changes"].as_array_mut().unwrap().push(foreign);
+    mixed["entry"][0]["changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(foreign);
     assert_eq!(
         status_and_calls(make_partner_config(), d360_post(&mixed, TokenAt::Header)).await,
         (StatusCode::OK, 2)
@@ -1181,17 +1294,29 @@ async fn d360_body_not_json_is_400() {
     let req = Request::builder()
         .method("POST")
         .uri(format!("/360dialog/{}", D360_ACCOUNT))
-        .header("x-vlab-webhook-token", webhook_token(TOKEN_KEY, D360_ACCOUNT))
+        .header(
+            "x-vlab-webhook-token",
+            webhook_token(TOKEN_KEY, D360_ACCOUNT),
+        )
         .body(Body::from("not json"))
         .unwrap();
-    assert_eq!(status_and_calls(make_partner_config(), req).await, (StatusCode::BAD_REQUEST, 0));
+    assert_eq!(
+        status_and_calls(make_partner_config(), req).await,
+        (StatusCode::BAD_REQUEST, 0)
+    );
 }
 
 #[tokio::test]
 async fn d360_ignores_meta_app_signature() {
     // 360dialog does not sign with our Meta app secret; FB_APP_SECRET must not apply.
     let (messages, statuses) = turn_items();
-    let config = Config { fb_app_secret: Some("app-secret".into()), ..make_partner_config() };
-    let req = d360_post(&cloud_body(D360_ACCOUNT, &messages, &statuses), TokenAt::Header);
+    let config = Config {
+        fb_app_secret: Some("app-secret".into()),
+        ..make_partner_config()
+    };
+    let req = d360_post(
+        &cloud_body(D360_ACCOUNT, &messages, &statuses),
+        TokenAt::Header,
+    );
     assert_eq!(status_and_calls(config, req).await, (StatusCode::OK, 3));
 }

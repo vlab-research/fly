@@ -263,7 +263,10 @@ mod tests {
 
     #[test]
     fn item_without_user_is_an_error_and_empty_body_is_nothing() {
-        let results = turn_events(&json!({ "statuses": [{ "id": "s", "status": "sent" }] }), ACCOUNT);
+        let results = turn_events(
+            &json!({ "statuses": [{ "id": "s", "status": "sent" }] }),
+            ACCOUNT,
+        );
         assert_eq!(results.len(), 1);
         assert!(results[0].is_err());
         assert!(turn_events(&json!({}), ACCOUNT).is_empty());

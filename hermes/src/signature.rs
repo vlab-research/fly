@@ -29,7 +29,10 @@ pub fn verify_sha256(secret: &str, signature_header: &str, body: &[u8]) -> bool 
 /// Produces the X-Hub-Signature-256 header value ("sha256=<hex>") for a body.
 /// Counterpart of verify_sha256; used by integration tests to sign payloads.
 pub fn sign_sha256(secret: &str, body: &[u8]) -> String {
-    format!("sha256={}", hex::encode(hmac_sha256(secret, body).finalize().into_bytes()))
+    format!(
+        "sha256={}",
+        hex::encode(hmac_sha256(secret, body).finalize().into_bytes())
+    )
 }
 
 /// The webhook token for a partner-provider account: lowercase
@@ -37,7 +40,11 @@ pub fn sign_sha256(secret: &str, body: &[u8]) -> String {
 /// so connecting a number needs no new secret in hermes.
 /// `devops/provider-webhook-token.sh` computes the same value for operators.
 pub fn webhook_token(key: &str, account_id: &str) -> String {
-    hex::encode(hmac_sha256(key, account_id.as_bytes()).finalize().into_bytes())
+    hex::encode(
+        hmac_sha256(key, account_id.as_bytes())
+            .finalize()
+            .into_bytes(),
+    )
 }
 
 /// Outcome of checking a partner webhook token, before any status code is chosen.
@@ -72,21 +79,37 @@ mod tests {
     fn valid_signature_passes() {
         // echo -n 'hello' | openssl dgst -sha256 -hmac 'secret'
         let sig = "88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b";
-        assert!(verify_sha256("secret", &format!("sha256={}", sig), b"hello"));
-        assert!(verify_sha256("secret", &format!("sha256={}", sig.to_uppercase()), b"hello"));
+        assert!(verify_sha256(
+            "secret",
+            &format!("sha256={}", sig),
+            b"hello"
+        ));
+        assert!(verify_sha256(
+            "secret",
+            &format!("sha256={}", sig.to_uppercase()),
+            b"hello"
+        ));
     }
 
     #[test]
     fn wrong_secret_fails() {
         let sig = "88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b";
-        assert!(!verify_sha256("wrong", &format!("sha256={}", sig), b"hello"));
+        assert!(!verify_sha256(
+            "wrong",
+            &format!("sha256={}", sig),
+            b"hello"
+        ));
     }
 
     #[test]
     fn missing_prefix_truncated_or_non_hex_fails() {
         let sig = "88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b";
         assert!(!verify_sha256("secret", sig, b"hello"));
-        assert!(!verify_sha256("secret", &format!("sha256={}", &sig[..62]), b"hello"));
+        assert!(!verify_sha256(
+            "secret",
+            &format!("sha256={}", &sig[..62]),
+            b"hello"
+        ));
         assert!(!verify_sha256("secret", "sha256=zz", b"hello"));
         assert!(!verify_sha256("secret", "sha256=", b"hello"));
     }
@@ -113,14 +136,38 @@ mod tests {
     fn webhook_token_check_outcomes() {
         let key = Some("test-key");
         let token = webhook_token("test-key", "acct");
-        assert_eq!(check_webhook_token(key, "acct", Some(&token)), TokenCheck::Valid);
-        assert_eq!(check_webhook_token(key, "acct", Some(&token.to_uppercase())), TokenCheck::Valid);
+        assert_eq!(
+            check_webhook_token(key, "acct", Some(&token)),
+            TokenCheck::Valid
+        );
+        assert_eq!(
+            check_webhook_token(key, "acct", Some(&token.to_uppercase())),
+            TokenCheck::Valid
+        );
         assert_eq!(check_webhook_token(key, "acct", None), TokenCheck::Missing);
-        assert_eq!(check_webhook_token(key, "acct", Some(" ")), TokenCheck::Missing);
-        assert_eq!(check_webhook_token(key, "other", Some(&token)), TokenCheck::Invalid);
-        assert_eq!(check_webhook_token(Some("other-key"), "acct", Some(&token)), TokenCheck::Invalid);
-        assert_eq!(check_webhook_token(key, "acct", Some("not hex")), TokenCheck::Invalid);
-        assert_eq!(check_webhook_token(key, "acct", Some(&token[..62])), TokenCheck::Invalid);
-        assert_eq!(check_webhook_token(None, "acct", Some(&token)), TokenCheck::NoKey);
+        assert_eq!(
+            check_webhook_token(key, "acct", Some(" ")),
+            TokenCheck::Missing
+        );
+        assert_eq!(
+            check_webhook_token(key, "other", Some(&token)),
+            TokenCheck::Invalid
+        );
+        assert_eq!(
+            check_webhook_token(Some("other-key"), "acct", Some(&token)),
+            TokenCheck::Invalid
+        );
+        assert_eq!(
+            check_webhook_token(key, "acct", Some("not hex")),
+            TokenCheck::Invalid
+        );
+        assert_eq!(
+            check_webhook_token(key, "acct", Some(&token[..62])),
+            TokenCheck::Invalid
+        );
+        assert_eq!(
+            check_webhook_token(None, "acct", Some(&token)),
+            TokenCheck::NoKey
+        );
     }
 }
