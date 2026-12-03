@@ -8,6 +8,7 @@ on export success alone.
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import gzip
 import pandas as pd
 import polars as pl
 import pytest
@@ -76,12 +77,12 @@ def test_artifact_types_do_not_collide_for_one_owner():
 
 def test_exact_key_shapes():
     p = owner_prefix(ALICE)
-    assert responses_key(ALICE, SURVEY) == f"exports/{p}/default.csv"
-    assert chat_log_key(ALICE, SURVEY) == f"exports/{p}/default_chat_log.csv"
-    assert full_messages_key(ALICE, SURVEY) == f"exports/{p}/default_full_messages.csv"
+    assert responses_key(ALICE, SURVEY) == f"exports/{p}/default.csv.gz"
+    assert chat_log_key(ALICE, SURVEY) == f"exports/{p}/default_chat_log.csv.gz"
+    assert full_messages_key(ALICE, SURVEY) == f"exports/{p}/default_full_messages.csv.gz"
     assert (
         full_messages_key(ALICE, SURVEY, START, None)
-        == f"exports/{p}/default_full_messages_20251001T000000Z_to_open.csv"
+        == f"exports/{p}/default_full_messages_20251001T000000Z_to_open.csv.gz"
     )
 
 
@@ -99,7 +100,7 @@ class FakeBucket:
         bucket = self
         b = MagicMock()
         def save_file(temp_path):
-            with open(temp_path, 'r') as f:
+            with gzip.open(temp_path, 'rt') as f:
                 bucket.objects[file_path] = f.read()
         b.save_file.side_effect = save_file
         b.generate_link.return_value = file_path

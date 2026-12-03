@@ -2,14 +2,14 @@
 
 ## Overview
 
-The `chatroach` database is backed up daily to Google Cloud Storage by **CockroachDB native scheduled BACKUP**. Each run writes a complete full backup as a structured collection suitable for `RESTORE FROM LATEST IN ...`. CockroachDB authenticates to GCS via **GKE Workload Identity** — no static service-account key on disk.
+The `chatroach` database is backed up to Google Cloud Storage by **CockroachDB native scheduled BACKUP**: a full backup every week and an incremental every day, so a restore can reach any point in the last 35 days (`RESTORE FROM LATEST IN ...` restores the newest). CockroachDB authenticates to GCS via **GKE Workload Identity** — no static service-account key on disk.
 
 | Env | Schedule | Bucket | Retention | Identity |
 |---|---|---|---|---|
-| Production (`vprod`) | `@daily`, `FULL BACKUP ALWAYS`, `revision_history` | `gs://vlab-research-crdb-backups` (europe-west1) | 90-day lifecycle delete | KSA `gbv-cockroachdb` → GSA `cockroachdb-backup@toixotoixo.iam.gserviceaccount.com` via WI |
+| Production (`vprod`) | full `@weekly`, incremental `@daily`, `revision_history` | `gs://vlab-research-crdb-backups` (europe-west1) | 42-day lifecycle delete (restores reach ≥ 35 days), 7-day soft delete | KSA `gbv-cockroachdb` → GSA `cockroachdb-backup@toixotoixo.iam.gserviceaccount.com` via WI |
 | Staging (`vstag`) | not yet wired (deferred until staging CRDB is healthy) | will be `gs://vlab-research-crdb-backups-staging` | 90 days | will be `cockroachdb-backup-staging@` |
 
-Each daily run lands at `gs://vlab-research-crdb-backups/<YYYY>/<MM>/<DD-HHMMSS.SS>/` containing a `BACKUP-LOCK-*` marker, a `data/` tree of SST files, and a `progress/` tree of checkpoints. Sizes here shrink as the index cleanup in [`cockroachdb-storage.md`](./cockroachdb-storage.md) proceeds. As of `2026-07-26` (after Tier 1 Phase 1) the `chatroach` logical total is **432.2 GiB**, dominated by `messages` at 378.6 GiB, `responses` at 38.6 GiB, `states` at 11.1 GiB. Before that cleanup it was ~672 GB logical / ~545 GB compressed in GCS, with `messages` at 624 GB.
+Each weekly full starts a collection at `gs://vlab-research-crdb-backups/<YYYY>/<MM>/<DD-HHMMSS.SS>/`; that week's incrementals are added to the newest collection. A collection contains a `BACKUP-LOCK-*` marker, a `data/` tree of SST files, and a `progress/` tree of checkpoints. Sizes here shrink as the index cleanup in [`cockroachdb-storage.md`](./cockroachdb-storage.md) proceeds. As of `2026-07-26` (after Tier 1 Phase 1) the `chatroach` logical total is **432.2 GiB**, dominated by `messages` at 378.6 GiB, `responses` at 38.6 GiB, `states` at 11.1 GiB. Before that cleanup it was ~672 GB logical / ~545 GB compressed in GCS, with `messages` at 624 GB.
 
 ### Replaces the legacy dumper
 
@@ -35,15 +35,17 @@ Two pieces, kept deliberately separate:
 
 1. **The KSA → GSA annotation** lives in `devops/values/production.yaml` under `cockroachdb.statefulset.serviceAccount.annotations`. This is what gives the StatefulSet pods the `cockroachdb-backup@` identity at the metadata-server layer. Helm-managed because it's chart configuration.
 
-2. **The schedule itself** lives in `devops/migrations/prod/15-chatroach-scheduled-backup.sql` and is applied like every other DB migration:
+2. **The schedule itself** lives in `devops/migrations/prod/16-chatroach-weekly-full-backup.sql` and is applied like every other DB migration:
 
    ```bash
-   ./devops/run-prod-migration.sh devops/migrations/prod/15-chatroach-scheduled-backup.sql
+   ./devops/run-prod-migration.sh devops/migrations/prod/16-chatroach-weekly-full-backup.sql
    ```
 
    It's under `migrations/prod/` (not the top-level `migrations/`) because dev/test runs a single-node CRDB without GCS access — `CREATE SCHEDULE FOR BACKUP` validates the destination at create time and fails there. The bulk dev runners (`Makefile` `test-db`, `scripts/bootstrap-fly.sh`) glob `migrations/*.sql` and skip the subdirectory. See `devops/migrations/prod/README.md` for the full convention.
 
-   The migration is `CREATE SCHEDULE IF NOT EXISTS chatroach_scheduled_backup ...`, so re-running in prod is a no-op. To change the schedule (e.g., switch to weekly fulls + daily incrementals), `DROP SCHEDULES` it manually and write a new migration.
+   Migration 16 creates schedule `chatroach_backup` (`CREATE SCHEDULE IF NOT EXISTS`, which registers two schedules: the weekly full and the daily incremental) and then drops migration 15's daily-full `chatroach_scheduled_backup`. Re-running it is a no-op. To change the schedule, write a new migration that creates the replacement first and drops the old label second, so a failed create leaves the old one running. Because the bucket already holds backups, a new schedule needs the `ignore_existing_backups` option.
+
+   The bucket's lifecycle age (`retention_days` in `infra/envs/prod/main.tf`) must stay at least a week longer than the restore window you want, because a full is needed by the six incrementals after it.
 
 This keeps schedule SQL alongside other DB schema changes (in `devops/migrations/`) instead of buried in a chart's `init.provisioning` block. Schedule changes get the same review and runner as any other migration.
 
@@ -53,7 +55,7 @@ Managed by Terraform under `infra/envs/prod/`:
 
 | Resource | Identifier |
 |---|---|
-| GCS bucket | `gs://vlab-research-crdb-backups` (europe-west1, 90-day lifecycle delete, uniform bucket-level access) |
+| GCS bucket | `gs://vlab-research-crdb-backups` (europe-west1, 42-day lifecycle delete, uniform bucket-level access) |
 | GCP service account | `cockroachdb-backup@toixotoixo.iam.gserviceaccount.com` |
 | Bucket IAM binding | `roles/storage.objectAdmin` on the bucket → GSA (`google_storage_bucket_iam_member`, non-authoritative) |
 | Workload Identity binding | `roles/iam.workloadIdentityUser` on the GSA → `serviceAccount:toixotoixo.svc.id.goog[vprod/gbv-cockroachdb]` |
@@ -270,10 +272,10 @@ Active identity should print `cockroachdb-backup@toixotoixo.iam.gserviceaccount.
 ```bash
 kubectl exec -it gbv-cockroachdb-0 -n vprod -- \
   /cockroach/cockroach sql --insecure --host=gbv-cockroachdb-public --database=chatroach \
-  --execute="SELECT id, label, schedule_status, next_run, recurrence FROM [SHOW SCHEDULES] WHERE label = 'chatroach_scheduled_backup';"
+  --execute="SELECT id, label, schedule_status, next_run, recurrence FROM [SHOW SCHEDULES] WHERE label = 'chatroach_backup';"
 ```
 
-Expect one row, `schedule_status = ACTIVE`, `recurrence = @daily`, `next_run` near 00:00 UTC tomorrow.
+Expect two rows: `@weekly` (the full) and `@daily` (the incremental), both `ACTIVE`. Until the first full of a new schedule finishes, the incremental shows `PAUSED: Waiting for initial backup to complete`.
 
 ### Backups are landing
 
@@ -282,7 +284,7 @@ gcloud storage ls -r gs://vlab-research-crdb-backups/ | head -20
 gcloud storage du -s gs://vlab-research-crdb-backups
 ```
 
-Expect a `<YYYY>/<MM>/<DD-HHMMSS.SS>/` collection layout (not flat `.sql.gz` files), with size growing daily until it hits the 90-day lifecycle steady state.
+Expect a `<YYYY>/<MM>/<DD-HHMMSS.SS>/` collection layout (not flat `.sql.gz` files), with about six collections (one per weekly full) at steady state, each a ~104 GiB full plus its incrementals.
 
 To inspect the latest backup's contents from inside the cluster:
 

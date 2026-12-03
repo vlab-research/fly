@@ -17,6 +17,7 @@ Accepted differences, each normalised explicitly in assert_equivalent:
   - a float below 1e-4 is in Polars' notation (`0.000025`), not repr's
     (`2.5e-05`).
 """
+import gzip
 import csv
 import io
 import json
@@ -482,7 +483,7 @@ class FakeBackend:
         self.uploaded = None
 
     def save_file(self, path):
-        with open(path, newline="", encoding="utf-8") as f:
+        with gzip.open(path, "rt", newline="", encoding="utf-8") as f:
             self.uploaded = f.read()
 
     def generate_link(self):

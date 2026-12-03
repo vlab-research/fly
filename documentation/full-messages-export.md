@@ -38,7 +38,7 @@ The date/time pickers always operate in UTC to match how `messages.timestamp` is
 - The window applies to `messages.timestamp` only, in the per-batch message query inside `export_full_messages` (`exporter/exporter/exporter.py`).
 - **Inclusive start, exclusive end** (`timestamp >= start AND timestamp < end`) — this makes contiguous windows naturally non-overlapping.
 - **User discovery is not bounded.** The exporter first finds distinct `userid`s from the `responses` table for the survey, then queries `messages` for those users within the window. A user who responded years ago is still eligible if they have messages inside the window.
-- The output filename embeds the bounds (e.g. `{survey}_full_messages_20251001T000000Z_to_20251101T000000Z.csv`) so multiple windowed runs for the same survey don't clobber each other. Unbounded runs keep the original `{survey}_full_messages.csv` filename.
+- The output filename embeds the bounds (e.g. `{survey}_full_messages_20251001T000000Z_to_20251101T000000Z.csv.gz`) so multiple windowed runs for the same survey don't clobber each other. Unbounded runs keep the original `{survey}_full_messages.csv.gz` filename.
 
 ## Wire Format
 

@@ -540,7 +540,7 @@ before media landed**, so these series only exist from that apply onward.
 ### Why this section exists at all
 
 CSV exports have never needed a capacity alert, because they are bounded by a
-server-side **3-day lifecycle rule** (`documentation/exports-storage.md`) — the
+server-side **2-day lifecycle rule** (`documentation/exports-storage.md`) — the
 footprint is self-limiting, so a growth alert would only ever report normal
 operation.
 
@@ -577,7 +577,7 @@ remedy is a volume expansion, which takes a human.
 2. Decide what is consuming it: `minio_bucket_usage_total_bytes` per bucket in
    Prometheus separates media (permanent) from exports (transient, `fly` /
    `staging`). A spike in *exports* is usually a large `full_messages` run and
-   will clear within the 3-day window; a rise in *media* will not clear.
+   will clear within the 1-day window; a rise in *media* will not clear.
 3. **Expand, in the repo, not in the cluster.** Raise the
    `volumeClaimTemplates` size in `devops/minio/minio.yaml` and re-apply.
    `standard-rwo` (GKE pd.csi) expands online, so this is non-destructive.
@@ -1216,7 +1216,8 @@ than guessing — guessing would mean the fallback survey and the failure above.
    SELECT pageid, platform, count(*)
    FROM states
    WHERE error_tag = 'REF_DECODE'
-     AND errored_at > now() - INTERVAL '2 hours'
+     AND to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)
+         > now() - INTERVAL '2 hours'
    GROUP BY 1, 2;
    ```
    One page → one study's ads. Many pages → a bad encoder deploy in vlab.

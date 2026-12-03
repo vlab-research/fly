@@ -763,7 +763,7 @@ describe('mcp.core: data', () => {
   it('explains that exports are asynchronous and answers are a separate scope', () => {
     expect(SERVER_INSTRUCTIONS).to.match(/DATA\. Exports are asynchronous/);
     expect(SERVER_INSTRUCTIONS).to.match(/responses:read/);
-    expect(toolByName('start_export').description).to.match(/7 hours/);
+    expect(toolByName('start_export').description).to.match(/24 hours/);
   });
 
   it('has an option schema for every export type, and every option is described', () => {

@@ -862,7 +862,7 @@ export_type, status: "Requested", note}`.
 `{id, survey_name, export_type, status, export_link, updated, retry_count,
 options}`. `status` is one of `Requested`, `Processing`, `Finished`, `Failed`
 (the exporter's real values; older docs said `Completed`). `export_link` is
-`null` until `Finished`, then the presigned URL, valid for 7 hours. Without
+`null` until `Finished`, then the presigned URL, valid for 24 hours. Without
 `survey_name` it is every export the caller has requested.
 
 **`get_responses({survey_name, after?, page_size?})`** — `GET /responses` (§10)

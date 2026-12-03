@@ -234,6 +234,8 @@ data:
 
           # survey_stuck_users{form,study}
           # Gauges count of users with stuck_on_question IS NOT NULL (1h window).
+          # The current_state pin is for index spans (see INDEX DISCIPLINE above): without
+          # it the plan walks every stuck_on_question IS NOT NULL row, ~100k, to keep a dozen.
           - metric_name: survey_stuck_users
             type: gauge
             help: "Count of users stuck on a question by form (1h window)"
@@ -248,7 +250,9 @@ data:
                   COALESCE(current_form, '(none)') AS form,
                   COUNT(*) AS value
                 FROM states
-                WHERE stuck_on_question IS NOT NULL
+                WHERE current_state = ANY(ARRAY['START','RESPONDING','QOUT','END','BLOCKED',
+                                                'ERROR','WAIT_EXTERNAL_EVENT','USER_BLOCKED','RESET','OFF'])
+                  AND stuck_on_question IS NOT NULL
                   AND updated > NOW() - INTERVAL '1 hour'
                 GROUP BY 1
               )

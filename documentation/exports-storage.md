@@ -2,7 +2,7 @@
 
 CSV exports (full messages, chat logs, response exports — see
 `full-messages-export.md` and `exporter/README.md`) are written to object storage under an `exports/`
-prefix. In production the backend is a single-node MinIO (S3-compatible); the
+prefix, gzip-compressed (see "Compression" below). In production the backend is a single-node MinIO (S3-compatible); the
 exporter selects the backend via the `STORAGE_BACKEND` env var
 (`google` → GCS, `s3` → MinIO, unset → dev no-op). See
 `exporter/exporter/storage.py`.
@@ -92,7 +92,7 @@ Both endpoints return an array of export status rows, most recent first. Each ro
 | `user_id` | string | Caller's email |
 | `survey_id` | string | Survey name |
 | `status` | enum | One of: `Requested`, `Processing`, `Finished`, `Failed` (`exporter/exporter/main.py`, `exporter.py#set_export_status`). An export remains `Requested` until a worker claims it, is `Processing` while it runs, and ends `Finished` or `Failed`. There is no `Completed`. |
-| `export_link` | string | Presigned S3 download URL when `status === "Finished"`. The URL is valid for **7 hours** after the export finishes. Before completion or on failure, this is a placeholder like `"Not Found"`. |
+| `export_link` | string | Presigned S3 download URL when `status === "Finished"`. The URL is valid for **24 hours** after the export finishes. Before completion or on failure, this is a placeholder like `"Not Found"`. |
 | `source` | string | The export type: `"responses"`, `"chat_log"`, or `"full_messages"` |
 | `options` | object | The request body (minus `export_type`) stored as-is for audit and resumption |
 | `updated` | timestamp | Last update time; used to identify stale exports for pruning |
@@ -100,7 +100,7 @@ Both endpoints return an array of export status rows, most recent first. Each ro
 | `locked_at` | timestamp or null | When the exporter locked this row to begin processing; cleared when the status updates. Helps detect stalled jobs. |
 | `metadata` | object | Progress counters (`users`, `batches`, `rows`, ...). `error` is set only once the export is `Failed`; a retry is `Requested` again with the previous attempt's `error` removed. |
 
-**Polling behavior:** Exports are async: the exporter polls `export_status` for `Requested` rows (`exporter/exporter/main.py`, migration 16); nothing is published to Kafka. Callers should poll `/exports/status` or `/exports/status/survey` every few seconds until the export reaches a terminal status (`Finished` or `Failed`) and the `export_link` is valid. A `Finished` export's presigned URL is valid for 7 hours, so downloads must happen within that window.
+**Polling behavior:** Exports are async: the exporter polls `export_status` for `Requested` rows (`exporter/exporter/main.py`, migration 16); nothing is published to Kafka. Callers should poll `/exports/status` or `/exports/status/survey` every few seconds until the export reaches a terminal status (`Finished` or `Failed`) and the `export_link` is valid. A `Finished` export's presigned URL is valid for 24 hours, so downloads must happen within that window.
 
 **Agents:** the same contract is exposed as the MCP tools `start_export`
 (options validated per `export_type` against the exporter's option models) and
@@ -113,7 +113,7 @@ through `api/exports/exports.service.js`, as the REST controller does. See
 Every export object is written at
 
 ```
-exports/<owner prefix>/<survey_name><artifact>.csv
+exports/<owner prefix>/<survey_name><artifact>.csv.gz
 ```
 
 where `<owner prefix>` is the first 16 hex characters of `sha256(email)` of the
@@ -166,10 +166,24 @@ those links are refused. The two digests must agree: `test_keys.py` and
 A side effect is that the dev backend's `"Base backend fake link"`, which is not
 a URL, is also hidden.
 
+## Compression: exports are gzip files
+
+Every export type is gzip-compressed before it reaches object storage, and the
+object name ends `.csv.gz`. Objects are uploaded with
+`Content-Type: application/gzip` and **no** `Content-Encoding` header, so every
+client (browser, curl, an agent) receives the `.gz` bytes as-is instead of some
+decompressing them transparently and others not. Researchers gunzip the file.
+
+The exporter writes the CSV straight through `gzip.open` (level 6,
+`open_export_file` in `exporter/exporter/exporter.py`), so the uncompressed CSV
+never exists on the pod's disk and the gzip trailer is written when the file is
+closed, before upload. The upload is a file upload, so memory does not depend on
+export size. The Google backend uses the same content type.
+
 ## Lifecycle: exports are temporary
 
 Exports are transient by design. After an export completes, the exporter hands
-the dashboard a **presigned download URL that expires after 7 hours**
+the dashboard a **presigned download URL that expires after 24 hours**
 (`generate_link` in `storage.py`). The object itself, however, is not deleted by
 the application — so without a retention policy, exports accumulate indefinitely
 and eventually fill the MinIO volume.
@@ -177,9 +191,9 @@ and eventually fill the MinIO volume.
 Retention is therefore enforced **server-side by a MinIO bucket lifecycle
 rule**, not by the app deleting files and not by any cron/manual step:
 
-| Rule (`expire-exports-3d`, prefix `exports/`) | Effect |
+| Rule (`expire-exports-2d`, prefix `exports/`) | Effect |
 |---|---|
-| `Expiration: 3 days` | Objects are deleted 3 days after creation. The download link is dead after 7h, so 3 days is a generous buffer. |
+| `Expiration: 2 days` | Objects are deleted 2 days after creation. The download link is dead after 24h, so the file always outlives its link by at least a day. |
 | `AbortIncompleteMultipartUpload: 1 day` | Abandoned multipart uploads (orphaned parts left by failed large-CSV uploads) are reclaimed 1 day after initiation. |
 
 Expiration is asynchronous — MinIO's scanner applies it on a periodic sweep
@@ -273,8 +287,8 @@ the exporters also over `storage-api.vlab.digital`:
 
 | Env | Bucket | Contents | Credential |
 |---|---|---|---|
-| `vprod` | `fly` | exports (3-day lifecycle) | MinIO **root** credentials |
-| `vstag` | `staging` | exports (3-day lifecycle) | `staging-exporter` service account, scoped to `staging` |
+| `vprod` | `fly` | exports (2-day lifecycle) | MinIO **root** credentials |
+| `vstag` | `staging` | exports (2-day lifecycle) | `staging-exporter` service account, scoped to `staging` |
 | `vprod` | `media` | **permanent** media assets | three scoped accounts — see below |
 | `vstag` | `media-staging` | **permanent** media assets | three scoped accounts — see below |
 
@@ -326,7 +340,8 @@ The lifecycle rule requires `s3:PutLifecycleConfiguration` on the bucket — a
 scoped policy that omits it leaves exports accumulating forever, silently, since
 `_ensure_lifecycle` is best-effort.
 
-The PVC size (`devops/minio/minio.yaml`, 25Gi) is sized for headroom over the
-3-day retention window, since individual `*_full_messages.csv` exports can reach
-~1.6G and several may coexist within the window. `standard-rwo` (GKE `pd.csi`)
-supports online expansion, so growing it is a non-destructive apply.
+Capacity is the StatefulSet's 4 x 50Gi PVCs, about 100Gi usable (see
+"Distributed, since media"). Retention is 2 days and exports are gzip-compressed
+because one uncompressed `full_messages` export of a large study reached 45 GB,
+and two of them filled the volume to 90%. `standard-rwo` (GKE `pd.csi`) supports
+online expansion, so growing the PVCs is a non-destructive apply.

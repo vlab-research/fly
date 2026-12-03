@@ -237,7 +237,7 @@ studyHealth:
 # (new — MinIO was not a Prometheus target before this).
 #
 # WHY MEDIA NEEDS THIS AND EXPORTS DOES NOT: exports are bounded by a server-side
-# 3-day lifecycle rule, so their footprint is self-limiting. The media bucket has
+# 2-day lifecycle rule, so their footprint is self-limiting. The media bucket has
 # NO lifecycle rule and only grows, by design (§4.6 — an asset URL is permanently
 # readable). Nothing else in the system will notice it filling.
 mediaStorage:

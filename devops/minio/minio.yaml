@@ -31,9 +31,9 @@
 #
 #     4 x 50Gi raw  =  200Gi raw  =  ~100Gi usable
 #
-# Sizing rationale: exports need ~25Gi of headroom over their 3-day window
-# (single full_messages exports reach ~1.6G), leaving ~75Gi for media, which
-# only grows. standard-rwo (GKE pd.csi) supports online expansion, so growing a
+# Sizing rationale: exports need ~25Gi of headroom per day of retention, so
+# ~50Gi over their 2-day window (single full_messages exports reach ~1.6G),
+# leaving ~50Gi for media, which only grows. standard-rwo (GKE pd.csi) supports online expansion, so growing a
 # volumeClaimTemplate's size is a non-destructive change; SHRINKING IS NOT, and
 # neither is changing the replica count of an erasure set. Size up, never down.
 #
@@ -49,7 +49,7 @@
 #
 # That is safe today, and only because of two properties that must be re-checked
 # before ever doing it again:
-#   * exports are transient (3-day lifecycle) and are re-generated on demand;
+#   * exports are transient (2-day lifecycle) and are re-generated on demand;
 #   * the exporter recreates its bucket and lifecycle rule on the next run, in
 #     `_ensure_client` / `_ensure_lifecycle` (exporter/exporter/storage.py).
 # Once the `media` bucket holds real assets this is NO LONGER TRUE — from then

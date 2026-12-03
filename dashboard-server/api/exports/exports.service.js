@@ -8,7 +8,7 @@
  * export_status and returns its id. The exporter (exporter/exporter/main.py)
  * polls that table — nothing is published to Kafka, whatever older docs say —
  * and moves the row through Processing to Finished (with a presigned download
- * link valid for 7 hours) or Failed. Listing is how a caller learns which.
+ * link valid for 24 hours) or Failed. Listing is how a caller learns which.
  */
 
 const crypto = require('crypto');

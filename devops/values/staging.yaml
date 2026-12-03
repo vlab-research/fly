@@ -29,7 +29,8 @@ commandsTopic: &commandstopic "vlab-staging-commands"
 # keeping a generated two-step PIN as a whatsapp_registration_pin credential.
 # v0.0.83 -> v0.0.84: the PIN insert conflicts on (userid, entity, key), the
 # only credentials unique index production has (#219).
-versionDashboard: &vdashboard v0.0.84
+# v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
+versionDashboard: &vdashboard v0.0.86
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
@@ -77,7 +78,8 @@ versionScribble: &vscribble v0.0.34
 versionDinersclub: &vdinersclub v0.0.54
 versionFormcentral: &vformcentral v0.0.14-wa
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
-versionExporter: &vexporter v0.7.3
+# v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
+versionExporter: &vexporter v0.8.1
 # v0.2.6: unknown bail id answers 404, not 500; see production.yaml.
 # v0.2.7: malformed timing rejected at write; timing errors recorded (VIR-57);
 # see production.yaml.
@@ -149,6 +151,8 @@ dinersclub:
       memory: 16Mi
   envFrom: gbv-bot-envs
   env:
+    - name: PGAPPNAME
+      value: "dinersclub"
     - name: CACHE_TTL
       value: "1h"
     - name: CACHE_NUM_COUNTERS
@@ -216,6 +220,8 @@ dean:
     tag: *vdean
     pullPolicy: Always
   env:
+  - name: PGAPPNAME
+    value: "dean"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -344,6 +350,8 @@ scribble:
       cpu: 40m
       memory: 64Mi
   env:
+  - name: PGAPPNAME
+    value: "scribble"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -429,6 +437,8 @@ replybot:
       cpu: 10m
       memory: 64Mi
   env:
+  - name: PGAPPNAME
+    value: "replybot"
   - name: FAKE
     value: "NOTHING"
   - name: CHATBASE_DATABASE
@@ -504,6 +514,8 @@ formcentral:
     repository: ghcr.io/vlab-research/formcentral
     tag: *vformcentral
   env:
+  - name: PGAPPNAME
+    value: "formcentral"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -570,6 +582,8 @@ dashboard:
 
   envFrom: *botenvs
   env:
+    - name: PGAPPNAME
+      value: 'dashboard-server'
     - name: FAKE
       value: 'nope'
     - name: TYPEFORM_URL
@@ -791,12 +805,16 @@ exporter:
   env:
     - name: "APP_NAME"
       value: "exporter"
+    - name: "PGAPPNAME"
+      value: "exporter"
     - name: KAFKA_BROKERS
       value: *kb
     - name: KAFKA_TOPIC
       value: *exportertopic
     - name: KAFKA_GROUP_ID
       value: "exporter-staging"
+    - name: "POLL_INTERVAL_SECONDS"
+      value: "30"
   envSecrets:
     - exporter
 
@@ -806,6 +824,8 @@ exodus:
     tag: *vexodus
     pullPolicy: Always
   env:
+  - name: PGAPPNAME
+    value: "exodus"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
@@ -906,6 +926,8 @@ message-worker:
     value: "latest"
   - name: DATABASE_URL
     value: "postgresql://chatroach@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+  - name: PGAPPNAME
+    value: "message-worker"
   - name: BOTSERVER_URL
     value: "http://gbv-hermes"
   - name: FACEBOOK_GRAPH_URL
