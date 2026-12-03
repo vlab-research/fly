@@ -9,7 +9,7 @@
  * changed them. Ranges sit near the 64 MiB ceiling, which leaves production at
  * ~15,000 replicas per node on 4 vCPU machines. Every replica costs Go heap and
  * Raft tick CPU, and replica count is the part of CockroachDB's memory we can
- * lower without an upgrade. 512 MiB ranges cut it by roughly 8x.
+ * lower without an upgrade. On production this cut replicas per node ~4x.
  *
  * WHY messages IS SET EXPLICITLY. messages holds ~85% of the ranges. Wherever
  * migration 30 was applied, its table-level zone shields messages from a
@@ -31,6 +31,8 @@
  *
  * EFFECT IS GRADUAL. Nothing is rewritten when this commits. The merge queue
  * then folds adjacent ranges together in the background over hours to days.
+ * It merges a pair only when both are under range_min_bytes, so ranges settle
+ * between 128 and ~256 MiB, not near 512 MiB.
  * Apply outside a traffic peak and watch read amplification and p99 latency in
  * the DB Console. Merges re-replicate data, so start with zero
  * under-replicated ranges.
@@ -69,5 +71,5 @@ ALTER TABLE chatroach.public.messages CONFIGURE ZONE USING
  *   SELECT node_id,
  *          round((metrics->>'sys.go.allocbytes')::float/1024/1024/1024, 2) AS go_heap_gib
  *     FROM crdb_internal.kv_node_status ORDER BY node_id;
- * Ranges and replicas should fall steadily, and Go heap with them.
+ * Ranges and replicas should fall steadily, then level off.
  */
