@@ -1651,6 +1651,19 @@ describe('Test Bot flow Survey Integration Testing', () => {
       (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([403]);
     });
 
+    it('D360-11: a codeless 401 (key rejected) sends the conversation to ERROR, not BLOCKED', async () => {
+      const conv = onWaD360(waId());
+      await armFault({ to: conv.userId, kind: 'string_error', status: 401, message: 'Invalid api key' });
+
+      await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
+
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      state.current_state.should.equal('ERROR');
+      (state.fb_error_code === null || state.fb_error_code === undefined).should.equal(true);
+      state.state_json.error.tag.should.equal('STATE_ACTIONS');
+      (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([401]);
+    });
+
     it('D360-9: the same participant on 360dialog, Turn and Meta numbers keeps three conversations', async () => {
       const userId = waId();
       const convD360 = onWaD360(userId);

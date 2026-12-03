@@ -75,7 +75,8 @@ func (r sendResponse) bodyError() (code int, message string, ok bool) {
 //   - a 2xx body carrying an error is that error, as a failure would be; one
 //     with no code is a plain error, since a *PlatformError without a code
 //     would leave the conversation BLOCKED where no retry reaches it;
-//   - the provider's account-level failure is its AccountError;
+//   - the provider's account-level failure is its AccountError, and so is a
+//     partner's 401/403 without a Meta code (partnerCredentialError);
 //   - a 429 that is the provider's own limit is a rateLimitError;
 //   - a body with a Meta code is a *PlatformError with that code, retriable by
 //     retriableCode, exactly as on the Cloud API;
@@ -114,6 +115,9 @@ func parseSendResponse(p waProvider, status int, retryAfter time.Duration, body 
 	if message == "" {
 		message = string(body)
 	}
+	if err := partnerCredentialError(p.name, status, code, message); err != nil {
+		return "", err
+	}
 	if status == http.StatusTooManyRequests && p.ownRateLimit {
 		return "", rateLimitError(code, message, retryAfter)
 	}
@@ -121,6 +125,23 @@ func parseSendResponse(p waProvider, status int, retryAfter time.Duration, body 
 		return "", &PlatformError{StatusCode: code, Message: message, Retriable: retriableCode(code)}
 	}
 	return "", &PlatformError{StatusCode: status, Message: message, Retriable: isRetriableHTTPStatus(status)}
+}
+
+// partnerCredentialError is a partner provider's refusal of our credential: a
+// 401 or 403 with no Meta code, which Turn answers when its token expires.
+// As a *PlatformError it would carry the bare HTTP status, which dean's
+// blocked sweep does not know, stranding every conversation on the number.
+// Meta is excluded: Graph's auth failures carry codes (190 and kin) that dean
+// and the dashboard already classify.
+func partnerCredentialError(p Provider, status, code int, message string) error {
+	if p == ProviderMeta || code != 0 || (status != http.StatusUnauthorized && status != http.StatusForbidden) {
+		return nil
+	}
+	return &AccountError{
+		Provider: p,
+		Reason:   "credential_rejected",
+		Message:  fmt.Sprintf("the provider refused our credential; rotate it (HTTP %d: %s)", status, message),
+	}
 }
 
 // rateLimitError classifies a provider 429. It is always retriable, after the

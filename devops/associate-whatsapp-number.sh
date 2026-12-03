@@ -39,10 +39,8 @@ that connects a WhatsApp number to a researcher.
 Arguments:
   namespace             vprod | vstag
   email                 researcher's dashboard login (must already exist in users)
-  account_id            meta, 360dialog: the number's Meta phone_number_id (digits),
-                        NOT the phone number itself.
-                        turn: the account id chosen for the number; use the
-                        phone_number_id whenever the owner can read it.
+  account_id            the number's Meta phone_number_id (digits), for every
+                        provider. NOT the phone number itself.
   waba_id               Messaging account (WABA) id. Required for meta: template
                         CRUD is WABA-level and 400s without it. Unused by turn and
                         360dialog; pass '' to skip it and still give a display number.
@@ -183,24 +181,15 @@ if [[ -z "${WHATSAPP_ACCESS_TOKEN:-}" ]]; then
 fi
 TOKEN=$WHATSAPP_ACCESS_TOKEN
 
-# The bare-numeric account-id namespace is reserved for Meta graph ids (see
-# documentation/platform-abstraction.md); a raw phone number here would route
-# correctly by accident today and collide the day a non-Meta channel is added.
-# 360dialog numbers keep their Meta phone_number_id so a provider move does not
-# restart every conversation. A Turn id is ours to choose and is also a URL path
-# segment.
-if [[ "$PROVIDER" == "turn" ]]; then
-    [[ "$ACCOUNT_ID" =~ ^[A-Za-z0-9_-]+$ ]] \
-        || die "account_id may only hold letters, digits, '_' and '-', got: $ACCOUNT_ID"
-    if [[ ! "$ACCOUNT_ID" =~ ^[0-9]+$ ]]; then
-        echo "WARNING: $ACCOUNT_ID is not a phone_number_id. Moving this number to" >&2
-        echo "         another provider later will start new conversations for everyone." >&2
-    fi
-else
-    [[ "$ACCOUNT_ID" =~ ^[0-9]+$ ]] \
-        || die "account_id must be all digits, got: $ACCOUNT_ID" \
-               "This is the number's Meta phone_number_id, not its phone number."
-fi
+# The account id is the number's identity, never the provider relationship's:
+# states are keyed by it, so it must survive a provider move unchanged. Every
+# provider therefore uses the number's Meta phone_number_id. The bare-numeric
+# namespace is reserved for Meta graph ids (documentation/platform-abstraction.md),
+# so a raw phone number here would collide the day a non-Meta channel is added.
+[[ "$ACCOUNT_ID" =~ ^[0-9]+$ ]] \
+    || die "account_id must be the number's Meta phone_number_id (all digits), got: $ACCOUNT_ID" \
+           "Not the phone number itself. For $PROVIDER, read it from the provider's" \
+           "number settings or from Meta's WhatsApp Manager."
 
 if [[ "$PROVIDER" == "meta" && -z "$WABA_ID" ]]; then
     die "waba_id is required for --provider meta."

@@ -14,6 +14,8 @@ import (
 // shared by all of them. API facts and their sources are in
 // documentation/turn-whatsapp.md and documentation/360dialog-whatsapp.md.
 type waProvider struct {
+	name Provider
+
 	// The API root is read from <envPrefix>_BASE_URL; envPrefix is empty for
 	// Meta, whose URL is WHATSAPP_GRAPH_URL.
 	envPrefix      string
@@ -35,6 +37,7 @@ type waProvider struct {
 
 var waProviders = map[Provider]waProvider{
 	ProviderMeta: {
+		name: ProviderMeta,
 		url: func(baseURL, accountID string) string {
 			return fmt.Sprintf("%s/%s/messages", baseURL, accountID)
 		},
@@ -46,6 +49,7 @@ var waProviders = map[Provider]waProvider{
 	// Its documented default limit is 60 calls a minute per number; a 429 is
 	// retried on the jittered backoff ladder (retry.go).
 	ProviderTurn: {
+		name:           ProviderTurn,
 		envPrefix:      "TURN",
 		defaultBaseURL: "https://whatsapp.turn.io",
 		url:            func(baseURL, _ string) string { return strings.TrimRight(baseURL, "/") + "/v1/messages" },
@@ -57,6 +61,7 @@ var waProviders = map[Provider]waProvider{
 	// 360dialog takes the Cloud API body as is; the API key selects the number.
 	// It allows 80 msg/s per number by default, as the Cloud API does.
 	ProviderD360: {
+		name:           ProviderD360,
 		envPrefix:      "D360",
 		defaultBaseURL: "https://waba-v2.360dialog.io",
 		url:            func(baseURL, _ string) string { return strings.TrimRight(baseURL, "/") + "/messages" },

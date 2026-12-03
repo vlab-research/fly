@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -125,8 +126,6 @@ func TestParseSendResponse_Failures(t *testing.T) {
 			0, `{"errors":[{"code":131048,"title":"spam rate limit"}]}`, 131048, true, "spam rate limit"},
 		{"turn unparseable 5xx falls back to HTTP status", ProviderTurn, 503,
 			0, `<html>bad gateway</html>`, 503, true, "<html>bad gateway</html>"},
-		{"turn unparseable 401 is not retriable", ProviderTurn, 401,
-			0, `{"detail":"invalid token"}`, 401, false, `{"detail":"invalid token"}`},
 
 		// 360dialog
 		{"360dialog graph error keeps its meta code", ProviderD360, 400,
@@ -134,8 +133,6 @@ func TestParseSendResponse_Failures(t *testing.T) {
 			131047, false, "(#131047) Re-engagement message"},
 		{"360dialog string error falls back to the HTTP status", ProviderD360, 400,
 			0, `{"error":"Parameter value is not valid"}`, 400, false, "Parameter value is not valid"},
-		{"360dialog 401 (bad key) is not retriable", ProviderD360, 401,
-			0, `{"error":"Invalid api key"}`, 401, false, "Invalid api key"},
 		{"360dialog 500 is retriable", ProviderD360, 500,
 			0, `{"error":"internal error"}`, 500, true, "internal error"},
 		{"360dialog 429 without a body", ProviderD360, 429,
@@ -152,6 +149,10 @@ func TestParseSendResponse_Failures(t *testing.T) {
 			3 * time.Second, `{"error":{"message":"throughput","code":130429}}`, 130429, false, "throughput"},
 		{"meta 429 without a body is an HTTP 429", ProviderMeta, 429,
 			3 * time.Second, `oops`, 429, true, "oops"},
+		{"meta codeless 401 keeps the HTTP status", ProviderMeta, 401,
+			0, `unauthorized`, 401, false, "unauthorized"},
+		{"turn 403 with a meta code keeps the code", ProviderTurn, 403,
+			0, `{"errors":[{"code":131031,"title":"Account locked"}]}`, 131031, false, "Account locked"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,7 +233,38 @@ func TestParseSendResponse_InsufficientBalanceIsAnAccountError(t *testing.T) {
 	// Only 360dialog has this failure.
 	_, err = parseSendResponse(waProviders[ProviderTurn], 403, 0,
 		[]byte(`{"code":"insufficient_balance","error":"Insufficient balance"}`), func(int) bool { return true })
-	assert.False(t, errors.As(err, &ae))
+	require.True(t, errors.As(err, &ae))
+	assert.NotEqual(t, "insufficient_balance", ae.Reason)
+}
+
+func TestParseSendResponse_PartnerCredentialRejectedIsAnAccountError(t *testing.T) {
+	cases := []struct {
+		provider Provider
+		status   int
+		body     string
+	}{
+		{ProviderTurn, 401, `{"detail":"invalid token"}`},
+		{ProviderTurn, 403, ``},
+		{ProviderD360, 401, `{"error":"Invalid api key"}`},
+		{ProviderD360, 403, `{"error":"Forbidden"}`},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s %d", tc.provider, tc.status), func(t *testing.T) {
+			_, err := parseSendResponse(waProviders[tc.provider], tc.status, 0, []byte(tc.body), func(int) bool { return true })
+			var ae *AccountError
+			require.True(t, errors.As(err, &ae), "got %T %v", err, err)
+			assert.Equal(t, tc.provider, ae.Provider)
+			assert.Equal(t, "credential_rejected", ae.Reason)
+			assert.False(t, IsPlatformError(err), "an expired credential must go to ERROR, not BLOCKED")
+			assert.False(t, IsRetriable(err))
+		})
+	}
+}
+
+func TestWaProviders_NameMatchesKey(t *testing.T) {
+	for key, p := range waProviders {
+		assert.Equal(t, key, p.name)
+	}
 }
 
 func TestRateLimitError(t *testing.T) {
