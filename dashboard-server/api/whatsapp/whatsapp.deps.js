@@ -36,18 +36,18 @@ const pinStore = {
 const NUMBER_ENTITY = 'whatsapp_business';
 
 // Writing a number's credentials also starts a media reconcile for it.
-async function written(phoneNumberId, write) {
+async function written(phoneNumberId, details, write) {
   const row = await write;
-  if (row) syncAccountMedia({ entity: NUMBER_ENTITY, key: phoneNumberId });
+  if (row) syncAccountMedia({ entity: NUMBER_ENTITY, key: phoneNumberId, details });
   return row;
 }
 
 const numberAccounts = {
   getOwn: ({ email, phoneNumberId }) => Credential.getOne({ email, entity: NUMBER_ENTITY, key: phoneNumberId }),
   create: ({ email, phoneNumberId, details }) =>
-    written(phoneNumberId, Credential.create({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
+    written(phoneNumberId, details, Credential.create({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
   update: ({ email, phoneNumberId, details }) =>
-    written(phoneNumberId, Credential.update({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
+    written(phoneNumberId, details, Credential.update({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
 };
 
 module.exports = {

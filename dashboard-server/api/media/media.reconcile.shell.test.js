@@ -10,7 +10,7 @@ const { expect } = require('chai');
 
 const { reconcile, prioritiseActions, takeBudget, settingsFrom, DEFAULT_LIMITS } = require('./media.reconcile');
 const { parseMediaProviders } = require('./media.providers');
-const { makeAccountSync, SCRIPT } = require('./media.account-sync');
+const { makeAccountSync } = require('./media.account-sync');
 const { makeService } = require('./media.service');
 
 const NOW = new Date(Date.UTC(2026, 5, 1));
@@ -162,35 +162,119 @@ describe('settingsFrom', () => {
 });
 
 describe('makeAccountSync', () => {
-  function fakeSpawn() {
-    const calls = [];
-    const spawn = (cmd, args) => {
-      calls.push(args);
-      return { on: () => {} };
+  const page = key => ({ entity: 'facebook_page', key, details: { access_token: 't' } });
+
+  function runner() {
+    const runs = [];
+    let active = 0;
+    let maxActive = 0;
+    const run = async key => {
+      runs.push(key);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setImmediate(resolve));
+      active -= 1;
     };
-    return { spawn, calls };
+    return { run, runs, max: () => maxActive };
   }
 
-  it('starts a one-account reconcile for a messaging account', () => {
-    const { spawn, calls } = fakeSpawn();
-    const sync = makeAccountSync({ spawn, enabled: true, log: quiet });
-    expect(sync({ entity: 'whatsapp_business', key: '123' })).to.equal(true);
-    expect(sync({ entity: 'facebook_page', key: '9' })).to.equal(true);
-    expect(calls).to.deep.equal([[SCRIPT, '--account', '123'], [SCRIPT, '--account', '9']]);
+  it('runs one account at a time and coalesces a key written while queued', async () => {
+    const r = runner();
+    const { sync, idle } = makeAccountSync({ run: r.run, mediaProviders: providers, enabled: true, log: quiet });
+    ['1', '2', '3', '2', '3'].forEach(k => expect(sync(page(k))).to.equal(true));
+    await idle();
+    expect(r.runs).to.deep.equal(['1', '2', '3']);
+    expect(r.max()).to.equal(1);
   });
 
-  it('does nothing for other credentials, a missing key, or when disabled', () => {
-    const { spawn, calls } = fakeSpawn();
-    expect(makeAccountSync({ spawn, enabled: true, log: quiet })({ entity: 'typeform_token', key: 'x' })).to.equal(false);
-    expect(makeAccountSync({ spawn, enabled: true, log: quiet })({ entity: 'facebook_page' })).to.equal(false);
-    expect(makeAccountSync({ spawn, enabled: false, log: quiet })({ entity: 'facebook_page', key: '1' })).to.equal(false);
-    expect(calls).to.have.length(0);
+  it('runs a key again when it is written after its run started', async () => {
+    const r = runner();
+    const { sync, idle } = makeAccountSync({ run: r.run, mediaProviders: providers, enabled: true, log: quiet });
+    sync(page('1'));
+    await Promise.resolve();
+    sync(page('1'));
+    await idle();
+    expect(r.runs).to.deep.equal(['1', '1']);
   });
 
-  it('survives a spawn that throws', () => {
-    const spawn = () => { throw new Error('EAGAIN'); };
-    expect(makeAccountSync({ spawn, enabled: true, log: quiet })({ entity: 'facebook_page', key: '1' })).to.equal(false);
+  it('skips other credentials, accounts that keep no handles, and everything when disabled', async () => {
+    const r = runner();
+    const on = makeAccountSync({ run: r.run, mediaProviders: providers, enabled: true, log: quiet });
+    expect(on.sync({ entity: 'typeform_token', key: 'x', details: { access_token: 't' } })).to.equal(false);
+    expect(on.sync({ entity: 'facebook_page', details: { access_token: 't' } })).to.equal(false);
+    expect(on.sync({ entity: 'whatsapp_business', key: 'd', details: { provider: '360dialog', token: 'k' } })).to.equal(false);
+    expect(on.sync({ entity: 'whatsapp_business', key: 'n', details: { provider: 'turn' } })).to.equal(false);
+    const off = makeAccountSync({ run: r.run, mediaProviders: providers, enabled: false, log: quiet });
+    expect(off.sync(page('1'))).to.equal(false);
+    await on.idle();
+    expect(r.runs).to.deep.equal([]);
   });
+
+  it('keeps draining after a run fails', async () => {
+    const runs = [];
+    const run = async key => { runs.push(key); if (key === '1') throw new Error('db down'); };
+    const { sync, idle } = makeAccountSync({ run, mediaProviders: providers, enabled: true, log: quiet });
+    sync(page('1'));
+    sync(page('2'));
+    await idle();
+    expect(runs).to.deep.equal(['1', '2']);
+  });
+});
+
+describe('partner keys never reach Graph', () => {
+  // Every path that uploads goes through classifyAccount and uploadToPlatform;
+  // this drives both fan-out and the reconciler with real upload code over a
+  // fake fetch and checks where each key went.
+  const proxyquire = require('proxyquire').noCallThru();
+  const GRAPH = 'https://graph.test';
+
+  function realUpload() {
+    const calls = [];
+    const fetch = async (url, opts) => {
+      calls.push({ url, headers: opts.headers });
+      return { json: async () => ({ id: 'x', attachment_id: 'x', media: [{ id: 'x' }] }) };
+    };
+    const config = { FACEBOOK: { url: GRAPH }, TURN: { url: 'https://turn.test' }, D360: { url: 'https://d360.test' } };
+    const { uploadToPlatform } = proxyquire('./media.platform-upload', { 'node-fetch': fetch, '../../config': config });
+    return { uploadToPlatform, calls };
+  }
+
+  const accounts = [
+    row('page', 'facebook_page', { access_token: 'meta-page-key' }),
+    row('wa', 'whatsapp_business', { access_token: 'meta-wa-key' }),
+    row('turn', 'whatsapp_business', { provider: 'turn', token: 'turn-key' }),
+    row('d360', 'whatsapp_business', { provider: '360dialog', access_token: 'd360-key' }),
+    row('odd', 'whatsapp_business', { provider: 'cloud', access_token: 'odd-key' }),
+  ];
+  const handlesOn = parseMediaProviders('{"360dialog":{"modes":["handle","link"]}}');
+
+  function assertKeysStayHome(calls) {
+    for (const c of calls) {
+      const flat = c.url + JSON.stringify(c.headers);
+      if (c.url.startsWith(GRAPH)) {
+        expect(flat).to.not.match(/turn-key|d360-key|odd-key/);
+      } else {
+        expect(flat).to.not.match(/meta-page-key|meta-wa-key/);
+      }
+    }
+    expect(calls.some(c => c.url.startsWith(GRAPH) && /odd-key/.test(c.url))).to.equal(false);
+  }
+
+  for (const [name, mediaProviders] of [['default modes', providers], ['360dialog with handles', handlesOn]]) {
+    it(`in fan-out and the reconciler (${name})`, async () => {
+      const up = realUpload();
+      const w = world({ assets: [asset(1)], accounts });
+      const service = makeService({
+        credentialQuery: w.credentialQuery, mediaQuery: w.mediaQuery, storage: {}, platformUpload: up.uploadToPlatform, mediaProviders,
+      });
+      await service.fanOutHandles({ email: 'a@x', assetId: uuid(1), file: { buffer: Buffer.from('x'), filename: 'x.png', contentType: 'image/png', mediaType: 'image' } });
+      await reconcile(Object.assign({}, world({ assets: [asset(2)], accounts }), {
+        platformUpload: up.uploadToPlatform, mediaProviders, now: NOW, log: quiet,
+      }));
+      expect(up.calls.filter(c => c.url.startsWith(GRAPH))).to.have.length(4);
+      assertKeysStayHome(up.calls);
+    });
+  }
 });
 
 describe('fanOutHandles across providers', () => {

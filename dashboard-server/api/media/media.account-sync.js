@@ -6,42 +6,53 @@
  * provider gets handles without waiting for the next CronJob tick. On a
  * handle-only provider (Turn) that wait is time every media send fails.
  *
- * It runs scripts/media-reconcile.js --account <key> as a child process rather
- * than in this one, for the reasons that script gives for not being an
- * endpoint: its uploads get their own process and failure surface, and a crash
- * there cannot take the dashboard down. Fire and forget: the CronJob is still
- * the backstop for anything this misses.
+ * In process, one run at a time, and coalesced per account: connecting twenty
+ * pages queues twenty small runs instead of starting twenty at once, and a key
+ * written twice while queued runs once. Each run is the reconciler's own
+ * bounded pass restricted to the account. Fire and forget: the CronJob is the
+ * backstop for anything this misses, including a queue lost on restart.
  */
 
-const path = require('path');
+const { classifyAccount } = require('./media.providers');
 
 const MESSAGING_ENTITIES = ['facebook_page', 'whatsapp_business'];
-const SCRIPT = path.join(__dirname, '../../scripts/media-reconcile.js');
 
 /**
  * @param {Object} deps
- * @param {Function} deps.spawn - child_process.spawn
+ * @param {Function} deps.run - (accountId) => Promise; one-account reconcile
+ * @param {Object} deps.mediaProviders - parsed MEDIA_PROVIDERS
  * @param {boolean} deps.enabled - false where there is no object storage to read bytes back from
  * @param {Function} [deps.log] - (level, message)
- * @returns {Function} ({ entity, key }) -> boolean, whether a run was started
+ * @returns {{sync: Function, idle: Function}} sync({ entity, key, details }) -> whether a run was queued;
+ *   idle() resolves when the queue is empty
  */
-function makeAccountSync({ spawn, enabled, log }) {
+function makeAccountSync({ run, mediaProviders, enabled, log }) {
   const say = log || ((level, message) => console[level === 'error' ? 'error' : 'log'](`[media/sync] ${message}`));
+  const pending = new Set();
+  let draining = null;
 
-  return function syncAccountMedia({ entity, key } = {}) {
-    if (!enabled || !MESSAGING_ENTITIES.includes(entity) || !key) return false;
-    try {
-      const child = spawn(process.execPath, [SCRIPT, '--account', String(key)], { stdio: 'inherit' });
-      child.on('error', e => say('error', `reconcile for account ${key} could not start: ${e.message}`));
-      child.on('exit', code => {
-        if (code) say('error', `reconcile for account ${key} exited ${code}`);
-      });
-      return true;
-    } catch (e) {
-      say('error', `reconcile for account ${key} could not start: ${e.message}`);
-      return false;
+  async function drain() {
+    while (pending.size) {
+      const key = pending.values().next().value;
+      pending.delete(key);
+      try {
+        await run(key);
+      } catch (e) {
+        say('error', `reconcile for account ${key} failed: ${e.message}`);
+      }
     }
-  };
+    draining = null;
+  }
+
+  function sync({ entity, key, details } = {}) {
+    if (!enabled || !MESSAGING_ENTITIES.includes(entity) || !key) return false;
+    if (!classifyAccount({ entity, key, details }, mediaProviders).ok) return false;
+    pending.add(String(key));
+    if (!draining) draining = drain();
+    return true;
+  }
+
+  return { sync, idle: () => draining || Promise.resolve() };
 }
 
-module.exports = { makeAccountSync, MESSAGING_ENTITIES, SCRIPT };
+module.exports = { makeAccountSync, MESSAGING_ENTITIES };

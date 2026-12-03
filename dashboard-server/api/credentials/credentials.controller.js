@@ -9,7 +9,7 @@ exports.createCredential = async function (req, res) {
 
   try {
     const cred = await Credential.create({ ...req.body, email });
-    syncAccountMedia({ entity: req.body.entity, key: req.body.key });
+    syncAccountMedia({ entity: req.body.entity, key: req.body.key, details: req.body.details });
     return res.status(201).json(cred);
   } catch (e) {
     console.error(e)
@@ -35,7 +35,7 @@ exports.updateCredential = async function (req, res) {
     if (!cred) {
       return res.status(404).json({ 'error': `Could not find credentials to match: ${JSON.stringify(req.body)}` })
     }
-    syncAccountMedia({ entity: req.body.entity, key: req.body.key });
+    syncAccountMedia({ entity: req.body.entity, key: req.body.key, details: req.body.details });
     return res.status(200).json(cred);
   } catch (e) {
     console.error(e)

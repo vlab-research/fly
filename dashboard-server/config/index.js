@@ -47,6 +47,7 @@ const envVarsSchema = joi
     MEDIA_RECONCILE_MAX_ACTIONS: joi.number().optional().empty(''),
     MEDIA_RECONCILE_MAX_BYTES: joi.number().optional().empty(''),
     MEDIA_RECONCILE_PRUNE: joi.string().allow(['on', 'off']).optional().empty(''),
+    MEDIA_ACCOUNT_SYNC: joi.string().allow(['on', 'off']).optional().empty(''),
     D360_BASE_URL: joi.string().optional().empty(''),
     TURN_BASE_URL: joi.string().optional().empty(''),
     MEDIA_PROVIDERS: joi.string().optional().empty(''),
@@ -172,6 +173,9 @@ const config = {
   // Per-provider media modes and handle lifetimes, shared with message-worker
   // (documentation/media.md, "Providers"). A bad value stops the server here.
   MEDIA_PROVIDERS: parseMediaProviders(envVars.MEDIA_PROVIDERS),
+  // Reconcile an account's media handles when its credentials are written
+  // (api/media/media.account-sync.js). 'off' leaves it to the CronJob.
+  MEDIA_ACCOUNT_SYNC: (envVars.MEDIA_ACCOUNT_SYNC || 'on') !== 'off',
   // What the dashboard tells a provider to call when it configures a number's
   // webhook: hermes' public origin, and the key hermes derives each number's
   // header token from. Both unset -> connecting a 360dialog number answers 503.

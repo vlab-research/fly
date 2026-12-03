@@ -7,19 +7,36 @@
  */
 
 const { Credential, Media } = require('../../queries');
-const { spawn } = require('child_process');
-const { ENV, STORAGE, MEDIA_PROVIDERS } = require('../../config');
+const { STORAGE, MEDIA_PROVIDERS, MEDIA_RECONCILE, MEDIA_ACCOUNT_SYNC } = require('../../config');
 const { makeStorage } = require('./storage');
 const { uploadToPlatform } = require('./media.platform-upload');
+const { reconcile, settingsFrom } = require('./media.reconcile');
 const { makeAccountSync } = require('./media.account-sync');
+
+const storage = makeStorage(STORAGE);
+const { policy, limits } = settingsFrom(MEDIA_RECONCILE);
+
+const accountSync = makeAccountSync({
+  run: accountId => reconcile({
+    mediaQuery: Media,
+    credentialQuery: Credential,
+    storage,
+    platformUpload: uploadToPlatform,
+    mediaProviders: MEDIA_PROVIDERS,
+    only: { accountId },
+    policy,
+    limits,
+  }),
+  mediaProviders: MEDIA_PROVIDERS,
+  // The reconciler reads bytes back from object storage.
+  enabled: MEDIA_ACCOUNT_SYNC && storage.backend === 's3',
+});
 
 module.exports = {
   credentialQuery: Credential,
   mediaQuery: Media,
-  storage: makeStorage(STORAGE),
+  storage,
   platformUpload: uploadToPlatform,
   mediaProviders: MEDIA_PROVIDERS,
-  // The reconciler reads bytes back from S3, so with no storage there is
-  // nothing to sync; tests never spawn it.
-  syncAccountMedia: makeAccountSync({ spawn, enabled: STORAGE.backend === 's3' && ENV !== 'test' }),
+  syncAccountMedia: accountSync.sync,
 };
