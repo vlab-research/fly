@@ -1,6 +1,7 @@
 # Provider work: documentation pass before building (handoff, 2026-12-03)
 
-Status: **PLAN, not started.** Written at the end of a design conversation so a
+Status: **DONE 2026-12-03** (commits 29a534ed, 9220ff7a, 4e09c2c8, cac134fd on
+`feature/vir-124-turn-whatsapp`). Originally: Written at the end of a design conversation so a
 fresh session can run it. Do this pass before any Turn / 360dialog / media
 build work. Docs only: no code changes.
 
