@@ -173,13 +173,18 @@ set `responseMessage`:
 
 ## Image
 
+Upload the file in the dashboard's media tab and use the URL it gives you.
+Only those URLs work on every number: a number connected through Turn sends
+media only from the media library, so any other URL fails there
+(`documentation/media.md`).
+
 JSON:
 ```json
 {"type": "attachment",
  "keepMoving": true,
  "attachment": {
     "type": "image",
-    "url": "https://i.imgur.com/ZSHauqq.png"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```
@@ -192,7 +197,7 @@ JSON:
  "keepMoving": true,
  "attachment": {
     "type": "video",
-    "url": "https://url-to-your-video.mp4"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```

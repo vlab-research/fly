@@ -1,6 +1,9 @@
 # Outbound media across messaging providers: design (2026-12-02)
 
-Status: **DESIGN AGREED in outline with Nandan, 2026-12-02. Nothing built.**
+Status: **DESIGN AGREED in outline with Nandan, 2026-12-02. Phases 1–6 BUILT
+2026-12-03 on `feature/vir-124-turn-whatsapp`; phase 0 (the live probe) not
+done.** Build record and deviations: `planning/provider-media-build.md`. Feature
+doc: `documentation/media.md`.
 Replaces `planning/turn-integration.md` §5a (on `feature/vir-124-turn-whatsapp`,
 marked "NOT agreed") and phase 7 of `planning/360dialog-integration.md`.
 Architecture context: `planning/provider-scaling.md` (providers live only at
@@ -132,7 +135,10 @@ cutover runbook):
 1. update the credentials row's `details` (provider and key);
 2. nothing to delete: the old provider's handles are no longer found, and the
    new provider's uploads overwrite them;
-3. run the reconcile for the account and wait for it;
+3. run the reconcile for the account and wait for it (automatic when the row is
+   written through the dashboard API; after a hand edit, run
+   `node scripts/media-reconcile.js --account <phone_number_id>` from the
+   dashboard image);
 4. then switch Meta's conversation routing to the new provider.
 
 ## 7. Out of scope, deliberately
@@ -164,13 +170,13 @@ and document each by link and by uploaded id, plus a bogus id, and record:
 
 | # | what | size |
 |---|---|---|
-| 0 | live probe (section 8) | ~1 day |
-| 1 | migration: `media_handle.provider`, backfilled to `meta` | S |
-| 2 | per-provider media configuration, read by both edges; retire `MEDIA_HANDLE_USE` | S |
-| 3 | dashboard-server: uploader per provider, token fallback, per-provider TTL (including none), `provider_changed`, reconcile on connect/move | M |
-| 4 | message-worker: provider before resolve, provider in the handle lookup, `modes`, miss on `handle`-only → plain error; delete `ErrTurnMediaHandle` | S |
-| 5 | facebot: Turn `/v1/media` recording what it receives, 360dialog `POST /media`, upload faults; e2e for each provider, a provider move, and a `handle`-only miss → ERROR → reconcile → retry succeeds | M |
-| 6 | docs: write `documentation/media.md` (proposed in `media-abstraction.md`, never written); update message-worker and dashboard-server READMEs and the provider docs; remove third-party URL guidance | S |
+| 0 | live probe (section 8) — **not done** | ~1 day |
+| 1 | **done** migration: `media_handle.provider`, backfilled to `meta` | S |
+| 2 | **done** per-provider media configuration, read by both edges; retire `MEDIA_HANDLE_USE` | S |
+| 3 | **done** dashboard-server: uploader per provider, token fallback, per-provider TTL (including none), `provider_changed`, reconcile on connect/move | M |
+| 4 | **done** message-worker: provider before resolve, provider in the handle lookup, `modes`, miss on `handle`-only → plain error; delete `ErrTurnMediaHandle` | S |
+| 5 | **done** facebot: Turn `/v1/media` recording what it receives, 360dialog `POST /media`, upload faults; e2e for each provider, a provider move, and a `handle`-only miss → ERROR → reconcile → retry succeeds | M |
+| 6 | **done** docs: write `documentation/media.md` (proposed in `media-abstraction.md`, never written); update message-worker and dashboard-server READMEs and the provider docs; remove third-party URL guidance | S |
 
 About 1.5–2 weeks after the probe.
 

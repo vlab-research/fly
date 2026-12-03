@@ -687,8 +687,8 @@ Worth knowing before reading a clean board as proof that media is healthy:
   missing or dead handle indistinguishable from a reconciler fault without
   looking at the rows.
 - **The read path.** If message-worker's handle lookup errors and it treats the
-  miss as by-URL (§13's "CRDB slow or down" row), or if `MEDIA_HANDLE_USE` is
-  simply off, the rows are perfect and this collector reports perfect health
+  miss as by-URL (§13's "CRDB slow or down" row), or if `MEDIA_PROVIDERS` takes
+  `handle` out of a provider's modes, the rows are perfect and this collector reports perfect health
   while every send degrades. **This is the one failure mode that genuinely
   requires the worker-side counter**, and it is the reason §8.5 should still be
   built eventually.

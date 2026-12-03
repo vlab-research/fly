@@ -58,11 +58,12 @@ JSON object keyed by provider:
 
 ### `expires_at` NULL
 
-One meaning on both sides: **never expires**. The writer only writes NULL for a
-provider whose `handle_ttl` is `none`. The reconciler treats a NULL on a
-`(platform, provider)` that has a TTL as already at end of life and refreshes
-it, so a legacy NULL row cannot persist past one tick and the worker (which
-reads NULL as usable) and the reconciler stop disagreeing.
+Written only for a provider whose `handle_ttl` is `none`, and read by the
+worker as "never expires". The reconciler (`endOfLife`) reads a NULL on a
+`(platform, provider)` that has a TTL as `uploaded_at + TTL`, so legacy NULL
+rows are refreshed before they die rather than all at once on the first tick.
+(An earlier draft of this note had them refreshed immediately; changed because
+both are safe and the age-based rule needs no burst of uploads.)
 
 ## message-worker
 
@@ -79,18 +80,52 @@ reads NULL as usable) and the reconciler stop disagreeing.
 
 ## dashboard-server
 
-- Upload spec keyed by `(platform, provider)`: Meta Messenger, Meta WhatsApp,
-  Turn WhatsApp (`{TURN_BASE_URL}/v1/media`, `Authorization: Bearer`),
-  360dialog WhatsApp (`{D360_BASE_URL}/media`, `D360-API-KEY`). Builders are
-  pure; a missing spec is refused and logged, never sent to Graph.
+- Pure modules: `media.upload-specs.js` (request per `(platform, provider)`:
+  Meta Messenger, Meta WhatsApp, Turn `{TURN_BASE_URL}/v1/media` with
+  `Authorization: Bearer`, 360dialog `{D360_BASE_URL}/media` with
+  `D360-API-KEY`), `media.providers.js` (`parseMediaProviders`,
+  `classifyAccount`), `handleTtlFor` in `media.core.js`. A pair with no spec is
+  refused, never sent to Graph.
+- Provider parsing reuses `utils/providers` (`accountProvider`, `accountKey`,
+  plus `isKnownProvider`) from the 360dialog dashboard work; no second parser.
+  Tested against `provider-spellings.json`.
 - Token: `details.access_token ?? details.token`.
-- Reconciler: `provider_changed` (handle provider ≠ account provider) ranked
-  first; accounts whose provider is `link`-only, unknown, has no spec or no
-  token are excluded before planning and logged once per account; a per-account
-  breaker stops uploading to an account after consecutive failures in one run
-  and gives the unused slots to other accounts.
-- Reconcile one account on connect or move: credentials create/update for a
-  messaging entity triggers it in the background; the CLI takes `--account`.
+- `uploadHandle` (`media.handles.js`) is the one upload-then-upsert path for
+  fan-out and reconciler, so writer TTL and planner TTL cannot drift.
+- Reconciler: `provider_changed` ranked first; accounts that are link-only,
+  unknown-provider, spec-less or keyless are classified out, logged once, get
+  no uploads and keep their handles (`frozen` in `planReconcile`, so no
+  prune); an account failing `accountFailures` (3) uploads in a row is broken
+  for the run and its unspent share of the bounds goes to the deferred tail
+  (`takeBudget`, run in rounds).
+- One-account reconcile: `reconcile({ only: { accountId } })`, CLI
+  `--account`. Credentials create/update (REST) and the 360dialog connect
+  queue it in process (`media.account-sync.js`): only for accounts that keep
+  handles, one run at a time, coalesced per key; off with storage `none` or
+  `MEDIA_ACCOUNT_SYNC=off`. (A first version spawned one child process per
+  write; review found that unbounded.)
+- message-worker: a `not_library_url` miss on a handle-only provider is
+  reported as `MEDIA_NOT_IN_LIBRARY` (not in `DEAN_ERROR_TAGS`), so it is not
+  retried; other misses stay `STATE_ACTIONS` and are retried.
+- `devops/sql-exporter` `media_fanout`: 360dialog accounts excluded from
+  desired state; a handle from another provider counts as missing.
+- Deviation: no Turn upload pacing (design §5 said pace until U3 is answered).
+  The per-account breaker bounds the damage of a quota refusal; add pacing if
+  the probe shows uploads share the send quota.
+
+## facebot e2e
+
+- The stack builds the dashboard-server image and starts SeaweedFS
+  (`chrislusf/seaweedfs:4.56`, S3 gateway) as `s3`; `media-reconcile.ts` puts
+  an asset's bytes there and runs the reconciler one-shot for one account
+  against facebot's upload mocks. (The MinIO images need a registry login.)
+- Turn-7: library media with no Turn handle → ERROR (`STATE_ACTIONS`, nothing
+  sent) → reconciler uploads through `/v1/media` → dean `errored` retry sends
+  the Turn id.
+- Turn-8 (the provider move): a live Meta handle on the Turn number is never
+  sent → ERROR → reconciler re-issues it through Turn (`provider_changed`) →
+  retry sends the Turn id.
+- D360-10 covers 360dialog link-only. Each test needs exactly one dean retry.
 
 ## Needs live verification
 

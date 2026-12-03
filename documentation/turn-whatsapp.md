@@ -73,17 +73,15 @@ Changing `account_id` later starts new conversations for everyone, because
   The rule is shared with 360dialog (`documentation/360dialog-whatsapp.md`).
 - Each Turn number is paced to `TURN_RATE_PER_MINUTE` sends per replica (default
   60, Turn's default limit). A paced send holds a worker from the shared pool.
-- Media goes by link. Turn media upload is not implemented, and dashboard-server's
-  media fan-out and hourly reconciler treat a Turn account like any WhatsApp
-  account: they post the file to Graph `/{account_id}/media` with the Turn token,
-  which fails, so no handle is written and the worker sends the asset's public
-  URL. Each upload and each reconciler run logs one failure per asset for each
-  Turn account (`documentation/media.md`).
-- Media by id is refused on Turn accounts with `ErrTurnMediaHandle` (plain error,
-  conversation → ERROR). It fires only when a **Meta** handle exists under the
-  same `account_id`, e.g. a number that was on the Cloud API before it moved to
-  Turn. Whether Turn accepts `link` on plain media messages is unconfirmed on a
-  live number.
+- Media goes by handle only (`MEDIA_PROVIDERS` `turn.modes = ["handle"]`).
+  dashboard-server uploads each asset through Turn's `POST /v1/media` (fan-out
+  on upload, the hourly reconciler, and a one-account reconcile as soon as the
+  number's credentials are written) and records the id with provider `turn`.
+  The worker looks up only that id; with none (not uploaded yet, or only a Meta
+  id from before the number moved) the send is a plain error, the conversation
+  goes to ERROR, and dean retries it once the reconciler has uploaded. Whether
+  Turn accepts `link` on plain media is unconfirmed on a live number; if it
+  does, adding `"link"` to its modes removes that wait. `documentation/media.md`.
 - The WhatsApp send echo is emitted exactly as for the Cloud API.
 
 ## Not covered

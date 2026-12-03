@@ -78,10 +78,11 @@ participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}�
 - Pacing is off by default (`D360_RATE_PER_MINUTE=0`): 360dialog allows 80
   msg/s per number, the same as the Cloud API, which is not paced either. A
   positive value paces each number per replica, as `TURN_RATE_PER_MINUTE` does.
-- Media goes by `link`. Cached `media_handle` ids are Meta media ids, assumed
-  unusable through 360dialog, so the worker skips the handle lookup for a
-  360dialog account (an interim rule until `planning/provider-media.md` §9
-  phase 4). It never refuses the send as Turn does.
+- Media goes by `link` (`MEDIA_PROVIDERS` `360dialog.modes = ["link"]`): no
+  handle lookup, and dashboard-server keeps no handles for 360dialog numbers.
+  Whether 360dialog accepts ids from its own `/media` upload is unprobed; the
+  upload spec exists, so adding `"handle"` to its modes turns both sides on
+  (`documentation/media.md` §6).
 - The WhatsApp send echo is emitted exactly as for the Cloud API.
 
 ```
