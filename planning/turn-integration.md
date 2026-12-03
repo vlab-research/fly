@@ -152,10 +152,11 @@ Never touch another workstream's files; if you need a contract change, write it 
 - Whether Turn's `/graph/<ver>/<phone_number_id>/messages` accepts Cloud API sends
   (would make 2.3 a config-only change).
 
-## 5a. Media through Turn — proposed design, NOT agreed
+## 5a. Media through Turn — SUPERSEDED
 
-**Review with Nandan before building.** He wants to rethink this; the sketch
-below is only a starting point.
+**Superseded by `planning/provider-media.md`** (agreed 2026-12-02/03). Do not
+build from this section; it is kept only as the starting sketch that design
+replaced.
 
 Turn caches media the same way we do: upload once to `POST /v1/media`, then send
 by the returned id. Turn keeps files permanently, so its ids do not expire,
@@ -231,3 +232,17 @@ The sketch keeps our handle cache and swaps the uploader per provider:
   replybot reads. Test 3 also asserts a validly signed non-`whatsapp` subscription is 200
   with no state.
 - 2026-11-19 (lead review of B): a paced Turn send holds a Burrow pool worker while it sleeps, so a deep Turn backlog can delay Meta sends that share the pool (`NUM_WORKERS`). Accepted for now, since the Turn number is the live one. Revisit with a per-provider pool or a non-blocking delay before sending at scale on both providers.
+- 2026-12-03: **Webhook auth moves to a derived token** (`planning/provider-scaling.md`,
+  "Credentials and webhook auth"). Hermes checks a token
+  `HMAC(our_key, account_id)` from one Virtual Lab key, sent in a header (or in the
+  URL path if the provider cannot send custom headers). This replaces the
+  per-account `TURN_WEBHOOK_SECRETS` env map of §2.2 and the 2026-11-19 entry above.
+  Not built: the branch still verifies `X-Turn-Hook-Signature` against
+  `TURN_WEBHOOK_SECRETS`. Still to check: whether Turn's webhook settings accept a
+  custom header.
+- 2026-12-03: **A malformed secret stopping hermes at startup is acceptable.** A rolling
+  update keeps the old pods serving, so no guard is built for it.
+- 2026-12-03: **Media** follows `planning/provider-media.md`; §5a is superseded.
+- 2026-12-03: **Merge timing of this branch is the builder's call** (whoever builds Turn
+  completion or 360dialog). 360dialog is built on its own short-lived feature branch and
+  worktree, merged quickly and often.

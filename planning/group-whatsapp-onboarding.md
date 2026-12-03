@@ -1,7 +1,9 @@
 # Onboarding a research group's own WhatsApp number (plan, 2026-12-02)
 
-Status: PLAN. Agreed in outline with Nandan. The route is chosen per group.
-Depends on the 360dialog integration (`planning/360dialog-integration.md`).
+Status: PLAN. Agreed in outline with Nandan. Each group connects as a
+360dialog direct client (route A in `planning/360dialog-integration.md`,
+chosen 2026-12-03); the domain route (D1 or D2 below) is chosen per group.
+Depends on the 360dialog integration.
 
 ## Model
 
@@ -9,8 +11,9 @@ The WhatsApp number belongs to the group running the survey, not Virtual Lab.
 Each group has its own Meta business, so a ban on one group cannot spread to
 Virtual Lab or to another group. Our Tech Provider approval has stalled, so
 each group connects through its own 360dialog account (360dialog "direct
-client"). As a 360dialog partner, we could only onboard 3 numbers without Tech
-Provider status.
+client", route A). As a 360dialog partner, we could only onboard 3 numbers
+without Tech Provider status, so we have no partner account. Each group has
+its own Fly user and owns the `credentials` row that holds its key.
 
 | piece | owner | why |
 |---|---|---|
@@ -81,8 +84,6 @@ account.
 
 ## Open
 
-- 360dialog docs do not say whether a direct client may give its API key to a
-  platform like ours. Ask 360dialog before onboarding many groups.
 - Cloudflare Registrar API (beta) covers popular TLDs only. Renewals are not in
   the API; leave auto-renew on.
 - Local numbers vs US numbers: US by default. Local numbers usually need ID

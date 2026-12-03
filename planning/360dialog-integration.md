@@ -1,12 +1,20 @@
 # 360dialog as a WhatsApp provider: plan (2026-11-30)
 
 Status: PLAN. Research done against 360dialog's docs on 2026-11-30. Nothing is
-built. Items still marked **UNVERIFIED** need a live number or an answer from
-360dialog before we rely on them; the full list is at the end.
+built. **Route A (direct client) chosen 2026-12-03**; see "Onboarding other
+businesses" and the decisions log. Items still marked **UNVERIFIED** need a
+live number or an answer from 360dialog before we rely on them; the full list
+is at the end.
 
 Read first: `documentation/turn-whatsapp.md` (the seam this reuses),
 `planning/turn-integration.md` (format and decisions this follows),
+`planning/provider-scaling.md` (where providers live, credentials, webhook
+auth), `planning/provider-media.md` (media for every provider),
 `planning/whatsapp-resilience/`.
+
+Branch: build this on its own feature branch and worktree, short-lived and
+merged quickly and often. Whoever builds it decides when the Turn branch
+(`feature/vir-124-turn-whatsapp`) merges.
 
 ## Why
 
@@ -31,9 +39,8 @@ What it does not buy:
   360dialog *partner* can onboard at most 3 numbers before it must itself be a
   Meta Tech Provider, which needs the same Meta App Review that has stalled
   (see "Onboarding" below). The route that avoids Tech Provider status is the
-  customer signing up with 360dialog directly and handing us an API key.
-  Whether Meta and 360dialog accept that for a platform like ours is the main
-  open question for a human.
+  customer signing up with 360dialog directly and handing us an API key
+  (route A), which is the route chosen.
 
 ## What we know (verified 2026-11-30)
 
@@ -217,8 +224,9 @@ are marked **Corrected**.
   run Embedded Signup from the 360dialog Hub. They generate their own key, set
   their own webhook URL and have their own platform secret. Nothing in the docs
   covers a direct client giving its key to a third-party platform, either way
-  (360dialog's doc assistant, 2026-11-30). **UNVERIFIED; needs a human
-  answer.**
+  (360dialog's doc assistant, 2026-11-30). **Closed 2026-12-03:** making API
+  calls is what the key is for, so a client handing it to us needs no
+  permission from 360dialog.
   [Hub API keys](https://docs.360dialog.com/docs/hub/api-key),
   [Hub webhook URL](https://docs.360dialog.com/docs/hub/webhook-url)
 
@@ -354,13 +362,15 @@ Files: `tokenstore.go`, new `d360.go` and `d360_test.go`, `whatsapp_client.go`,
 - Pacing: none in the first pass. The Meta path has none at the same 80 msg/s
   limit, and the Turn pacer holds a pool worker while it sleeps. 429 handling
   covers bursts. Revisit if 429s show up in logs.
-- Media: in `resolveMedia`, skip the cached-handle lookup for a `360dialog`
-  account and send by link. Cached handles were uploaded through our Meta app,
-  and whether 360dialog can send them is unverified; the 360dialog schema
-  accepts `link`. `resolveMedia` runs before `SendMessage`, so it needs the
-  provider: look the account up there (the lookup is cached). Do not copy the
-  Turn-style refusal: production has `MEDIA_HANDLE_USE=true`, so refusing would
-  send every image conversation to ERROR.
+- Media: **designed in `planning/provider-media.md`**, which replaces this
+  bullet. There, 360dialog's `modes` are `handle` and `link`, and the worker
+  looks up only handles issued by the number's current provider, so until
+  360dialog handles exist every 360dialog media send is a miss and goes by
+  link. If this phase lands before that design's worker change
+  (`provider-media.md` §9 phase 4), the interim rule is: skip the handle lookup
+  for a `360dialog` account and send by link, never the Turn-style refusal
+  (production has `MEDIA_HANDLE_USE=true`, so refusing would send every image
+  conversation to ERROR).
 - Config: `D360_BASE_URL`, default `https://waba-v2.360dialog.io`. The echo
   (`emitWhatsAppEcho`) is unchanged.
 
@@ -399,20 +409,17 @@ translation module.
 
 ### Media pre-upload (later)
 
-- `dashboard-server/api/media/media.platform-upload.js` holds a table of
-  upload specs keyed by platform. 360dialog needs a spec with:
-  - the same multipart form, posted to `{D360}/media`;
-  - the `D360-API-KEY` header instead of `?access_token=`;
-  - response field `id` and a 30-day expiry.
+**Designed in `planning/provider-media.md`** (upload spec keyed by
+`(platform, provider)`, `media_handle.provider`, per-provider `handle_ttl`,
+reconcile on connect or provider move). Facts this plan adds to it:
 
-  The TTL and the reconciler carry over unchanged. The spec table has to be
-  keyed by provider as well as platform.
-- `media_handle` is keyed `(asset_id, account_id)` (`message-worker/mediastore.go`),
-  so handles are already per sending account. Handles uploaded before a
-  provider change must be deleted or ignored for that account.
-- Until this is built, fan-out and the reconciler will try Graph with a
-  360dialog key and log a failure for every asset. In the first pass, skip
-  non-Meta accounts in `fanOutHandles` to stop that noise.
+- 360dialog upload: the same multipart form as Graph, posted to `{D360}/media`
+  with the `D360-API-KEY` header instead of `?access_token=`; the response
+  field is `id`; 30-day expiry; 25 uploads/s per number.
+- Until that is built, fan-out and the reconciler try Graph with a 360dialog
+  key and log a failure for every asset (as they do for Turn accounts today;
+  `documentation/media.md`). Phase 5 may skip non-Meta accounts in
+  `fanOutHandles` to stop that noise.
 
 ### Templates (later)
 
@@ -431,7 +438,7 @@ translation module.
 - A number moved to 360dialog starts with **no** templates. Our
   `message_templates` rows for that `account_id` still say APPROVED, so sends
   fail with 132001 until 360dialog support duplicates the templates. This goes
-  in the cutover runbook.
+  in the provider-move runbook.
 
 ### Health (later, small)
 
@@ -447,9 +454,13 @@ translation module.
 
 ### Onboarding other businesses
 
-Two routes. A human picks (open questions 1 and 2).
+**Route A chosen (2026-12-03).** Each research group has its own Fly user and
+owns its `credentials` row; the 360dialog key it gives us is stored there
+(`planning/provider-scaling.md`, "Provider credentials and webhook
+authentication"). We have no partner account and no platform-wide 360dialog
+connection. Route B is kept below only as the alternative that was rejected.
 
-- **A. Direct client, key handed to us.** The customer:
+- **A. Direct client, key handed to us (chosen).** The customer:
   - opens its own 360dialog account;
   - runs Embedded Signup into its own portfolio, or adds 360dialog to a number
     it already has;
@@ -465,9 +476,8 @@ Two routes. A human picks (open questions 1 and 2).
      `X-Vlab-Webhook-Token` header.
 
   No partner account and no Tech Provider. The customer does the Meta-side
-  steps (display name, payment, conversation routing). Unknown: whether
-  360dialog and Meta accept this for a platform that serves many customers.
-- **B. 360dialog partner, Direct-Paid.** No plan fee for us; customers pay
+  steps (display name, payment, conversation routing).
+- **B. 360dialog partner, Direct-Paid (not chosen).** No plan fee for us; customers pay
   360dialog. Customers onboard through our Direct Link or Connect Button. We
   receive `channel_running` on a partner webhook, generate the key through the
   Partner API, and run steps 1 to 3 automatically. We also get the quality,
@@ -482,16 +492,16 @@ Sizes are build effort including tests, assuming the Turn seam as it stands.
 
 | # | phase | size | needed for first live survey |
 |---|---|---|---|
-| 0 | Human decisions (route A or B, contracts), a 360dialog test number, and a probe that settles the UNVERIFIED send items: error body for 131047 and an invalid recipient, 429 headers, `health_status` `id`, media by link | 1–2 days elapsed, little code | yes |
+| 0 | Human decisions (route A decided; contracts), a 360dialog test number, and a probe that settles the UNVERIFIED send items: error body for 131047 and an invalid recipient, 429 headers, `health_status` `id`, media by link | 1–2 days elapsed, little code | yes |
 | 1 | hermes `POST /360dialog/{account_id}`: header token, optional signature, `phone_number_id` check, constant-time fix; Rust unit and router tests | S (1–2 days) | yes |
 | 2 | worker: `ProviderD360`, `d360.go`, shared 429 rule, lenient error decoding, `insufficient_balance`, media by link for 360dialog accounts; Go tests with `-race` | S (1–2 days) | yes |
 | 3 | facebot mock and e2e suite (below) | S–M (2 days) | yes |
-| 4 | IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the cutover runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
+| 4 | IaC and docs: helm values, secrets template, `documentation/360dialog-whatsapp.md` with the provider-move runbook, onboarding script (route A steps 1 to 3) | S (1 day) | yes |
 | 5 | dashboard: `fanOutHandles` skips non-Meta accounts; health via `/health_status`; register guard | S (1 day) | no, but before a second customer |
 | 6 | dashboard template CRUD for 360dialog | M (2–3 days) | no; the Hub works meanwhile |
-| 7 | media pre-upload through 360dialog `/media`, with handle provenance per provider | M (2–3 days) | no |
-| 8 | self-serve connect: the route A "paste your key" form, or route B's partner webhook, Connect Button and key generation | M (A) / L (B) | no |
-| 9 | partner webhooks into alerts (quality, violation, restriction) | M | no; route B only |
+| 7 | media pre-upload through 360dialog `/media`: built as part of `planning/provider-media.md` §9, not separately | — | no |
+| 8 | self-serve connect: the route A "paste your key" form | M | no |
+| 9 | partner webhooks into alerts (quality, violation, restriction) | — | not planned: route B only |
 
 A first live survey needs phases 0 to 4, about a week of build. It covers text,
 buttons, lists, media by link, and templates created in the 360dialog Hub.
@@ -572,35 +582,49 @@ testrunner (`seed-db.ts`, `stack.ts`, `sender.ts`, `test.tc.ts`):
   (it is untracked in the main worktree). Commit it first, then extend it with
   `--provider` and an update mode for provider moves.
 
-## Cutover runbook for an existing number (Turn or direct → 360dialog)
+## Provider-move runbook (a live number moves provider)
 
-Write this as a Cutover section of `documentation/360dialog-whatsapp.md` in
-phase 4. The order matters, because Meta switches routing in one step:
+One runbook for every move: Turn or direct Cloud → 360dialog, and any later
+move between providers. It collects the steps from "Number migration",
+"Templates", "Account" above and `planning/provider-media.md` §6. Write it as
+a section of `documentation/360dialog-whatsapp.md` in phase 4. Rare, and
+acceptable to run by hand. The order matters, because Meta switches routing in
+one step:
 
-1. The customer adds 360dialog to the number (Embedded Signup, existing
-   number).
-2. We confirm that the `phone_number_id` from `/health_status` equals our
-   `key`. If it does not, stop: the move would start new conversations for
-   everyone.
-3. Ask 360dialog support to duplicate the templates, and check they are
-   APPROVED in the new Messaging account.
-4. Set the 360dialog webhook (route A step 3).
-5. Switch the row's `details.provider` and token, then wait `TOKEN_CACHE_TTL`
-   (300 s by default) so every worker sends through 360dialog.
-6. The customer switches Conversation routing to 360dialog.
+1. **New provider on the number.** The customer adds the new provider to the
+   number (Embedded Signup, existing number). The old provider is not removed.
+2. **Check the `phone_number_id` is unchanged.** It must equal our
+   `credentials.key` (for 360dialog, read it from `/health_status`). If it does
+   not, stop: the move would start new conversations for every participant.
+3. **Templates.** They do not carry over to the new Messaging account; until
+   they are duplicated (360dialog support does this on request) and APPROVED
+   there, template sends fail with **132001**, while our `message_templates`
+   rows still say APPROVED.
+4. **Webhook.** Set the new provider's webhook to our URL with the derived
+   token (route A step 3).
+5. **Credentials row.** `UPDATE` the existing row's `details` (provider and
+   key) through the reviewed script; `unique_messaging_account` forbids a
+   second row. Wait `TOKEN_CACHE_TTL` (300 s by default) so every worker sends
+   through the new provider.
+6. **Media.** Run the media reconcile for the account and wait for it to
+   finish (`planning/provider-media.md` §6). The old provider's handles need
+   no deleting: lookups are by provider, and the new uploads overwrite them.
+   Until that design is built, media for the moved number goes by link.
+7. **Conversation routing.** Only now does the customer switch Conversation
+   routing to the new provider in Business Suite.
 
-   Between steps 5 and 6, free-form sends fail with 131070, which is not in
-   `DEAN_FB_CODES`, so those participants stay BLOCKED. Either do 5 and 6
-   within minutes of each other at a quiet hour and re-drive the BLOCKED ones
-   by hand, or add 131070 to `DEAN_FB_CODES` for the cutover.
-7. Keep Turn's flows off. Remove Turn as a provider only after a day of clean
-   traffic.
+   Between steps 5 and 7, free-form sends fail with **131070** ("another app
+   is controlling this thread"), which is not in `DEAN_FB_CODES`, so those
+   participants stay BLOCKED. Either do 5 to 7 within minutes of each other at
+   a quiet hour and re-drive the BLOCKED ones by hand, or add 131070 to
+   `DEAN_FB_CODES` for the move.
+8. **Old provider.** Keep its flows off (Turn). Remove it only after a day of
+   clean traffic.
 
 ## Risks
 
-- **Tech Provider status is still needed at scale** (route B, more than 3
-  numbers). If route A is not acceptable, 360dialog does not unblock other
-  customers.
+- **Tech Provider status would be needed at scale on route B** (more than 3
+  numbers). Route A avoids it.
 - Route A depends on each customer running its own 360dialog account and
   keeping a prepaid balance. A balance that hits zero mid-study stops sends
   (403 `insufficient_balance`). The customer can revoke or regenerate the key
@@ -609,8 +633,9 @@ phase 4. The order matters, because Meta switches routing in one step:
   flattens Graph errors to `{"error":"string"}`, 131047 and similar codes
   arrive as a bare 400, and our BLOCKED and retry classification diverges from
   Cloud. Phase 0 must settle this before phase 2 merges.
-- The cutover has a gap between our credential switch and Meta's routing switch
-  (131070), and leaves stale templates behind (132001). See the runbook.
+- A provider move has a gap between our credential switch and Meta's routing
+  switch (131070), and leaves stale templates behind (132001). See the
+  provider-move runbook.
 - That `phone_number_id` survives a provider move is implied, not stated.
 - Webhook latency: 360dialog asks for a median under 250 ms and can disconnect a
   slow number. hermes only produces to Kafka, as for `/whatsapp`, so this
@@ -630,23 +655,18 @@ phase 4. The order matters, because Meta switches routing in one step:
 
 ## Open questions for a human
 
-1. Route A or B? Ask 360dialog sales in writing: may a direct client give its
-   key to a research platform that sends on its behalf, and does that platform
-   then need Tech Provider status under Meta's rules?
-2. If B: is the 3-number limit per partner account, and do numbers onboarded
-   before Tech Provider approval keep working after it? What does the
-   "fast-track" for Tech Provider registration involve, and would it unstick our
-   App Review?
+1. ~~Route A or B?~~ **Closed 2026-12-03: route A.** A direct client's key is
+   for making API calls, so handing it to us needs no permission.
+2. ~~If B: the 3-number limit and the Tech Provider fast-track.~~ Moot: route B
+   not chosen.
 3. Who pays in each customer's case, and does each customer have a card for
    360dialog's prepaid balance? World Bank procurement made this hard before.
 4. Move the World Bank's Turn number to 360dialog, or keep Turn for it and use
    360dialog only for new customers? A move is now possible without
-   re-registration, but carries the cutover risks above.
-5. Is a derived header token plus an optional signature acceptable as webhook
-   authentication? The alternative is to verify every number's signature, which
-   means provisioning each customer's platform secret into hermes.
-6. Do we want the partner webhooks (the only push health signal on offer) badly
-   enough to choose route B for that alone?
+   re-registration, but carries the provider-move risks above.
+5. ~~Is a derived header token plus an optional signature acceptable?~~
+   **Closed 2026-12-03: yes**, for every provider (`planning/provider-scaling.md`).
+6. ~~Partner webhooks enough to choose route B?~~ Moot: route A chosen.
 
 ## Decisions log
 
@@ -675,8 +695,32 @@ phase 4. The order matters, because Meta switches routing in one step:
 - 2026-11-30: Moving a number between providers is an `UPDATE` of its
   `credentials` row, because `unique_messaging_account` forbids a second row
   with the same `key`.
+- 2026-12-03: **Route A (direct client).** The group opens its own 360dialog
+  account, generates a key and gives it to us. No partner account. Whether a
+  direct client may hand us its key is closed: the key exists to make API calls.
+- 2026-12-03: **Keys are per account in `credentials`,** brought by each survey
+  user; each research group has its own Fly user and owns its row. No
+  platform-wide 360dialog connection.
+- 2026-12-03: **The webhook token key is one Virtual Lab key for every
+  provider** (`HMAC(our_key, account_id)`, `planning/provider-scaling.md`), not
+  a 360dialog-only secret. `D360_WEBHOOK_TOKEN_KEY` in this plan stands for
+  that key; give it a provider-neutral name when building.
+- 2026-12-03: A malformed `D360_PLATFORM_SECRETS` (or any provider secret)
+  stopping hermes at startup is acceptable: a rolling update keeps the old pods
+  serving. No guard is built.
+- 2026-12-03: **Media follows `planning/provider-media.md`.** It replaces the
+  media bullets in "Outbound" and "Media pre-upload", and phase 7. The
+  2026-11-30 entry above (link until phase 7) holds as the interim rule.
+- 2026-12-03: **Branches.** 360dialog is built on its own short-lived feature
+  branch and worktree, merged quickly and often; the builder decides when the
+  Turn branch merges.
+- 2026-12-03: The cutover runbook is now the provider-move runbook, which adds
+  the media reconcile before the routing switch.
 
 ## Doc gaps found (for the documentation pass)
+
+Items 1 and 2 were fixed in the documentation pass of 2026-12-03
+(`planning/provider-docs-pass.md`); the rest remain.
 
 1. `planning/turn-integration.md` §5a says it is unverified that `media_handle`
    is keyed per sending account. It is: `(asset_id, account_id)`
@@ -712,9 +756,10 @@ phase 4. The order matters, because Meta switches routing in one step:
    the reverse.
 6. Whether `GET /message_templates?name=` is accepted, and whether the create
    payload matches Graph's.
-7. Whether a direct client may give its key to a third-party platform, and
-   whether that platform then needs Tech Provider status.
-8. Whether the 3-number limit is per partner account.
+7. ~~Whether a direct client may give its key to a third-party platform.~~
+   Closed 2026-12-03 (route A).
+8. ~~Whether the 3-number limit is per partner account.~~ Moot (route B not
+   chosen).
 9. Meta escalations as a paid partner-tier perk (not in the current docs).
 10. The webhook retry window: 7 days, or about 24 hours.
 11. Whether a Scale-tier number's key `address` changes.
