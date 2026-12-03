@@ -31,7 +31,7 @@ import { snooze, waitFor } from './utils';
 import { getResponses, getState, getAllStates, getChatLog, getMessages, countMessages, messagesHasAccountColumn } from './responses';
 import { onPageA, onPageB, onWaA, onWaB, onWaTurn, onWaD360, stateKey, stateKeyGlob, legacyStateKey, Conversation } from './conversation';
 import { makeReferralFor, makeTextResponseFor, makeQRFor, makeEchoFor, makeSyntheticRaw } from './mox';
-import { makeTurnReferral, makeTurnText, makeTurnButtonReply, makeTurnListReply, makeTurnStatus, TurnWebhook, asD360 } from './mox';
+import { asTurn, TurnWebhook, asD360 } from './mox';
 import Redis from 'ioredis';
 import { startStack, stopStack, consumeTopic, topicEndOffsets, Stack } from './stack';
 import type { StartedTestContainer } from 'testcontainers';
@@ -47,6 +47,14 @@ import path from 'path';
 // SETUP -----------------------------------
 let stack: Stack;
 let chatbase: { pool: Pool };
+
+// The participant's state on one account, once `predicate` holds.
+async function waitForState(userId: string, accountId: string, predicate: (s: any) => boolean, timeout = 30000): Promise<any> {
+  return waitFor(async () => {
+    const s = await getState(chatbase, userId, accountId);
+    return s && predicate(s) ? s : null;
+  }, timeout);
+}
 
 interface Message {
   text: string;
@@ -1237,23 +1245,16 @@ describe('Test Bot flow Survey Integration Testing', () => {
       res.should.have.property('missing', true);
     }
 
-    async function waitForState(userId: string, predicate: (s: any) => boolean, timeout = 30000): Promise<any> {
-      return waitFor(async () => {
-        const s = await getState(chatbase, userId, WA_TURN);
-        return s && predicate(s) ? s : null;
-      }, timeout);
-    }
-
     it('Turn-1: a CTWA referral starts the survey and the first question goes out via /v1/messages', async () => {
       const conv = onWaTurn(waId());
 
-      await sendMessage(makeTurnReferral(conv.userId, 'turnSurvey'));
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
       const sent = await turnStep(conv, turnFields[0]);
 
       sent.type.should.equal('text');
       sent.text.body.should.equal('What is your name?');
 
-      const state = await waitForState(conv.userId, (s) => s.current_state === 'QOUT');
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'QOUT');
       state.state_json.forms.slice(-1)[0].should.equal('turnSurvey');
     });
 
@@ -1261,18 +1262,18 @@ describe('Test Bot flow Survey Integration Testing', () => {
       const conv = onWaTurn(waId());
       const u = conv.userId;
 
-      await sendMessage(makeTurnReferral(u, 'turnSurvey'));
-      await turnStep(conv, turnFields[0], [makeTurnText(u, 'Ada')]);
+      await sendMessage(asTurn(makeWhatsAppReferral(u, 'turnSurvey')));
+      await turnStep(conv, turnFields[0], [asTurn(makeWhatsAppText(u, 'Ada'))]);
 
-      const buttons = await turnStep(conv, turnFields[1], [makeTurnButtonReply(turnFields[1], u, 1)]);
+      const buttons = await turnStep(conv, turnFields[1], [asTurn(makeWhatsAppReply(turnFields[1], u, 1))]);
       buttons.interactive.type.should.equal('button');
 
-      const list = await turnStep(conv, turnFields[2], [makeTurnListReply(turnFields[2], u, 2)]);
+      const list = await turnStep(conv, turnFields[2], [asTurn(makeWhatsAppListReply(turnFields[2], u, 2))]);
       list.interactive.type.should.equal('list');
 
       await turnStep(conv, turnFields[3]);
 
-      await waitForState(u, (s) => s.current_state === 'END');
+      await waitForState(u, WA_TURN, (s) => s.current_state === 'END');
 
       const responses = await waitFor(async () => {
         const r = await getResponses(chatbase, u, WA_TURN);
@@ -1285,7 +1286,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
 
     it('Turn-3: a missing token is 401, a wrong one 403, and neither creates state', async () => {
       const userId = waId();
-      const body = makeTurnReferral(userId, 'turnSurvey').body;
+      const body = asTurn(makeWhatsAppReferral(userId, 'turnSurvey')).body;
 
       (await postTurnWebhook(WA_TURN, body, { token: null })).status.should.equal(401);
       (await postTurnWebhook(WA_TURN, body, { token: webhookToken(WA_TURN, 'not-our-key') }))
@@ -1306,38 +1307,38 @@ describe('Test Bot flow Survey Integration Testing', () => {
     it('Turn-4: a failed status with errors[] blocks the participant, as on Meta', async () => {
       const conv = onWaTurn(waId());
 
-      await sendMessage(makeTurnReferral(conv.userId, 'turnSurvey'));
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
       await turnStep(conv, turnFields[0]);
-      await waitForState(conv.userId, (s) => s.current_state === 'QOUT');
+      await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'QOUT');
 
       // A delivery receipt is only a watermark.
-      await sendMessage(makeTurnStatus(conv.userId, 'delivered'));
+      await sendMessage(asTurn(makeWhatsAppStatus(conv.userId, 'delivered')));
       await snooze(2000);
       (await getState(chatbase, conv.userId, WA_TURN))!.current_state.should.equal('QOUT');
 
-      await sendMessage(makeTurnStatus(conv.userId, 'failed', {
+      await sendMessage(asTurn(makeWhatsAppStatus(conv.userId, 'failed', {
         errors: [{ code: 131026, title: 'Message undeliverable', details: 'Receiver is incapable of receiving this message' }],
-      }));
+      })));
 
-      const state = await waitForState(conv.userId, (s) => s.current_state === 'BLOCKED');
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state === 'BLOCKED');
       state.fb_error_code.should.equal('131026');
     });
 
     it('Turn-5: a 429 from Turn is retried and the message is delivered', async () => {
       const conv = onWaTurn(waId());
 
-      await r2.post(`${stack.facebotUrl}/turn/faults`, {
-        json: { token: TURN_TOKEN, to: conv.userId, kind: 'rate_limit', count: 1, retryAfter: 1 },
+      await r2.post(`${stack.facebotUrl}/faults`, {
+        json: { provider: 'turn', credential: TURN_TOKEN, to: conv.userId, kind: 'rate_limit', count: 1, retryAfter: 1 },
       }).response;
 
-      await sendMessage(makeTurnReferral(conv.userId, 'turnSurvey'));
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'turnSurvey')));
       await turnStep(conv, turnFields[0]);
 
-      const faults = await r2.get(`${stack.facebotUrl}/turn/faults`).json;
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
       faults.served.filter((f: any) => f.to === conv.userId && f.status === 429).length.should.equal(1);
       faults.pending.filter((f: any) => f.to === conv.userId).length.should.equal(0);
 
-      const state = await waitForState(conv.userId, (s) => s.current_state !== 'RESPONDING');
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state !== 'RESPONDING');
       state.current_state.should.equal('QOUT');
     });
 
@@ -1347,7 +1348,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       const convMeta = onWaA(userId);
       const metaFields = getFields('forms/KAvzEUWn.json');
 
-      await sendMessage(makeTurnReferral(userId, 'turnSurvey'));
+      await sendMessage(asTurn(makeWhatsAppReferral(userId, 'turnSurvey')));
       await turnStep(convTurn, turnFields[0]);
 
       await sendMessage(makeWhatsAppReferral(userId, 'KAvzEUWn', Date.now(), WA_A));
@@ -1357,7 +1358,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       waSentText(metaFirst.data).should.equal(metaFields[0].text);
       await snooze(1000);
 
-      await sendMessage(makeTurnText(userId, 'Grace'));
+      await sendMessage(asTurn(makeWhatsAppText(userId, 'Grace')));
       await turnStep(convTurn, turnFields[1]);
 
       await sendMessage(makeWhatsAppText(userId, '590', Date.now(), WA_A));
@@ -1413,7 +1414,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
     }
 
     async function expectMediaError(conv: Conversation): Promise<void> {
-      const state = await waitForState(conv.userId, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      const state = await waitForState(conv.userId, WA_TURN, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
       state.current_state.should.equal('ERROR');
       state.state_json.error.tag.should.equal('STATE_ACTIONS');
       await snooze(2000);
@@ -1444,7 +1445,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       const conv = onWaTurn(waId());
       const bytes = Buffer.from(`turn-7 image bytes ${Date.now()}`);
 
-      await sendMessage(makeTurnReferral(conv.userId, 'mediaAssetTurnMiss'));
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'mediaAssetTurnMiss')));
       await expectMediaError(conv);
 
       await putAssetBytes(stack, MEDIA_ASSET_TURN_MISS, bytes, 'image/png');
@@ -1470,7 +1471,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       const bytes = Buffer.from(`turn-8 image bytes ${Date.now()}`);
       (await handleOn(MEDIA_ASSET_TURN_META, WA_TURN)).provider.should.equal('meta');
 
-      await sendMessage(makeTurnReferral(conv.userId, 'mediaAssetTurnMeta'));
+      await sendMessage(asTurn(makeWhatsAppReferral(conv.userId, 'mediaAssetTurnMeta')));
       await expectMediaError(conv);
 
       await putAssetBytes(stack, MEDIA_ASSET_TURN_META, bytes, 'image/png');
@@ -1511,11 +1512,13 @@ describe('Test Bot flow Survey Integration Testing', () => {
     const waId = (): string => '1556' + String(Math.floor(Math.random() * 1e9)).padStart(9, '0');
 
     async function armFault(fault: Record<string, unknown>): Promise<void> {
-      await r2.post(`${stack.facebotUrl}/d360/faults`, { json: { key: D360_KEY, count: 1, ...fault } }).response;
+      await r2.post(`${stack.facebotUrl}/faults`, {
+        json: { provider: '360dialog', credential: D360_KEY, count: 1, ...fault },
+      }).response;
     }
 
     async function servedFaults(userId: string): Promise<any[]> {
-      const faults = await r2.get(`${stack.facebotUrl}/d360/faults`).json;
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
       faults.pending.filter((f: any) => f.to === userId).length.should.equal(0);
       return faults.served.filter((f: any) => f.to === userId);
     }
@@ -1533,20 +1536,13 @@ describe('Test Bot flow Survey Integration Testing', () => {
       return env.data;
     }
 
-    async function waitForState(userId: string, predicate: (s: any) => boolean, timeout = 30000): Promise<any> {
-      return waitFor(async () => {
-        const s = await getState(chatbase, userId, WA_D360);
-        return s && predicate(s) ? s : null;
-      }, timeout);
-    }
-
     it('D360-1: a CTWA referral posted to /360dialog starts the survey and the first question goes to /d360/messages', async () => {
       const conv = onWaD360(waId());
 
       await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
       waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
 
-      const state = await waitForState(conv.userId, (s) => s.current_state === 'QOUT');
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'QOUT');
       state.state_json.forms.slice(-1)[0].should.equal('turnSurvey');
       (await getAllStates(chatbase, conv.userId)).map((s: any) => s.pageid).should.deep.equal([WA_D360]);
     });
@@ -1566,7 +1562,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       await step(turnFields[2], makeWhatsAppListReply(turnFields[2], u, 2, Date.now(), WA_D360));
       await step(turnFields[3]);
 
-      await waitForState(u, (s) => s.current_state === 'END');
+      await waitForState(u, WA_D360, (s) => s.current_state === 'END');
       const responses = await waitFor(async () => {
         const r = await getResponses(chatbase, u, WA_D360);
         return r.length >= 3 ? r : null;
@@ -1606,13 +1602,13 @@ describe('Test Bot flow Survey Integration Testing', () => {
 
       await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
       waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
-      await waitForState(conv.userId, (s) => s.current_state === 'QOUT');
+      await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'QOUT');
 
       await sendMessage(asD360(makeWhatsAppStatus(conv.userId, 'failed', {
         errors: [{ code: 131026, title: 'Message undeliverable' }],
       }, WA_D360)));
 
-      const state = await waitForState(conv.userId, (s) => s.current_state === 'BLOCKED');
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'BLOCKED');
       state.fb_error_code.should.equal('131026');
     });
 
@@ -1624,7 +1620,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       waSentText(await d360Send(conv)).should.equal(turnFields[0].text);
 
       (await servedFaults(conv.userId)).map((f: any) => f.status).should.deep.equal([429]);
-      const state = await waitForState(conv.userId, (s) => s.current_state !== 'RESPONDING');
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING');
       state.current_state.should.equal('QOUT');
     });
 
@@ -1634,12 +1630,12 @@ describe('Test Bot flow Survey Integration Testing', () => {
 
       await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
 
-      const state = await waitForState(conv.userId, (s) => s.current_state === 'BLOCKED');
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state === 'BLOCKED');
       state.fb_error_code.should.equal('131047');
 
-      const faults = await r2.get(`${stack.facebotUrl}/d360/faults`).json;
+      const faults = await r2.get(`${stack.facebotUrl}/faults`).json;
       faults.served.filter((f: any) => f.to === conv.userId).length.should.equal(1, 'a 131047 must not be retried');
-      await r2.post(`${stack.facebotUrl}/d360/faults/reset`).response;
+      await r2.post(`${stack.facebotUrl}/faults/reset`, { json: { provider: '360dialog' } }).response;
     });
 
     it('D360-8: insufficient_balance sends the conversation to ERROR, not BLOCKED', async () => {
@@ -1648,7 +1644,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
 
       await sendMessage(asD360(makeWhatsAppReferral(conv.userId, 'turnSurvey', Date.now(), WA_D360)));
 
-      const state = await waitForState(conv.userId, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      const state = await waitForState(conv.userId, WA_D360, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
       state.current_state.should.equal('ERROR');
       (state.fb_error_code === null || state.fb_error_code === undefined).should.equal(true);
       state.state_json.error.tag.should.equal('STATE_ACTIONS');
@@ -1666,7 +1662,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
       waSentText(await d360Send(convD360)).should.equal(turnFields[0].text);
       await snooze(1000);
 
-      await sendMessage(makeTurnReferral(userId, 'turnSurvey'));
+      await sendMessage(asTurn(makeWhatsAppReferral(userId, 'turnSurvey')));
       const turnFirst = await receiveSentEnvelope(convTurn);
       turnFirst.provider.should.equal('turn');
       turnFirst.authToken.should.equal(ACCOUNT_TOKENS[WA_TURN]);

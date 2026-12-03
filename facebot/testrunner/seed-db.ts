@@ -33,13 +33,13 @@ export const WA_A = '106540352242922';
 export const WA_B = '107650463353033';
 
 // A WhatsApp number connected through Turn.io rather than Meta's Cloud API
-// (planning/turn-integration.md §2.1). Still platform 'whatsapp'; only its
+// (documentation/turn-whatsapp.md). Still platform 'whatsapp'; only its
 // credentials row says provider 'turn'. Owned by researcher A, alongside WA_A,
 // so one researcher holding a Meta number and a Turn number is covered.
 export const WA_TURN = '108760574464144';
 
 // A WhatsApp number connected through 360dialog
-// (planning/360dialog-integration.md). Still platform 'whatsapp'; only its
+// (documentation/360dialog-whatsapp.md). Still platform 'whatsapp'; only its
 // credentials row says provider '360dialog', and its token is the D360-API-KEY.
 // Owned by researcher A, alongside WA_A and WA_TURN.
 export const WA_D360 = '109870685575255';
@@ -262,7 +262,11 @@ async function insertSurvey(pool: Pool, filename: string, body: string, userid: 
 
   const form: Survey = JSON.parse(body);
   const messages = form.custom_messages || {};
-  const created = new Date();
+  // A survey is found for a message only if it was created at or before the
+  // message's timestamp (formcentral). WhatsApp timestamps are whole seconds, so
+  // a first message sent within a second of seeding would carry a timestamp
+  // earlier than a survey created "now". Seeded fixtures predate the suite.
+  const created = new Date(Date.now() - 60 * 1000);
   const formid = filename.split('.')[0];
 
   shortcode = shortcode || formid;

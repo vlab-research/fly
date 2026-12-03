@@ -56,176 +56,196 @@ app.post('/accounts/reset', express.json(), async (req, res) => {
   res.json({ reset: true });
 });
 
-// --- Turn.io (planning/turn-integration.md §2.4) ---------------------------
+// --- Sends -----------------------------------------------------------------
 //
-// Turn's send API is POST /v1/messages with no number in the path: the account
-// is identified only by its Bearer token, resolved through tokenRegistry like
-// /me/messages. Turn sends join the same per-user FIFO as Meta sends, tagged
-// provider:'turn', so a test can tell which API a send went through.
-//
-// Faults are queued per token, optionally narrowed to one recipient so tests
-// running at the same time cannot consume each other's faults. A faulted send
-// is answered immediately and never reaches the polling queue.
-const turnFaults = []
-const turnFaultsServed = []
+// Every send mock queues its send on the recipient's FIFO, where a test pops
+// it with GET /sent and answers it with POST /respond. `answer` turns the
+// test's response into the HTTP reply; a send nobody answers within 10s gets
+// `timeout`.
+const queueSend = (res, rec, data, entry, { label, answer, timeout }) => {
+  let sent = false
+  const reply = ({ status, body }) => {
+    if (sent) return
+    sent = true
+    res.status(status).json(body)
+  }
+
+  setTimeout(() => {
+    if (sent) return
+    console.error(`Timed out (${label}) in response to: `, util.inspect(data, null, 6))
+    reply(timeout)
+  }, 10000)
+
+  if (!messages[rec]) messages[rec] = []
+  messages[rec].push({ ...entry, data, cb: (response) => reply(answer(response)) })
+}
 
 const bearerToken = (req) => {
   const match = (req.get('Authorization') || '').match(/^Bearer\s+(.+)$/)
   return match ? match[1] : null
 }
 
-const takeTurnFault = (token, to) => {
-  const idx = turnFaults.findIndex(f => f.token === token && (!f.to || f.to === to))
-  if (idx === -1) return null
-  const fault = turnFaults[idx]
-  fault.remaining -= 1
-  if (fault.remaining === 0) turnFaults.splice(idx, 1)
-  return fault
-}
+// --- Partner-provider faults ------------------------------------------------
+//
+// One store for every partner-provider mock, sends and media uploads alike.
+// A fault is {provider, kind, credential?, to?, count?, ...kind parameters}.
+// It is served by the next `count` (default 1) requests to a mock of that
+// provider which knows `kind`, narrowed to one credential and, for sends, one
+// recipient, so tests running at the same time cannot consume each other's
+// faults. A faulted request is answered at once and never queued.
+const faultKinds = {}
+const faults = []
+const faultsServed = []
 
-// Body: {token, to?, count?, kind: 'rate_limit', retryAfter?}
-//    or {token, to?, count?, kind: 'errors', status?, errors: [{code, title, details}]}
-app.post('/turn/faults', express.json(), async (req, res) => {
-  const body = req.body || {}
-  const count = body.count === undefined ? 1 : Number(body.count)
-  if (!body.token || !['rate_limit', 'errors'].includes(body.kind) || !(count > 0)) {
-    return res.status(400).json({ error: 'Need token, kind in {rate_limit, errors}, and count > 0' })
+// Body: {provider, kind, credential?, to?, count?, ...}; kinds per provider
+// are the `faultKinds` each mock below declares.
+app.post('/faults', express.json(), async (req, res) => {
+  const { provider, kind, credential, to, count = 1, ...params } = req.body || {}
+  const kinds = faultKinds[provider] || {}
+  if (!kinds[kind] || !(Number(count) > 0)) {
+    const known = Object.entries(faultKinds).map(([p, k]) => `${p}: ${Object.keys(k).join(', ')}`).join('; ')
+    return res.status(400).json({ error: `Need a known provider and kind (${known}) and count > 0` })
   }
-  if (body.kind === 'errors' && !Array.isArray(body.errors)) {
-    return res.status(400).json({ error: 'kind=errors needs an errors[] array' })
-  }
-  turnFaults.push({
-    token: body.token,
-    to: body.to || null,
-    kind: body.kind,
-    remaining: count,
-    retryAfter: body.retryAfter === undefined ? 1 : body.retryAfter,
-    status: body.status || (body.kind === 'rate_limit' ? 429 : 400),
-    errors: body.errors,
-  })
-  res.json({ queued: count })
+  faults.push({ provider, kind, credential: credential || null, to: to || null, remaining: Number(count), ...params })
+  res.json({ queued: Number(count) })
 });
 
-app.get('/turn/faults', express.json(), async (req, res) => {
-  res.json({ pending: turnFaults, served: turnFaultsServed })
+app.get('/faults', express.json(), async (req, res) => {
+  res.json({ pending: faults, served: faultsServed })
 });
 
-app.post('/turn/faults/reset', express.json(), async (req, res) => {
-  turnFaults.length = 0
-  turnFaultsServed.length = 0
+// Body: {provider?}; without one, every provider's faults are cleared.
+app.post('/faults/reset', express.json(), async (req, res) => {
+  const provider = req.body && req.body.provider
+  const keep = (f) => provider && f.provider !== provider
+  faults.splice(0, faults.length, ...faults.filter(keep))
+  faultsServed.splice(0, faultsServed.length, ...faultsServed.filter(keep))
   res.json({ reset: true })
 });
 
-// --- Media upload faults ----------------------------------------------------
-//
-// Consumed by the Turn and 360dialog upload mocks. Queued per provider and
-// optionally narrowed to one account's token so parallel tests do not take
-// each other's faults.
-//
-const mediaFaults = []
-const mediaFaultsServed = []
-
-const takeMediaFault = (provider, token) => {
-  const idx = mediaFaults.findIndex(f => f.provider === provider && (!f.token || f.token === token))
-  if (idx === -1) return null
-  const fault = mediaFaults[idx]
-  fault.remaining -= 1
-  if (fault.remaining === 0) mediaFaults.splice(idx, 1)
-  return fault
+const registerFaultKinds = (provider, kinds) => {
+  faultKinds[provider] = { ...faultKinds[provider], ...kinds }
 }
 
-// Body: {provider: 'turn'|'360dialog', token?, count?, status?, body?}
-app.post('/media/faults', express.json(), async (req, res) => {
-  const body = req.body || {}
-  const count = body.count === undefined ? 1 : Number(body.count)
-  const provider = body.provider
-  if (!['turn', '360dialog'].includes(provider) || !(count > 0)) {
-    return res.status(400).json({ error: 'Need provider in {turn, 360dialog} and count > 0' })
-  }
-  mediaFaults.push({
-    provider,
-    token: body.token || null,
-    remaining: count,
-    status: body.status || 400,
-    body: body.body || { error: 'Upload failed in test' }
+// Answers the request with the first matching fault, if any; true when it did.
+const serveFault = (res, provider, kinds, credential, to) => {
+  const idx = faults.findIndex(f => f.provider === provider && kinds[f.kind]
+    && (!f.credential || f.credential === credential) && (!f.to || f.to === to))
+  if (idx === -1) return false
+  const fault = faults[idx]
+  fault.remaining -= 1
+  if (fault.remaining === 0) faults.splice(idx, 1)
+
+  const out = kinds[fault.kind](fault)
+  faultsServed.push({
+    provider, credential, to, kind: fault.kind, status: out.status, timestamp: new Date().toISOString(),
   })
-  res.json({ queued: count })
-});
+  if (out.headers) res.set(out.headers)
+  res.status(out.status).json(out.body)
+  return true
+}
 
-app.get('/media/faults', express.json(), async (req, res) => {
-  res.json({ pending: mediaFaults, served: mediaFaultsServed })
-});
+// A partner provider's send API. The account is identified only by the
+// credential (`credentialOf`), resolved through tokenRegistry like
+// /me/messages. Sends join the same per-user FIFO as Meta sends, tagged with
+// the provider, so a test can tell which API a send went through. A test's
+// {res: 'success'} becomes the provider's success body; anything else is
+// returned as an error with a 400, as partner APIs answer errors with a 4xx
+// (Graph answers them with a 200).
+const providerSendMock = ({ provider, route, credentialOf, refuse, success, timeout, kinds }) => {
+  registerFaultKinds(provider, kinds)
+  app.post(route, express.json(), async (req, res) => {
+    const data = req.body
+    const credential = credentialOf(req)
+    const rec = data && data.to
 
-app.post('/media/faults/reset', express.json(), async (req, res) => {
-  mediaFaults.length = 0
-  mediaFaultsServed.length = 0
-  res.json({ reset: true })
-});
+    const refusal = refuse(credential, data)
+    if (refusal) {
+      console.error(`BAD ${provider} SEND: `, data)
+      return res.status(refusal.status).json(refusal.body)
+    }
+    if (serveFault(res, provider, kinds, credential, rec)) return
 
-// Registered ahead of /:phoneNumberId/messages, which would otherwise match it
-// with phoneNumberId="v1".
-app.post('/v1/messages', express.json(), async (req, res) => {
-  const data = req.body
-  const token = bearerToken(req)
-  const rec = data && data.to
-
-  if (!token) {
-    return res.status(401).json({ errors: [{ code: 401, title: 'Missing bearer token' }] })
-  }
-  if (!rec) {
-    console.error('NO TURN RECIPIENT: ', data)
-    return res.status(400).json({ errors: [{ code: 400, title: 'Missing to' }] })
-  }
-
-  const fault = takeTurnFault(token, rec)
-  if (fault) {
-    turnFaultsServed.push({
-      token, to: rec, kind: fault.kind, status: fault.status, timestamp: new Date().toISOString()
+    const account = tokenRegistry[credential]
+    queueSend(res, rec, data, {
+      accountId: account ? account.accountId : null,
+      platform: 'whatsapp',
+      provider,
+      token: credential,
+    }, {
+      label: provider,
+      answer: (response) => (response && response.res === 'success'
+        ? { status: 200, body: success(rec) }
+        : { status: 400, body: response }),
+      timeout: { status: 400, body: timeout },
     })
-    if (fault.kind === 'rate_limit') {
-      res.set('Retry-After', String(fault.retryAfter))
-      return res.status(fault.status).json({ errors: [{ code: 429, title: 'Too Many Requests' }] })
+  })
+}
+
+const retryAfter = (f) => ({ 'Retry-After': String(f.retryAfter === undefined ? 1 : f.retryAfter) })
+
+// Turn: POST /v1/messages, Bearer token. Registered ahead of
+// /:phoneNumberId/messages, which would otherwise match it with
+// phoneNumberId="v1". See documentation/turn-whatsapp.md.
+providerSendMock({
+  provider: 'turn',
+  route: '/v1/messages',
+  credentialOf: bearerToken,
+  refuse: (token, data) => {
+    if (!token) return { status: 401, body: { errors: [{ code: 401, title: 'Missing bearer token' }] } }
+    if (!data || !data.to) return { status: 400, body: { errors: [{ code: 400, title: 'Missing to' }] } }
+    return null
+  },
+  success: () => ({ messages: [{ id: shortid.generate() }] }),
+  timeout: { errors: [{ code: 99999, title: 'Facebot has no answer to give.' }] },
+  kinds: {
+    // {retryAfter?}: 429 with Retry-After (default 1).
+    rate_limit: (f) => ({
+      status: 429, headers: retryAfter(f), body: { errors: [{ code: 429, title: 'Too Many Requests' }] },
+    }),
+    // {errors: [{code, title, details}], status?}: that body, status default 400.
+    errors: (f) => ({ status: f.status || 400, body: { errors: f.errors } }),
+  },
+})
+
+// 360dialog: POST {base}/messages with the Cloud API body and the
+// D360-API-KEY header; the stack sets D360_BASE_URL=http://facebot:3000/d360.
+// Registered ahead of /:phoneNumberId/messages, which would otherwise match it
+// with phoneNumberId="d360". See documentation/360dialog-whatsapp.md.
+providerSendMock({
+  provider: '360dialog',
+  route: '/d360/messages',
+  credentialOf: (req) => req.get('D360-API-KEY') || null,
+  refuse: (key, data) => {
+    if (!key) return { status: 401, body: { error: 'Missing D360-API-KEY' } }
+    if (!data || !data.to || !data.messaging_product || !data.recipient_type || !data.type) {
+      return { status: 400, body: { error: 'messaging_product, recipient_type, type and to are required' } }
     }
-    return res.status(fault.status).json({ errors: fault.errors })
-  }
-
-  let sent
-
-  // Tests ack with flowMaster's {res: 'success'}, which becomes Turn's success
-  // body. Anything else is an error body, returned with a 4xx as Turn does
-  // (Graph instead answers errors with a 200).
-  const cb = (response) => {
-    if (sent) return
-    sent = true
-    if (response && response.res === 'success') {
-      return res.json({ messages: [{ id: shortid.generate() }] })
-    }
-    res.status(400).json(response)
-  }
-
-  setTimeout(() => {
-    if (sent) return
-    console.error('Timed out (turn) in response to: ', util.inspect(data, null, 6))
-    sent = true
-    res.status(400).json({ errors: [{ code: 99999, title: 'Facebot has no answer to give.' }] })
-  }, 10000)
-
-  const account = tokenRegistry[token]
-  const entry = {
-    data,
-    cb,
-    accountId: account ? account.accountId : null,
-    platform: 'whatsapp',
-    provider: 'turn',
-    token,
-  }
-
-  if (!messages[rec]) {
-    messages[rec] = [entry]
-  } else {
-    messages[rec].push(entry)
-  }
-});
+    return null
+  },
+  success: (rec) => ({
+    messaging_product: 'whatsapp',
+    contacts: [{ input: rec, wa_id: rec }],
+    messages: [{ id: `wamid.${shortid.generate()}`, message_status: 'accepted' }],
+  }),
+  timeout: { error: 'Facebot has no answer to give.' },
+  // 360dialog's documented error shapes, plus a Graph body for a forwarded
+  // Meta rejection.
+  kinds: {
+    // {retryAfter?}
+    rate_limit: (f) => ({ status: 429, headers: retryAfter(f), body: { error: 'Too many requests' } }),
+    // {code, message?, status?}
+    graph_error: (f) => ({
+      status: f.status || 400,
+      body: { error: { code: f.code, message: f.message || `(#${f.code}) graph error`, type: 'OAuthException' } },
+    }),
+    // {message?, status?}
+    string_error: (f) => ({ status: f.status || 400, body: { error: f.message || 'Bad request' } }),
+    insufficient_balance: () => ({
+      status: 403, body: { code: 'insufficient_balance', error: 'Insufficient balance' },
+    }),
+  },
+})
 
 // Provider media uploads. Both accept multipart (file in `file`, plus
 // messaging_product and type fields) and, because Turn's encoding is not yet
@@ -234,16 +254,16 @@ app.post('/v1/messages', express.json(), async (req, res) => {
 // sent.
 const rawMedia = express.raw({ type: (req) => !req.is('multipart/form-data'), limit: '20mb' })
 
-const mediaUpload = (provider, endpoint, tokenOf, answer) => [
-  upload.single('file'),
-  rawMedia,
-  (req, res) => {
+// {status?, body?}: that answer, default 400 and {"error": "Upload failed in test"}.
+const mediaFaultKinds = {
+  upload_error: (f) => ({ status: f.status || 400, body: f.body || { error: 'Upload failed in test' } }),
+}
+
+const mediaUpload = (provider, endpoint, tokenOf, answer) => {
+  registerFaultKinds(provider, mediaFaultKinds)
+  return [upload.single('file'), rawMedia, (req, res) => {
     const token = tokenOf(req)
-    const fault = takeMediaFault(provider, token)
-    if (fault) {
-      mediaFaultsServed.push({ provider, token, status: fault.status, timestamp: new Date().toISOString() })
-      return res.status(fault.status).json(fault.body)
-    }
+    if (serveFault(res, provider, mediaFaultKinds, token, null)) return
 
     const bytes = req.file ? req.file.buffer : (Buffer.isBuffer(req.body) ? req.body : null)
     const fields = req.file ? req.body : {}
@@ -264,8 +284,8 @@ const mediaUpload = (provider, endpoint, tokenOf, answer) => [
       sha256: bytes ? crypto.createHash('sha256').update(bytes).digest('hex') : null,
     })
     res.json(answer(id))
-  },
-]
+  }]
+}
 
 // Turn answers in the on-premise shape {media: [{id}]}.
 app.post('/v1/media', ...mediaUpload('turn', '/v1/media', bearerToken, (id) => ({ media: [{ id }] })))
@@ -273,166 +293,23 @@ app.post('/v1/media', ...mediaUpload('turn', '/v1/media', bearerToken, (id) => (
 // 360dialog, under the same /d360 base as its /d360/messages send mock.
 app.post('/d360/media', ...mediaUpload('360dialog', '/d360/media', (req) => req.get('D360-API-KEY'), (id) => ({ id })))
 
-// --- 360dialog (planning/360dialog-integration.md, "e2e tests") ------------
-//
-// 360dialog's send API is POST {base}/messages with the Cloud API body; the
-// account is identified only by its D360-API-KEY header, resolved through
-// tokenRegistry. The stack sets D360_BASE_URL=http://facebot:3000/d360. Sends
-// join the shared per-user FIFO tagged provider:'360dialog'.
-//
-// Faults are queued per key, optionally narrowed to one recipient, as for Turn.
-// Kinds and the bodies they answer with (360dialog's documented shapes, plus a
-// Graph body for a forwarded Meta rejection):
-//   rate_limit            429, Retry-After: <retryAfter>, {"error":"Too many requests"}
-//   graph_error           <status|400>, {"error":{"code":<code>,"message":...}}
-//   string_error          <status|400>, {"error":<message>}
-//   insufficient_balance  403, {"code":"insufficient_balance","error":...}
-const D360_FAULT_KINDS = ['rate_limit', 'graph_error', 'string_error', 'insufficient_balance']
-const d360Faults = []
-const d360FaultsServed = []
-
-const takeD360Fault = (key, to) => {
-  const idx = d360Faults.findIndex(f => f.key === key && (!f.to || f.to === to))
-  if (idx === -1) return null
-  const fault = d360Faults[idx]
-  fault.remaining -= 1
-  if (fault.remaining === 0) d360Faults.splice(idx, 1)
-  return fault
-}
-
-const d360FaultResponse = (fault) => {
-  switch (fault.kind) {
-    case 'rate_limit':
-      return { status: 429, headers: { 'Retry-After': String(fault.retryAfter) }, body: { error: 'Too many requests' } }
-    case 'graph_error':
-      return { status: fault.status || 400, body: { error: { code: fault.code, message: fault.message || `(#${fault.code}) graph error`, type: 'OAuthException' } } }
-    case 'string_error':
-      return { status: fault.status || 400, body: { error: fault.message || 'Bad request' } }
-    case 'insufficient_balance':
-      return { status: 403, body: { code: 'insufficient_balance', error: 'Insufficient balance' } }
-  }
-}
-
-// Body: {key, to?, count?, kind, retryAfter?, status?, code?, message?}
-app.post('/d360/faults', express.json(), async (req, res) => {
-  const body = req.body || {}
-  const count = body.count === undefined ? 1 : Number(body.count)
-  if (!body.key || !D360_FAULT_KINDS.includes(body.kind) || !(count > 0)) {
-    return res.status(400).json({ error: `Need key, kind in {${D360_FAULT_KINDS.join(', ')}}, and count > 0` })
-  }
-  if (body.kind === 'graph_error' && !body.code) {
-    return res.status(400).json({ error: 'kind=graph_error needs a code' })
-  }
-  d360Faults.push({
-    key: body.key,
-    to: body.to || null,
-    kind: body.kind,
-    remaining: count,
-    retryAfter: body.retryAfter === undefined ? 1 : body.retryAfter,
-    status: body.status,
-    code: body.code,
-    message: body.message,
-  })
-  res.json({ queued: count })
-});
-
-app.get('/d360/faults', express.json(), async (req, res) => {
-  res.json({ pending: d360Faults, served: d360FaultsServed })
-});
-
-app.post('/d360/faults/reset', express.json(), async (req, res) => {
-  d360Faults.length = 0
-  d360FaultsServed.length = 0
-  res.json({ reset: true })
-});
-
-// Registered ahead of /:phoneNumberId/messages, which would otherwise match it
-// with phoneNumberId="d360".
-app.post('/d360/messages', express.json(), async (req, res) => {
-  const data = req.body
-  const key = req.get('D360-API-KEY') || null
-  const rec = data && data.to
-
-  if (!key) {
-    return res.status(401).json({ error: 'Missing D360-API-KEY' })
-  }
-  if (!rec || !data.messaging_product || !data.recipient_type || !data.type) {
-    console.error('BAD 360DIALOG SEND: ', data)
-    return res.status(400).json({ error: 'messaging_product, recipient_type, type and to are required' })
-  }
-
-  const fault = takeD360Fault(key, rec)
-  if (fault) {
-    const out = d360FaultResponse(fault)
-    d360FaultsServed.push({ key, to: rec, kind: fault.kind, status: out.status, timestamp: new Date().toISOString() })
-    if (out.headers) res.set(out.headers)
-    return res.status(out.status).json(out.body)
-  }
-
-  let sent
-
-  // Tests ack with flowMaster's {res: 'success'}, which becomes 360dialog's
-  // success body. Anything else is a string error body with a 400.
-  const cb = (response) => {
-    if (sent) return
-    sent = true
-    if (response && response.res === 'success') {
-      return res.json({
-        messaging_product: 'whatsapp',
-        contacts: [{ input: rec, wa_id: rec }],
-        messages: [{ id: `wamid.${shortid.generate()}`, message_status: 'accepted' }],
-      })
-    }
-    res.status(400).json(response)
-  }
-
-  setTimeout(() => {
-    if (sent) return
-    console.error('Timed out (360dialog) in response to: ', util.inspect(data, null, 6))
-    sent = true
-    res.status(400).json({ error: 'Facebot has no answer to give.' })
-  }, 10000)
-
-  const account = tokenRegistry[key]
-  const entry = {
-    data,
-    cb,
-    accountId: account ? account.accountId : null,
-    platform: 'whatsapp',
-    provider: '360dialog',
-    token: key,
-  }
-
-  if (!messages[rec]) {
-    messages[rec] = [entry]
-  } else {
-    messages[rec].push(entry)
-  }
-});
-
 app.get('/:id', (req, res) => res.send(getUser(req.params.id)))
+
+// Graph answers a send with a 200 whatever the outcome, so the test's
+// response is passed through as the body.
+const graphReply = (label) => ({
+  label,
+  answer: (response) => ({ status: 200, body: response }),
+  timeout: { status: 200, body: err },
+})
 
 app.post('/me/messages', express.json(), async (req, res) => {
   const data = req.body
-  let sent;
-
-  const cb = (response) => {
-    if (sent) return
-    res.json(response)
-    sent = true
-  }
-
-  setTimeout(() => {
-    if (sent) return
-    console.error('Timed out in response to: ', util.inspect(data, null, 6))
-    res.json(err)
-    sent = true
-  }, 10000)
 
   if (!data.recipient) {
     console.error('NO RECIPIENT: ')
     console.error(data)
-    res.json(err)
+    return res.json(err)
   }
 
   const rec = data.recipient.id || data.recipient.one_time_notif_token
@@ -441,27 +318,14 @@ app.post('/me/messages', express.json(), async (req, res) => {
   // The token is the ONLY account signal on the Messenger wire (/me/messages
   // carries no page id). If the token is unregistered or absent, record accountId: null
   // so unregistered tests still work (the 40 existing tests never register anything).
-  let accountId = null;
-  let platform = 'messenger';
-  let token = null;
-  const authHeader = req.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/);
-  if (match) {
-    token = match[1];
-    const account = tokenRegistry[token];
-    if (account) {
-      accountId = account.accountId;
-      platform = account.platform;
-    }
-  }
-
-  const entry = { data, cb, accountId, platform, provider: 'meta', token };
-
-  if (!messages[rec]) {
-    messages[rec] = [entry]
-  } else {
-    messages[rec].push(entry)
-  }
+  const token = bearerToken(req)
+  const account = token ? tokenRegistry[token] : null
+  queueSend(res, rec, data, {
+    accountId: account ? account.accountId : null,
+    platform: account ? account.platform : 'messenger',
+    provider: 'meta',
+    token,
+  }, graphReply('messenger'))
 });
 
 // WhatsApp Cloud API send: POST /{phone_number_id}/messages. Mirrors
@@ -470,37 +334,18 @@ app.post('/me/messages', express.json(), async (req, res) => {
 // The phone_number_id is captured as the accountId; it is on the wire in the URL path.
 app.post('/:phoneNumberId/messages', express.json(), async (req, res) => {
   const data = req.body
-  let sent
-
-  const cb = (response) => {
-    if (sent) return
-    res.json(response)
-    sent = true
-  }
-
-  setTimeout(() => {
-    if (sent) return
-    console.error('Timed out (whatsapp) in response to: ', util.inspect(data, null, 6))
-    res.json(err)
-    sent = true
-  }, 10000)
-
   const rec = data && data.to
   if (!rec) {
     console.error('NO WHATSAPP RECIPIENT: ', data)
     return res.json(err)
   }
 
-  const accountId = req.params.phoneNumberId;
-  const platform = 'whatsapp';
-
-  const entry = { data, cb, accountId, platform, provider: 'meta', token: null };
-
-  if (!messages[rec]) {
-    messages[rec] = [entry]
-  } else {
-    messages[rec].push(entry)
-  }
+  queueSend(res, rec, data, {
+    accountId: req.params.phoneNumberId,
+    platform: 'whatsapp',
+    provider: 'meta',
+    token: null,
+  }, graphReply('whatsapp'))
 });
 
 app.post('/me/pass_thread_control', express.json(), async (req, res) => {

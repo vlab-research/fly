@@ -284,6 +284,7 @@ export interface WhatsAppStatusError {
   code: number;
   title: string;
   message?: string;
+  details?: string;
 }
 
 // A Cloud API status item: the recipient is at the top-level recipient_id.
@@ -308,108 +309,11 @@ export function makeWhatsAppStatus(
   return env;
 }
 
-// --- Turn.io webhook builders ---
-// Turn delivers the on-premise WhatsApp shape: top-level contacts[], messages[]
-// and statuses[], with no entry/changes envelope and no metadata, so the account
-// is only in the URL (POST /turn/{account_id}). Message items are the same as a
-// Cloud API value.messages[] item. Samples: https://whatsapp.turn.io/docs/api/webhooks.md
-//
-// Each builder returns { source: 'turn', accountId, body }; sender.ts posts
-// `body` with the account's webhook token. Use postTurnWebhook directly to send
-// a bad or missing token.
-
-export interface TurnWebhook {
-  source: 'turn';
-  accountId: string;
-  body: any;
-}
-
-function turnMessage(userId: string, message: any, accountId = WA_TURN): TurnWebhook {
-  return {
-    source: 'turn',
-    accountId,
-    body: {
-      contacts: [{ profile: { name: 'Tester' }, wa_id: userId }],
-      messages: [{ from: userId, id: uuidv4(), ...message }],
-    },
-  };
-}
-
-// Turn sends timestamps as seconds, in a string.
-const turnTs = (time: number): string => String(Math.floor(time / 1000));
-
-export function makeTurnText(userId: string, text: string, time = Date.now(), accountId = WA_TURN): TurnWebhook {
-  return turnMessage(userId, { timestamp: turnTs(time), type: 'text', text: { body: text } }, accountId);
-}
-
-// First message of a click-to-WhatsApp ad. Turn does not document `referral`;
-// this assumes it forwards the on-premise one unchanged (turn-integration.md §2.2).
-export function makeTurnReferral(userId: string, formId: string, time = Date.now(), accountId = WA_TURN): TurnWebhook {
-  return turnMessage(userId, {
-    timestamp: turnTs(time),
-    type: 'text',
-    text: { body: `start ${formId}` },
-    referral: {
-      source_url: 'https://fb.me/test',
-      source_id: '120200000000000000',
-      source_type: 'ad',
-      headline: 'Take our survey',
-      body: 'Tap to start',
-      ref: `form.${formId}`,
-    },
-  }, accountId);
-}
-
 function choice(field: Field, idx: number, builder: string): QuickReply {
   if (!field.quick_replies || !field.quick_replies[idx]) {
     throw new Error(`${builder}: field has no quick_reply at index ${idx}`);
   }
   return field.quick_replies[idx];
-}
-
-// The reply title must be the choice LABEL: the machine validates choice
-// answers against labels (see makeWhatsAppReply).
-export function makeTurnButtonReply(field: Field, userId: string, idx: number, time = Date.now(), accountId = WA_TURN): TurnWebhook {
-  const qr = choice(field, idx, 'makeTurnButtonReply');
-  return turnMessage(userId, {
-    timestamp: turnTs(time),
-    type: 'interactive',
-    interactive: { type: 'button_reply', button_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
-  }, accountId);
-}
-
-export function makeTurnListReply(field: Field, userId: string, idx: number, time = Date.now(), accountId = WA_TURN): TurnWebhook {
-  const qr = choice(field, idx, 'makeTurnListReply');
-  return turnMessage(userId, {
-    timestamp: turnTs(time),
-    type: 'interactive',
-    interactive: { type: 'list_reply', list_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
-  }, accountId);
-}
-
-export interface TurnError {
-  code: number;
-  title: string;
-  details?: string;
-  href?: string;
-}
-
-// A status item as Turn sends it: the recipient is ONLY at message.recipient_id,
-// never at the top-level recipient_id the Cloud API uses.
-export function makeTurnStatus(
-  userId: string,
-  status: 'sent' | 'delivered' | 'read' | 'failed',
-  opts: { messageId?: string; errors?: TurnError[]; time?: number } = {},
-  accountId = WA_TURN,
-): TurnWebhook {
-  const item: any = {
-    id: opts.messageId || uuidv4(),
-    status,
-    timestamp: turnTs(opts.time ?? Date.now()),
-    message: { recipient_id: userId },
-  };
-  if (opts.errors) item.errors = opts.errors;
-  return { source: 'turn', accountId, body: { statuses: [item] } };
 }
 
 // --- Conversation-aware convenience builders ---
@@ -474,4 +378,36 @@ export function asD360(waMessage: any, accountId?: string): D360Webhook {
   const { source: _source, ...body } = waMessage;
   const inBody = body.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id;
   return { source: '360dialog', accountId: accountId ?? inBody ?? WA_D360, body };
+}
+
+// --- Turn.io webhooks ---
+//
+// Turn delivers the on-premise WhatsApp shape: the items of a Cloud API
+// value's contacts, messages and statuses at the top level, with no
+// entry/changes envelope and no metadata, so the account is only in the URL
+// (POST /turn/{account_id}). Timestamps are strings, and a status carries its
+// recipient only at message.recipient_id. This rewrites any makeWhatsApp* body
+// into that shape; sender.ts posts it with the account's webhook token. Use
+// postTurnWebhook directly to send a bad or missing token.
+// Samples: https://whatsapp.turn.io/docs/api/webhooks.md
+
+export interface TurnWebhook {
+  source: 'turn';
+  accountId: string;
+  body: any;
+}
+
+export function asTurn(waMessage: any, accountId = WA_TURN): TurnWebhook {
+  const value = waMessage.entry[0].changes[0].value;
+  const turnItem = (item: any) => ({ ...item, timestamp: String(item.timestamp) });
+  const body: any = {};
+  if (value.contacts) body.contacts = value.contacts;
+  if (value.messages) body.messages = value.messages.map(turnItem);
+  if (value.statuses) {
+    body.statuses = value.statuses.map(({ recipient_id, ...item }: any) => ({
+      ...turnItem(item),
+      message: { recipient_id },
+    }));
+  }
+  return { source: 'turn', accountId, body };
 }
