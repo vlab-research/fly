@@ -202,6 +202,12 @@ JSON:
 }
 ```
 
+**On a Turn number, do not use `keepMoving: true` on an image or video.** If
+Turn has not received the file yet, a `keepMoving` media message is skipped
+(the participant never sees it) instead of retried; without `keepMoving` it
+waits and is sent once the upload lands. Before a media survey goes live on a
+Turn number, run the one-account reconcile (`documentation/media.md` §6).
+
 ## Tracked links
 
 Send a link as a button, record the click, and optionally wait for it before

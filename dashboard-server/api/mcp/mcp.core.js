@@ -272,7 +272,8 @@ const TYPEFORM_FIELD_SCHEMA = {
         '  webview        — "type: webview" plus `url`, `buttonText`, `keepMoving`\n' +
         '  link_tracking  — a tracked link/tel/mailto button; Fly builds the whole URL\n' +
         '  moviehouse     — a Vimeo video with play/pause/finish events; give `videoId`\n' +
-        '  attachment     — an image or video; `attachment: {type, url}`\n' +
+        '  attachment     — an image or video; `attachment: {type, url}`. On a Turn number ' +
+        'do not add `keepMoving: true`: an image Turn has not received yet is skipped, not retried\n' +
         '  stitch         — jump to another form: `stitch: {form: SHORTCODE}`\n' +
         '  wait / notify  — hold the conversation on a timeout or external event\n' +
         '  payment        — reloadly or generic HTTP payout\n' +

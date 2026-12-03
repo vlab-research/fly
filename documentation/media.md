@@ -208,8 +208,13 @@ as separate commands. If the image misses, its ERROR is overwritten when the
 next question's send echo moves the conversation to QOUT, so dean never
 retries it and the participant simply does not see the image. Only media that
 is the conversation's last send before waiting (no `keepMoving`) gets the
-ERROR → reconcile → retry path. Mitigation today: connect a Turn number and
-let the reconcile finish before media surveys go live on it.
+ERROR → reconcile → retry path. There is deliberately no code fix yet; until
+it hurts enough to build one, the rule for survey authors is: **on Turn
+numbers, do not use `keepMoving: true` on media questions** (a not-yet-uploaded
+image is skipped, not retried), and **run the one-account reconcile**
+(`node scripts/media-reconcile.js --account <phone_number_id>` in
+dashboard-server) **before a media survey goes live** on the number.
+`documentation/questions.md` ("Image", "Video") says the same to authors.
 
 Out of scope: third-party URLs on a handle-only provider (they always miss:
 ERROR `MEDIA_NOT_IN_LIBRARY`, not retried) and assets owned by another researcher than the number's
