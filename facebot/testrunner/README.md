@@ -198,9 +198,9 @@ construction.
 facebot mocks the provider media uploads: Turn `POST /v1/media` and 360dialog
 `POST /d360/media`. Each accepts multipart (`file`, `messaging_product`, `type`) or
 a raw body, and is recorded in `GET /uploads` with its encoding, size and sha256.
-Upload faults are queued with `POST /media/faults`
-`{provider: 'turn'|'360dialog', token?, count?, status?, body?}`, listed with
-`GET /media/faults`, and cleared with `POST /media/faults/reset`.
+Upload faults are queued with `POST /faults`
+`{provider: 'turn'|'360dialog', kind: 'upload_error', credential?, count?, status?, body?}`
+(see `facebot/README.md`, "Partner-provider faults").
 
 ### Parallel vs. serial test blocks
 
@@ -237,14 +237,15 @@ with each other.
 ### Turn.io provider tests
 
 `describe('Turn WhatsApp provider')` covers a WhatsApp number connected through Turn.io
-(`planning/turn-integration.md` §2.5). `WA_TURN` is seeded with
+(`documentation/turn-whatsapp.md`). `WA_TURN` is seeded with
 `credentials.details.provider = 'turn'` and token `tok-wa-turn`; `stack.ts` gives hermes
 `PROVIDER_WEBHOOK_TOKEN_KEY` (from `seed-db.ts`) and message-worker
 `TURN_BASE_URL=http://facebot:3000`.
 
-- **Inbound:** `mox.ts` `makeTurn*` builders return `{source: 'turn', accountId, body}` in Turn's
-  on-premise shape (top-level `contacts[]`/`messages[]`/`statuses[]`; a status's recipient only
-  at `message.recipient_id`). `sendMessage` posts `body` to `/turn/{accountId}/{token}`
+- **Inbound:** `mox.ts` `asTurn(makeWhatsApp*(...), accountId = WA_TURN)` rewrites any Cloud
+  webhook body into `{source: 'turn', accountId, body}` in Turn's on-premise shape (top-level
+  `contacts[]`/`messages[]`/`statuses[]`, string timestamps, a status's recipient only at
+  `message.recipient_id`), as `asD360` does for 360dialog. `sendMessage` posts `body` to `/turn/{accountId}/{token}`
   (`webhookToken(accountId)` in `sender.ts`), throwing on any non-200. For auth tests call
   `postTurnWebhook(accountId, body, {token, tokenAt, subscription})`, which returns the status
   instead; `token: null` sends none, `tokenAt: 'header'` moves it to `X-Vlab-Webhook-Token`.
@@ -280,10 +281,22 @@ skipped rather than absent. hermes gets `PROVIDER_WEBHOOK_TOKEN_KEY`; message-wo
   `asD360` builds a misrouted webhook (test 4).
 - **Outbound:** `receiveSentEnvelope(onWaD360(userId))`, asserting
   `provider === '360dialog'`, `authToken` and the required body fields.
-- **Faults:** `POST /d360/faults {key, to?, count?, kind}` with `kind` one of
-  `rate_limit`, `graph_error` (needs `code`), `string_error`,
-  `insufficient_balance`; `GET /d360/faults` shows pending and served faults,
-  `POST /d360/faults/reset` clears them (see `facebot/receiver/index.js`).
+- **Faults:** `POST /faults {provider: '360dialog', credential, to, kind}` with `kind` one of
+  `rate_limit`, `graph_error` (with a `code`), `string_error`,
+  `insufficient_balance`; `GET /faults` shows pending and served faults,
+  `POST /faults/reset {provider}` clears them (`facebot/README.md`).
+
+### Seeded surveys predate the suite
+
+`seed-db.ts` creates every fixture survey a minute in the past. formcentral
+finds a survey for a message only if it was created at or before the message's
+timestamp, and WhatsApp timestamps are whole seconds: a first WhatsApp message
+sent within the second the seed ran would otherwise carry an earlier timestamp
+than its survey and fail with `FORM_NOT_FOUND`. That is what made the first
+test of a `-g` run on a cold stack (Turn-1, Turn-7, D360-1) fail; a full run
+hid it because the Messenger tests that run first take longer than a second.
+`waitForState(userId, accountId, predicate)` at the top of `test.tc.ts` waits
+for one account's state.
 
 ### Adding Test Forms
 

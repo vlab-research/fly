@@ -63,8 +63,8 @@ and assert they never observe each other's state. See
 with `details.provider='turn'`. Tests post Turn-shaped webhooks to hermes
 `/turn/{account_id}/{token}`, the token derived from the stack's
 `PROVIDER_WEBHOOK_TOKEN_KEY`, and facebot mocks Turn's `/v1/messages` (sends are
-tagged `provider: 'turn'` with the Bearer token used) plus a fault-injection route
-(`POST /turn/faults`) for 429s and error bodies. The `Turn WhatsApp provider`
+tagged `provider: 'turn'` with the Bearer token used) plus fault injection
+(`POST /faults`, shared by every partner-provider mock) for 429s and error bodies. The `Turn WhatsApp provider`
 block covers referral start, a full survey, token rejection (401/403),
 failed statuses, 429 retry, and isolation from a Meta number. See
 `documentation/turn-whatsapp.md`.

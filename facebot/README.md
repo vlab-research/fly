@@ -41,16 +41,12 @@ Fake facebook chatbot used for testing purposes.
 
 ### Turn.io
 
-A Turn-connected number is still platform `whatsapp`; message-worker sends to `POST {TURN_BASE_URL}/v1/messages` with the number's own Bearer token (`planning/turn-integration.md` §2.3). The mock:
+A Turn-connected number is still platform `whatsapp`; message-worker sends to `POST {TURN_BASE_URL}/v1/messages` with the number's own Bearer token (`documentation/turn-whatsapp.md`). The mock:
 
 - resolves the account from the token via `/accounts`, and queues the send on the same per-user FIFO as Meta sends, tagged `provider: 'turn'`;
 - answers an ack of `{res: 'success'}` with Turn's `{messages: [{id}]}`, and any other ack body with HTTP 400 and that body, because Turn reports errors with a 4xx where Graph uses a 200.
 
-Fault injection, for retry and error tests. A faulted send is answered at once and never queued:
-
-- `POST /turn/faults` — `{token, to?, count?, kind: 'rate_limit', retryAfter?}` makes the next `count` (default 1) Turn sends for `token` (and, if given, to recipient `to`) return 429 with `Retry-After` (default 1) and an `errors[]` body. `{token, to?, count?, kind: 'errors', status?, errors: [...]}` returns that `errors[]` body with `status` (default 400). Narrow by `to` whenever tests run concurrently, so one test cannot consume another's fault.
-- `GET /turn/faults` — `{pending, served}`; `served` records each fault answered (`token`, `to`, `kind`, `status`, `timestamp`).
-- `POST /turn/faults/reset` — clears both.
+Fault kinds (see "Partner-provider faults" below): `rate_limit` (`{retryAfter?}`: 429 with `Retry-After`, default 1, and an `errors[]` body) and `errors` (`{errors: [...], status?}`: that `errors[]` body, status default 400).
 
 Route order matters: `/v1/messages` and `/v1/media` are registered before `/:phoneNumberId/messages` and `/:phoneNumberId/media`, which would otherwise match them with `phoneNumberId = "v1"`.
 
@@ -62,10 +58,16 @@ A 360dialog-connected number is platform `whatsapp`; message-worker sends to `PO
 - answers 400 when `messaging_product`, `recipient_type`, `type` or `to` is missing, as 360dialog's schema requires them, and 401 without a key;
 - answers an ack of `{res: 'success'}` with 360dialog's success body (`messaging_product`, `contacts`, `messages: [{id, message_status: 'accepted'}]`), and any other ack body with HTTP 400.
 
-Fault injection, answered at once and never queued:
-
-- `POST /d360/faults` — `{key, to?, count?, kind, ...}`, where `kind` is `rate_limit` (429, `Retry-After: retryAfter`, default 1), `graph_error` (`status` default 400, Graph body with the required `code`), `string_error` (`status` default 400, `{"error": message}`) or `insufficient_balance` (403, `{"code":"insufficient_balance","error":...}`).
-- `GET /d360/faults` — `{pending, served}`.
-- `POST /d360/faults/reset` — clears both.
+Fault kinds: `rate_limit` (`{retryAfter?}`: 429, `Retry-After` default 1), `graph_error` (`{code, message?, status?}`: a Graph body, status default 400), `string_error` (`{message?, status?}`: `{"error": message}`, status default 400) and `insufficient_balance` (403, `{"code":"insufficient_balance","error":...}`).
 
 `/d360/messages` is registered before `/:phoneNumberId/messages`, which would otherwise match it with `phoneNumberId = "d360"`.
+
+### Partner-provider faults
+
+One store serves every partner-provider mock, sends and media uploads alike (`receiver/index.js`). Each mock declares its fault kinds; Turn and 360dialog sends are declared with `providerSendMock`, and the uploads with `mediaUpload`, which adds the `upload_error` kind (`{status?, body?}`, default 400 and `{"error": "Upload failed in test"}`).
+
+- `POST /faults` — `{provider, kind, credential?, to?, count?, ...kind parameters}` makes the next `count` (default 1) requests to a mock of `provider` that knows `kind` answer with that fault, narrowed to the `credential` (Bearer token or `D360-API-KEY`) and, for sends, the recipient `to`. Narrow by `to` whenever tests run concurrently, so one test cannot consume another's fault. A faulted request is answered at once and never queued.
+- `GET /faults` — `{pending, served}`; `served` records each fault answered (`provider`, `credential`, `to`, `kind`, `status`, `timestamp`).
+- `POST /faults/reset` — `{provider?}`; clears that provider's pending and served faults, or every provider's.
+
+Every send route, Meta's included, queues its send through one `queueSend`: the per-user FIFO entry, the reply when the test answers, and the 10-second timeout. A new partner provider is one `providerSendMock` declaration (and a `mediaUpload` line if it takes uploads).
