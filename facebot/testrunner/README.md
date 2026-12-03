@@ -189,11 +189,18 @@ creates credentials for. If they drift apart every lookup misses, and a miss is
 not an error — it is the designed URL fallback, so the suite stays green while the
 handle layer does nothing.
 
-`stack.ts` sets `MEDIA_HANDLE_USE: 'true'` for message-worker. It defaults to
-**off** (the feature ships dark), and with it off the three by-id tests fail while
-the by-URL and legacy-`attachment_id` tests still pass — those are insensitive to
-the flag by construction, since sending by URL is exactly what a disabled resolver
-does.
+`stack.ts` pins `MEDIA_PROVIDERS` to the production defaults (Meta
+`handle`+`link`, Turn `handle` only, 360dialog `link` only). If the Meta modes lost
+`handle`, the three by-id tests would fail while the by-URL and legacy
+`attachment_id` tests kept passing; those are insensitive to the setting by
+construction.
+
+facebot mocks the provider media uploads: Turn `POST /v1/media` and 360dialog
+`POST /d360/media`. Each accepts multipart (`file`, `messaging_product`, `type`) or
+a raw body, and is recorded in `GET /uploads` with its encoding, size and sha256.
+Upload faults are queued with `POST /media/faults`
+`{provider: 'turn'|'360dialog', token?, count?, status?, body?}`, listed with
+`GET /media/faults`, and cleared with `POST /media/faults/reset`.
 
 ### Parallel vs. serial test blocks
 

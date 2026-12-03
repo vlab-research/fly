@@ -184,8 +184,8 @@ async function media(pool: Pool, userIdA: string): Promise<void> {
   // Messenger handle: expires_at NULL — no known expiry (migration 24).
   // Pinned to PAGE_A, researcher A's page.
   await pool.query(
-    `INSERT INTO media_handle(asset_id, account_id, platform, platform_media_id, expires_at)
-     VALUES($1, $2, 'messenger', $3, NULL)
+    `INSERT INTO media_handle(asset_id, account_id, platform, provider, platform_media_id, expires_at)
+     VALUES($1, $2, 'messenger', 'meta', $3, NULL)
      ON CONFLICT (asset_id, account_id) DO UPDATE SET platform_media_id = EXCLUDED.platform_media_id`,
     [MEDIA_ASSET_MESSENGER_HANDLE, PAGE_A, MESSENGER_PLATFORM_MEDIA_ID],
   );
@@ -194,8 +194,8 @@ async function media(pool: Pool, userIdA: string): Promise<void> {
   // Resolve returns ByID rather than degrading on the expiry branch.
   // Pinned to WA_A, researcher A's phone number.
   await pool.query(
-    `INSERT INTO media_handle(asset_id, account_id, platform, platform_media_id, expires_at)
-     VALUES($1, $2, 'whatsapp', $3, now() + INTERVAL '30 days')
+    `INSERT INTO media_handle(asset_id, account_id, platform, provider, platform_media_id, expires_at)
+     VALUES($1, $2, 'whatsapp', 'meta', $3, now() + INTERVAL '30 days')
      ON CONFLICT (asset_id, account_id) DO UPDATE SET
        platform_media_id = EXCLUDED.platform_media_id,
        expires_at = EXCLUDED.expires_at`,

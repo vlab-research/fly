@@ -447,13 +447,14 @@ export async function startStack(): Promise<Stack> {
     // and would keep passing if key affinity regressed.
     NUM_WORKERS: '8',
     TOKEN_CACHE_TTL: '300',
-    // Media handle layer (planning/media-abstraction.md §8.5). This DEFAULTS TO
-    // OFF in message-worker/config.go because the feature ships dark in
-    // production. It must be ON here or every media resolution test silently
-    // passes by sending everything by URL — a handle miss is not an error, it is
-    // the designed fallback, so the suite would look green while resolution was
-    // never exercised at all.
-    MEDIA_HANDLE_USE: 'true',
+    // The production defaults, pinned so a default change cannot quietly turn
+    // the by-id tests into by-link ones. Turn is handle-only, so its miss is an
+    // error the Turn media tests drive through ERROR and dean's retry.
+    MEDIA_PROVIDERS: JSON.stringify({
+      meta: { modes: ['handle', 'link'] },
+      turn: { modes: ['handle'], handle_ttl: '30d' },
+      '360dialog': { modes: ['link'], handle_ttl: '30d' }
+    }),
     // Expiry margin. The seeded WhatsApp handle expires 30 days out, so any
     // small margin keeps it usable; pinning it here stops a future default
     // change from quietly turning the by-id tests into by-url tests.
@@ -476,6 +477,8 @@ export async function startStack(): Promise<Stack> {
     // Turn-connected accounts (credentials.details.provider = 'turn') send to
     // facebot's POST /v1/messages instead of /{phone_number_id}/messages.
     TURN_BASE_URL: 'http://facebot:3000',
+    // 360dialog uploads are mocked at facebot's POST /d360/media.
+    D360_BASE_URL: 'http://facebot:3000',
     // The per-account limiter is not under test here; at the production default
     // of 60/min it would only add latency to the Turn flows.
     TURN_RATE_PER_MINUTE: '6000',

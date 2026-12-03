@@ -1,9 +1,12 @@
 const express = require('express')
+const multer = require('multer')
+const crypto = require('crypto')
 const {getUser} = require('./users')
 const util = require('util')
 const shortid = require('shortid');
 
 const app = express()
+const upload = multer({ storage: multer.memoryStorage() })
 
 const err = {error: {message: 'Facebot has no answer to give.', code: 99999 }}
 
@@ -113,6 +116,52 @@ app.post('/turn/faults/reset', express.json(), async (req, res) => {
   res.json({ reset: true })
 });
 
+// --- Media upload faults ----------------------------------------------------
+//
+// Consumed by the Turn and 360dialog upload mocks. Queued per provider and
+// optionally narrowed to one account's token so parallel tests do not take
+// each other's faults.
+//
+const mediaFaults = []
+const mediaFaultsServed = []
+
+const takeMediaFault = (provider, token) => {
+  const idx = mediaFaults.findIndex(f => f.provider === provider && (!f.token || f.token === token))
+  if (idx === -1) return null
+  const fault = mediaFaults[idx]
+  fault.remaining -= 1
+  if (fault.remaining === 0) mediaFaults.splice(idx, 1)
+  return fault
+}
+
+// Body: {provider: 'turn'|'360dialog', token?, count?, status?, body?}
+app.post('/media/faults', express.json(), async (req, res) => {
+  const body = req.body || {}
+  const count = body.count === undefined ? 1 : Number(body.count)
+  const provider = body.provider
+  if (!['turn', '360dialog'].includes(provider) || !(count > 0)) {
+    return res.status(400).json({ error: 'Need provider in {turn, 360dialog} and count > 0' })
+  }
+  mediaFaults.push({
+    provider,
+    token: body.token || null,
+    remaining: count,
+    status: body.status || 400,
+    body: body.body || { error: 'Upload failed in test' }
+  })
+  res.json({ queued: count })
+});
+
+app.get('/media/faults', express.json(), async (req, res) => {
+  res.json({ pending: mediaFaults, served: mediaFaultsServed })
+});
+
+app.post('/media/faults/reset', express.json(), async (req, res) => {
+  mediaFaults.length = 0
+  mediaFaultsServed.length = 0
+  res.json({ reset: true })
+});
+
 // Registered ahead of /:phoneNumberId/messages, which would otherwise match it
 // with phoneNumberId="v1".
 app.post('/v1/messages', express.json(), async (req, res) => {
@@ -178,21 +227,51 @@ app.post('/v1/messages', express.json(), async (req, res) => {
   }
 });
 
-// Turn media upload; answers in the on-premise shape {media: [{id}]}.
-app.post('/v1/media', express.json(), async (req, res) => {
-  const mediaId = numericId()
-  const token = bearerToken(req)
-  const account = token ? tokenRegistry[token] : null
-  uploads.push({
-    endpoint: '/v1/media',
-    provider: 'turn',
-    accountId: account ? account.accountId : null,
-    timestamp: new Date().toISOString(),
-    id: mediaId,
-    body: req.body
-  })
-  res.json({ media: [{ id: mediaId }] })
-});
+// Provider media uploads. Both accept multipart (file in `file`, plus
+// messaging_product and type fields) and, because Turn's encoding is not yet
+// confirmed live, a raw body whose Content-Type is the media type. Every
+// upload is recorded with a sha256 of its bytes so tests can check what was
+// sent.
+const rawMedia = express.raw({ type: (req) => !req.is('multipart/form-data'), limit: '20mb' })
+
+const mediaUpload = (provider, endpoint, tokenOf, answer) => [
+  upload.single('file'),
+  rawMedia,
+  (req, res) => {
+    const token = tokenOf(req)
+    const fault = takeMediaFault(provider, token)
+    if (fault) {
+      mediaFaultsServed.push({ provider, token, status: fault.status, timestamp: new Date().toISOString() })
+      return res.status(fault.status).json(fault.body)
+    }
+
+    const bytes = req.file ? req.file.buffer : (Buffer.isBuffer(req.body) ? req.body : null)
+    const fields = req.file ? req.body : {}
+    const account = token ? tokenRegistry[token] : null
+    const id = numericId()
+    uploads.push({
+      endpoint,
+      provider,
+      accountId: account ? account.accountId : null,
+      timestamp: new Date().toISOString(),
+      id,
+      encoding: req.file ? 'multipart' : 'raw',
+      messaging_product: fields.messaging_product,
+      type: fields.type,
+      fileName: req.file ? req.file.originalname : null,
+      contentType: req.file ? req.file.mimetype : req.get('Content-Type'),
+      size: bytes ? bytes.length : 0,
+      sha256: bytes ? crypto.createHash('sha256').update(bytes).digest('hex') : null,
+    })
+    res.json(answer(id))
+  },
+]
+
+// Turn answers in the on-premise shape {media: [{id}]}.
+app.post('/v1/media', ...mediaUpload('turn', '/v1/media', bearerToken, (id) => ({ media: [{ id }] })))
+
+// 360dialog, under the same /d360 base as its /d360/messages send mock.
+app.post('/d360/media', ...mediaUpload('360dialog', '/d360/media', (req) => req.get('D360-API-KEY'), (id) => ({ id })))
 
 // --- 360dialog (planning/360dialog-integration.md, "e2e tests") ------------
 //
