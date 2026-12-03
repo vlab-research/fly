@@ -1,6 +1,7 @@
 'use strict';
 
 const joi = require('joi');
+const { parseMediaProviders } = require('../api/media/media.providers');
 const jwks = require('jwks-rsa');
 
 const envVarsSchema = joi
@@ -47,6 +48,8 @@ const envVarsSchema = joi
     MEDIA_RECONCILE_MAX_BYTES: joi.number().optional().empty(''),
     MEDIA_RECONCILE_PRUNE: joi.string().allow(['on', 'off']).optional().empty(''),
     D360_BASE_URL: joi.string().optional().empty(''),
+    TURN_BASE_URL: joi.string().optional().empty(''),
+    MEDIA_PROVIDERS: joi.string().optional().empty(''),
     PROVIDER_WEBHOOK_BASE_URL: joi.string().optional().empty(''),
     PROVIDER_WEBHOOK_TOKEN_KEY: joi.string().optional().empty(''),
   })
@@ -161,6 +164,14 @@ const config = {
   D360: {
     url: envVars.D360_BASE_URL || 'https://waba-v2.360dialog.io',
   },
+  // Turn's API, for whatsapp_business accounts whose details.provider is
+  // "turn". Only media pre-upload calls it from here.
+  TURN: {
+    url: envVars.TURN_BASE_URL || 'https://whatsapp.turn.io',
+  },
+  // Per-provider media modes and handle lifetimes, shared with message-worker
+  // (documentation/media.md, "Providers"). A bad value stops the server here.
+  MEDIA_PROVIDERS: parseMediaProviders(envVars.MEDIA_PROVIDERS),
   // What the dashboard tells a provider to call when it configures a number's
   // webhook: hermes' public origin, and the key hermes derives each number's
   // header token from. Both unset -> connecting a 360dialog number answers 503.

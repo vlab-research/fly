@@ -13,6 +13,7 @@ const { d360Client } = require('../../utils/d360');
 const { isUniqueViolation } = require('../message-templates/message-templates.service');
 const { facebookNumberHealth, facebookRegisterNumber } = require('./whatsapp.facebook');
 const { makeNumberHealth, makeRegisterNumber, makeConnectD360 } = require('./whatsapp.service');
+const { syncAccountMedia } = require('../media/media.deps');
 
 /*
  * A number's registration PIN is its own credentials row, keyed like the
@@ -34,12 +35,19 @@ const pinStore = {
 
 const NUMBER_ENTITY = 'whatsapp_business';
 
+// Writing a number's credentials also starts a media reconcile for it.
+async function written(phoneNumberId, write) {
+  const row = await write;
+  if (row) syncAccountMedia({ entity: NUMBER_ENTITY, key: phoneNumberId });
+  return row;
+}
+
 const numberAccounts = {
   getOwn: ({ email, phoneNumberId }) => Credential.getOne({ email, entity: NUMBER_ENTITY, key: phoneNumberId }),
   create: ({ email, phoneNumberId, details }) =>
-    Credential.create({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email }),
+    written(phoneNumberId, Credential.create({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
   update: ({ email, phoneNumberId, details }) =>
-    Credential.update({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email }),
+    written(phoneNumberId, Credential.update({ entity: NUMBER_ENTITY, key: phoneNumberId, details, email })),
 };
 
 module.exports = {

@@ -841,8 +841,8 @@ describe('media.core', () => {
 
     it('creates a handle for every account of the asset owner', () => {
       planReconcile(NOW, [ASSET], [PAGE, NUMBER], [], POLICY).should.deep.equal([
-        { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
-        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'missing' },
       ]);
     });
 
@@ -852,11 +852,10 @@ describe('media.core', () => {
     });
 
     it('backfills only the newly connected account', () => {
-      // The researcher connected a second account after uploading. No
-      // credential-creation hook exists; the next tick is what fixes it.
+      // The researcher connected a second account after uploading.
       const actions = planReconcile(NOW, [ASSET], [PAGE, NUMBER], [handle('page-1')], POLICY);
       actions.should.deep.equal([
-        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'missing' },
       ]);
     });
 
@@ -871,7 +870,7 @@ describe('media.core', () => {
       // handle, so the reconciler must try again rather than leave it forever.
       const actions = planReconcile(NOW, [ASSET], [NUMBER], [handle('number-1', { platformMediaId: null })], POLICY);
       actions.should.deep.equal([
-        { type: 'refresh', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'dead' },
+        { type: 'refresh', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'dead' },
       ]);
     });
 
@@ -970,7 +969,7 @@ describe('media.core', () => {
       const credential = { userid: USER, key: 'page-1', entity: 'facebook_page' };
       planReconcile(NOW, [ASSET], [credential], [], POLICY)
         .should.deep.equal([
-          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
+          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
         ]);
     });
 
@@ -1005,7 +1004,7 @@ describe('media.core', () => {
       it('can be turned off without affecting the other decisions', () => {
         const policy = { ...POLICY, prune: false };
         planReconcile(NOW, [ASSET], [PAGE], [handle('page-gone')], policy).should.deep.equal([
-          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
+          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
         ]);
       });
 

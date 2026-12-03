@@ -41,11 +41,12 @@ const {
   validateUpload,
   hashContent,
   buildAssetRecord,
-  canonicalPlatform,
   checkSourceUrl,
   isPublicAddress,
   MAX_UPLOAD_BYTES,
 } = require('./media.core');
+const { classifyAccount } = require('./media.providers');
+const { uploadHandle } = require('./media.handles');
 
 class MediaFailure extends Error {
   constructor(message) {
@@ -83,23 +84,21 @@ const NO_FAN_OUT = { attempted: 0, succeeded: 0, failed: 0 };
  * @param {Object} deps.mediaQuery      - { create, findByHash, list, remove, upsertHandle }
  * @param {Object} deps.storage         - { put, delete, publicUrl } from ./storage
  * @param {Function} deps.platformUpload - uploadToPlatform from ./media.platform-upload
+ * @param {Object} deps.mediaProviders  - parsed MEDIA_PROVIDERS (config)
  * @param {Function} [deps.newId]       - injectable for deterministic tests
  */
-function makeService({ credentialQuery, mediaQuery, storage, platformUpload, newId }) {
+function makeService({ credentialQuery, mediaQuery, storage, platformUpload, mediaProviders, newId }) {
   const nextId = newId || uuidv4;
   const format = row => formatAsset(row, storage);
 
   /**
-   * Pushes one asset to every messaging account its owner has.
+   * Pushes one asset to every messaging account its owner has that keeps
+   * handles (media.providers classifyAccount). Accounts that send media by
+   * link, or cannot be uploaded to, are skipped and not counted.
    *
    * BEST-EFFORT BY CONSTRUCTION. `allSettled` means one dead token cannot take
    * the others down, and the returned summary is for logs and tests only — no
    * caller branches on it. Zero accounts is a normal, successful outcome.
-   *
-   * account_id is `credentials.key`. That is the seam that matters: the worker
-   * looks handles up by (asset_id, account_id) alone, so writing the entity or
-   * a details field here would produce a handle nothing ever reads, and the
-   * miss would be invisible because a miss is the designed URL fallback.
    */
   async function fanOutHandles({ email, assetId, file }) {
     let accounts;
@@ -110,30 +109,15 @@ function makeService({ credentialQuery, mediaQuery, storage, platformUpload, new
       return NO_FAN_OUT;
     }
 
-    if (!accounts || !accounts.length) return NO_FAN_OUT;
+    const eligible = (accounts || [])
+      .map(account => classifyAccount(account, mediaProviders))
+      .filter(c => c.ok);
+    if (!eligible.length) return NO_FAN_OUT;
 
     const results = await Promise.allSettled(
-      accounts.map(async account => {
-        const platform = canonicalPlatform(account.entity);
-        const details = account.details || {};
-        const uploaded = await platformUpload({
-          platform,
-          accountId: account.key,
-          accessToken: details.access_token,
-          file,
-        });
-        if (!uploaded.ok) throw new Error(uploaded.error);
-
-        await mediaQuery.upsertHandle({
-          assetId,
-          // credentials.key. NOT account.entity, NOT details.page_id.
-          accountId: account.key,
-          platform: uploaded.platform,
-          platformMediaId: uploaded.platformMediaId,
-          uploadedAt: uploaded.uploadedAt,
-          expiresAt: uploaded.expiresAt,
-        });
-      }),
+      eligible.map(account =>
+        uploadHandle({ account, assetId, file, platformUpload, mediaQuery, mediaProviders }),
+      ),
     );
 
     const failed = results.filter(r => r.status === 'rejected');
@@ -143,8 +127,8 @@ function makeService({ credentialQuery, mediaQuery, storage, platformUpload, new
     });
 
     return {
-      attempted: accounts.length,
-      succeeded: accounts.length - failed.length,
+      attempted: eligible.length,
+      succeeded: eligible.length - failed.length,
       failed: failed.length,
     };
   }

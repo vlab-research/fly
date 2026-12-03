@@ -46,8 +46,20 @@ function accountKey(details) {
   return d.access_token || d.token || null;
 }
 
+/**
+ * Whether a provider name, as accountProvider returns it, is one this server
+ * knows. Matching is exact: testdata/provider/provider-spellings.json is the
+ * shared contract with message-worker.
+ *
+ * @param {string} provider
+ * @returns {boolean}
+ */
+function isKnownProvider(provider) {
+  return Object.values(PROVIDERS).includes(provider);
+}
+
 function providerLabel(provider) {
   return LABELS[provider] || `an unknown provider ("${provider}")`;
 }
 
-module.exports = { PROVIDERS, accountProvider, accountKey, providerLabel };
+module.exports = { PROVIDERS, accountProvider, accountKey, isKnownProvider, providerLabel };

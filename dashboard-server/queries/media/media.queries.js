@@ -104,22 +104,28 @@ async function list({ email }) {
  *
  * `platform` is written for debugging and reconciler reporting only. It is
  * never part of the key and must never become a lookup predicate.
+ *
+ * `provider` is who issued the id. It is not part of the key either, but
+ * message-worker reads only handles whose provider is the account's current
+ * one, so a number that moved provider never sends a stale id.
  */
-async function upsertHandle({ assetId, accountId, platform, platformMediaId, uploadedAt, expiresAt }) {
+async function upsertHandle({ assetId, accountId, platform, provider, platformMediaId, uploadedAt, expiresAt }) {
   const q = `
-    INSERT INTO media_handle (asset_id, account_id, platform, platform_media_id, uploaded_at, expires_at)
-    VALUES ($1, $2, $3, $4, COALESCE($5, CURRENT_TIMESTAMP), $6)
+    INSERT INTO media_handle (asset_id, account_id, platform, provider, platform_media_id, uploaded_at, expires_at)
+    VALUES ($1, $2, $3, $4, $5, COALESCE($6, CURRENT_TIMESTAMP), $7)
     ON CONFLICT (asset_id, account_id) DO UPDATE
     SET platform = EXCLUDED.platform,
+        provider = EXCLUDED.provider,
         platform_media_id = EXCLUDED.platform_media_id,
         uploaded_at = EXCLUDED.uploaded_at,
         expires_at = EXCLUDED.expires_at
-    RETURNING asset_id, account_id, platform, platform_media_id, uploaded_at, expires_at
+    RETURNING asset_id, account_id, platform, provider, platform_media_id, uploaded_at, expires_at
   `;
   const values = [
     assetId,
     accountId,
     platform,
+    provider || 'meta',
     platformMediaId || null,
     uploadedAt || null,
     expiresAt || null,
@@ -131,7 +137,7 @@ async function upsertHandle({ assetId, accountId, platform, platformMediaId, upl
 /** Every handle for one asset. Used by the reconciler and by tests. */
 async function listHandles({ assetId }) {
   const q = `
-    SELECT asset_id, account_id, platform, platform_media_id, uploaded_at, expires_at
+    SELECT asset_id, account_id, platform, provider, platform_media_id, uploaded_at, expires_at
     FROM media_handle
     WHERE asset_id = $1
     ORDER BY account_id ASC
@@ -189,7 +195,7 @@ async function listAssetsForOwner({ userid }) {
 /** Every handle belonging to one owner's assets. */
 async function listHandlesForOwner({ userid }) {
   const q = `
-    SELECT h.asset_id, h.account_id, h.platform, h.platform_media_id, h.uploaded_at, h.expires_at
+    SELECT h.asset_id, h.account_id, h.platform, h.provider, h.platform_media_id, h.uploaded_at, h.expires_at
     FROM media_handle h
     JOIN media_asset m ON m.id = h.asset_id
     WHERE m.userid = $1
