@@ -14,14 +14,13 @@ import api from '../../services/api';
 // caller.
 const whatsAppLabel = (cred) => {
   const details = cred.details || {};
-  return details.display_phone_number
-    ? `WhatsApp ${details.display_phone_number}`
-    : `WhatsApp ${cred.key}`;
+  const number = details.display_phone_number || cred.key;
+  return details.provider ? `WhatsApp ${number} (${details.provider})` : `WhatsApp ${number}`;
 };
 
 // `key` rather than details.id: it is the id message_templates.account_id
 // stores, and the one the server keys everything else on.
-const messengerLabel = (cred) => (cred.details || {}).name || cred.key;
+const messengerLabel = cred => (cred.details || {}).name || cred.key;
 
 const fetchMessagingAccounts = async () => {
   const credsRes = await api.fetcher({ path: '/credentials' });
