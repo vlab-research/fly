@@ -645,6 +645,10 @@ dashboard:
     # details.provider "360dialog"; each number's key is in credentials.
     - name: D360_BASE_URL
       value: 'https://waba-v2.360dialog.io'
+    # Turn's API, which the media reconciler and upload fan-out call to
+    # pre-upload media for details.provider "turn" numbers.
+    - name: TURN_BASE_URL
+      value: 'https://whatsapp.turn.io'
     # Where a connected 360dialog number's webhook points: hermes' public origin
     # (hermes serves POST /360dialog/<phone_number_id>). The token key must be
     # the one hermes derives X-Vlab-Webhook-Token from; it lives in the

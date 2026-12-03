@@ -709,8 +709,8 @@ data:
       #    and this collector reports perfect health while every send degrades.
       #    Nothing in SQL can see that. It is the one failure mode that genuinely
       #    requires the worker-side counter.
-      #  - MEDIA_HANDLE_USE being off. Same blind spot: healthy rows, no use made
-      #    of them.
+      #  - A provider whose MEDIA_PROVIDERS modes drop "handle". Same blind spot:
+      #    healthy rows, no use made of them.
       #
       # ---------------------------------------------------------------------------
       # ZERO BEHAVIOUR — read before editing any query here.
@@ -930,15 +930,24 @@ data:
         # !! by making exactly that mistake.
         # ---------------------------------------------------------------------------
         queries:
+          # Providers: an account on a link-only provider gets no handles, so it
+          # is not desired state. The list mirrors the link-only providers in
+          # mediaProviders (devops/values/<env>.yaml); change both together. A
+          # handle issued by another provider than the account's current one is
+          # never read by message-worker, so it counts as missing.
           - query_name: media_fanout
             query: |
               SELECT
-                COUNT(*)::INT                                        AS desired,
-                COUNT(*) FILTER (WHERE h.asset_id IS NULL)::INT      AS missing
+                COUNT(*)::INT AS desired,
+                COUNT(*) FILTER (
+                  WHERE h.asset_id IS NULL
+                     OR h.provider <> COALESCE(NULLIF(c.details->>'provider', ''), 'meta')
+                )::INT AS missing
               FROM media_asset a
               JOIN credentials c
                 ON c.userid = a.userid
                AND c.entity IN ('facebook_page', 'whatsapp_business')
+               AND COALESCE(c.details->>'provider', '') NOT IN ('360dialog')
               LEFT JOIN media_handle h
                 ON h.asset_id = a.id
                AND h.account_id = c.key;
