@@ -70,10 +70,14 @@ string, and `types.UniversalEvent`, whose `platform` is the object
 | absent or false (default) | log `CHAT_EVENTS_ENVELOPE_MISSING` at `Error`, publish anyway |
 | true | log, then refuse to publish |
 
-Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly as `"false"` in both
+Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly in both
 `devops/values/production.yaml` and `devops/values/staging.yaml` rather than left to
-`config.go`'s default, so turning it on is a reviewable committed diff plus a rollout
-restart — never a `kubectl set env` against live state.
+`config.go`'s default, so changing it is a reviewable committed diff plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it
+`"true"`** (staging since 2026-08-22, production since 2026-12-03 —
+`planning/multi-platform-plan.md` Phase 2.1). In strict mode every
+`CHAT_EVENTS_ENVELOPE_MISSING` line (it carries `strict=true`) is a dropped echo, so a
+non-zero count is an incident, not a warning.
 
 **Reporting is the default on purpose, and the reason is not timidity.** A refusal cannot
 break message *delivery* — the message is sent before the echo is emitted, and the echo's
@@ -81,7 +85,8 @@ error is already swallowed at the call site — but it does drop the echo, and t
 only thing that advances a WhatsApp conversation. Refusing stalls every WhatsApp survey;
 publishing unstamped degrades replybot to an unscoped replay, which still advances the
 conversation. Degraded-but-moving beats stopped for a producer bug a human has to fix
-anyway. Strict mode is for staging, and for production once the tag reads zero.
+anyway. Strict mode is for staging, and for production once the tag reads zero — which
+it did, every week from 2026-10-01 to the production flip.
 
 The log line carries the Kafka key, the topic and which fields are missing — never the
 body, which holds participant message content.

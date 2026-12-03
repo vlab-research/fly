@@ -78,7 +78,7 @@ where production has 1,818,162, and its single CRDB node hides the multi-node ca
 | `messagesBackfill` (helm) | `false` (rehearsed, then disarmed at rev 88) | **`false` — disarmed AND APPLIED**, helm rev 660 (2026-09-04 21:07:43); Job `gbv-messages-backfill` is `NotFound`, pruned |
 | linksniffer | **v0.0.9** | **v0.0.9**, on ghcr |
 | moviehouse | `staging` branch deploy, current | shipped to `main` |
-| `STRICT_EVENT_ENVELOPE` | `true`, live since 2026-08-22 18:36 | `false` — **this is 2.1, the next phase** |
+| `STRICT_EVENT_ENVELOPE` | `true`, live since 2026-08-22 18:36 | **`true`** — 2.1, flipped 2026-12-03 (see Phase 2) |
 | `SYNTHETIC_REQUIRE_CONVERSATION` | `false` | `false` |
 | smoke-test form-a | deployed to Typeform, 42 fields | **still the OLD 38-field form** — see 1.3 |
 
@@ -518,6 +518,25 @@ predictable from staging or from the docs.
   > risk assessment and W3 as one piece of work, against measured traffic, not
   > against this paragraph. See the WhatsApp launch checklist below and
   > `planning/platform-guess-expiry.md` §5.
+
+  **RE-JUDGED BY THE USER, 2026-12-03: flip production now** (decision D1, option
+  (a), in `planning/multi-platform-phase3-execution.md` §3 on PR #239). The block
+  above is kept as the record of the earlier judgement. What the decision rested
+  on, measured 2026-12-03:
+
+  | signal | reading |
+  |---|---|
+  | `CHAT_EVENTS_ENVELOPE_MISSING`, vprod message-worker, Loki weekly | 0 in every week, 2026-10-01 → 2026-12-03 |
+  | same, `kubectl logs --since=24h`, all 3 pods (up 29 h) | **0**, re-checked 15:16 UTC immediately before the flip |
+  | staging, strict since 2026-08-22 | no refusals |
+  | NULL `account_id` in new `messages` rows, 9,402 users active in 2 days | 0 |
+  | WhatsApp share of traffic | the 90% premise has gone: 184 WhatsApp vs 32,096 Messenger messages in 7 days; **0** WhatsApp sends by message-worker in the 24 h before the flip (8,866 sends, all `me/messages`). WhatsApp bursts to thousands in a campaign week |
+
+  So the flip changes nothing observable today, and its blast radius is smallest
+  now, between WhatsApp campaigns. The residual risk is a *future* message-worker
+  regression: strict converts it into stalled WhatsApp surveys (dropped echo)
+  instead of unscoped replays. That trade was accepted, with the alarm being any
+  non-zero `CHAT_EVENTS_ENVELOPE_MISSING` in vprod.
 
 - **2.2 `SYNTHETIC_REQUIRE_CONVERSATION` → `"true"`.** Unblocked by assume-messenger:
   every synthetic producer now emits a full triple. Verify against live traffic
