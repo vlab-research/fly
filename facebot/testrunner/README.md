@@ -208,6 +208,7 @@ block's failures to move around.)
 | `Phone normalization via e164 transform` | serial |
 | `WhatsApp E2E` | **parallel** |
 | `Turn WhatsApp provider` | serial |
+| `360dialog WhatsApp provider: outbound` | serial |
 | `Conversation identity: (platform, account_id, user_id)` | serial |
 
 `mocha.parallel` blocks run their `it`s concurrently, so **failures inside them are
@@ -246,6 +247,26 @@ with each other.
 
 Run only these tests: `npm run build && npx mocha --colors dist/test.tc.js --exit -g "Turn WhatsApp provider"`.
 The root `before` still boots the whole stack.
+
+### 360dialog provider tests (outbound)
+
+`describe('360dialog WhatsApp provider: outbound')` holds tests 5 to 10 of
+`planning/360dialog-integration.md` ("e2e tests"). `WA_D360` is seeded with
+`details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
+`media_handle` row for the WhatsApp test asset, so the media test proves a
+cached handle is skipped rather than absent. message-worker gets
+`D360_BASE_URL=http://facebot:3000/d360`.
+
+- **Inbound:** the Cloud API envelope through hermes `/whatsapp` with
+  `phone_number_id = WA_D360` (`makeWhatsAppReferral(..., WA_D360)`,
+  `makeWhatsAppText`, `makeWhatsAppStatus`). 360dialog forwards that envelope
+  unchanged; its own route and authentication are covered by the inbound tests.
+- **Outbound:** `receiveSentEnvelope(onWaD360(userId))`, asserting
+  `provider === '360dialog'`, `authToken` and the required body fields.
+- **Faults:** `POST /d360/faults {key, to?, count?, kind}` with `kind` one of
+  `rate_limit`, `graph_error` (needs `code`), `string_error`,
+  `insufficient_balance`; `GET /d360/faults` shows pending and served faults,
+  `POST /d360/faults/reset` clears them (see `facebot/receiver/index.js`).
 
 ### Adding Test Forms
 

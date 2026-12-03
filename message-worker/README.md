@@ -570,7 +570,8 @@ Tokens are cached per `platform + ":" + accountID` with a TTL (`PostgresTokenSto
 `TokenStore.GetAccount` returns the token **and** the account's provider
 (`credentials.details->>'provider'`) from the same row, query and cache entry;
 `GetToken` is a thin wrapper over it. `ParseProvider` maps absent/`"meta"` to
-`ProviderMeta` and `"turn"` to `ProviderTurn`; any other value is an error
+`ProviderMeta`, `"turn"` to `ProviderTurn` and `"360dialog"` to `ProviderD360`;
+any other value is an error
 (`ErrUnknownProvider`), which — like a missing token — is a plain error, so the
 conversation goes to `ERROR` (dean retries) rather than `BLOCKED`.
 `StaticTokenStore.WithProvider` sets the provider in tests.
@@ -630,6 +631,57 @@ any real study (planning §5).
 
 **Not configured.** A Turn account on a client without `WithTurn` fails with a
 plain error naming `TURN_BASE_URL`; `main.go` always wires it.
+
+## 360dialog provider (WhatsApp)
+
+A 360dialog-connected number is platform `whatsapp` with
+`credentials.details.provider = "360dialog"`; its `access_token` is the
+number's 360dialog API key. Design: `planning/360dialog-integration.md`
+("Outbound"). Feature doc: `documentation/360dialog-whatsapp.md`.
+
+| | Meta (default) | 360dialog |
+|---|---|---|
+| URL | `POST {WHATSAPP_GRAPH_URL}/{phone_number_id}/messages` | `POST {D360_BASE_URL}/messages` (number implied by the key) |
+| Auth | `Bearer <access_token>` | `D360-API-KEY: <access_token>`, no `Authorization` |
+| Body | Cloud API body (`buildCloudSendBody`) | the same bytes; 360dialog requires `messaging_product`, `recipient_type` and `type` |
+| Error body | Graph `{"error":{code,message}}` | `{"error":"<string>"}`, `{"code":"insufficient_balance","error":...}`, or Graph |
+
+Pure helpers live in `d360.go` (`d360MessagesURL`, `classifyD360Error`,
+`parseD360Success`); `sendD360` in `whatsapp_client.go` is the IO shell, and it
+shares `postProvider` (the POST, body read and `Retry-After` parse) with
+`sendTurn`.
+
+**Errors leave Meta-shaped.** `error` is decoded leniently (`providerError` in
+`provider_errors.go`: Graph object or bare string). A Meta code in the body
+becomes a `*PlatformError` with that code, so 131047/131026/131056 behave as on
+the Cloud API. A string error has no code and falls back to the HTTP status
+(`isRetriableHTTPStatus`: 5xx retriable, other 4xx not, which is also
+360dialog's guidance).
+
+**429.** `rateLimitError` (`provider_errors.go`), shared with Turn: always
+retriable after `max(backoff, Retry-After)`; reported as `130429`
+(`throughputLimitCode`) when the body has no code.
+
+**`insufficient_balance`.** Returns `ErrD360InsufficientBalance`, a plain
+error: the participant did nothing, so `reportError` tags it `STATE_ACTIONS`
+and the conversation goes to `ERROR`, which dean retries, not `BLOCKED`.
+`main.go` logs it at error level, since every send on the number fails until
+the account owner tops up.
+
+**Pacing.** Optional. `D360_RATE_PER_MINUTE` > 0 paces each 360dialog number
+with the same `Pacer` Turn uses; the default `0` leaves them unpaced, as the
+Cloud API path is, because 360dialog's limit (80 msg/s) is the Cloud API's and
+a paced send holds a pool worker.
+
+**Media (interim).** `media_link_only.go`: `Worker.WithAccounts(tokenStore)`
+lets `resolveMedia` read the account's provider, and a 360dialog account skips
+the `media_handle` lookup, so media goes by `link`. Cached handles are Meta
+media ids, assumed unusable through 360dialog. This is replaced by the
+provider-aware lookup of `planning/provider-media.md` §9 phase 4. A failed
+account lookup is treated as Meta (the send then fails on the same lookup).
+
+**Not configured.** A 360dialog account on a client without `WithD360` fails
+with a plain error naming `D360_BASE_URL`; `main.go` always wires it.
 
 ## Media handle layer
 

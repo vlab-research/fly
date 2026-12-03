@@ -1,7 +1,9 @@
 # 360dialog as a WhatsApp provider: plan (2026-11-30)
 
-Status: PLAN. Research done against 360dialog's docs on 2026-11-30. Nothing is
-built. **Route A (direct client) chosen 2026-12-03**; see "Onboarding other
+Status: PLAN, partly built. Research done against 360dialog's docs on
+2026-11-30. **Phase 2 (worker) and phase 3's outbound half (facebot
+`/d360/messages` mock, e2e tests 5 to 10) built 2026-12-03** on
+`feature/vir-124-turn-whatsapp`; see "Build notes" under Phases. **Route A (direct client) chosen 2026-12-03**; see "Onboarding other
 businesses" and the decisions log. Items still marked **UNVERIFIED** need a
 live number or an answer from 360dialog before we rely on them; the full list
 is at the end.
@@ -502,6 +504,31 @@ Sizes are build effort including tests, assuming the Turn seam as it stands.
 | 7 | media pre-upload through 360dialog `/media`: built as part of `planning/provider-media.md` §9, not separately | — | no |
 | 8 | self-serve connect: the route A "paste your key" form | M | no |
 | 9 | partner webhooks into alerts (quality, violation, restriction) | — | not planned: route B only |
+
+### Build notes (2026-12-03, phases 2 and 3 outbound)
+
+Built as designed, with these differences:
+
+- `buildD360SendBody` is `buildCloudSendBody`, shared with the Meta path: the
+  bodies are the same bytes.
+- The Turn decoders are not reused. 360dialog never sends Turn's on-premise
+  `errors[]`, so `d360Response` decodes only `error` (leniently, via
+  `providerError`) and `code`. The shared rule is the 429 one,
+  `rateLimitError` in `message-worker/provider_errors.go`; `turnRateLimitCode`
+  became `throughputLimitCode`.
+- Pacing: `D360_RATE_PER_MINUTE` exists, defaulting to `0` (unpaced). The
+  2026-11-30 decision (no pacer in the first pass) holds by default; the value
+  is there so pacing can be turned on from the values file if 429s show up.
+- Media: the interim link rule is `message-worker/media_link_only.go`
+  (`Worker.WithAccounts`, one guard line in `resolveMedia`). Delete it with
+  `provider-media.md` §9 phase 4.
+- `insufficient_balance` is `ErrD360InsufficientBalance`; `main.go` logs it at
+  error level.
+- e2e tests 5 to 10 drive inbound through hermes `/whatsapp` with
+  `phone_number_id = WA_D360`, so they do not depend on the `/360dialog` route.
+  Tests 1 to 4 belong to the hermes work.
+- facebot `/d360/v1/configs/webhook` and `/d360/health_status` (phases 4 and 5)
+  are not built.
 
 A first live survey needs phases 0 to 4, about a week of build. It covers text,
 buttons, lists, media by link, and templates created in the 360dialog Hub.

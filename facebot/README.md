@@ -37,7 +37,7 @@ Fake facebook chatbot used for testing purposes.
 
 ### Polled entry shape
 
-`GET /sent/...` returns `{data, token, accountId, platform, provider, authToken}`. `data` is the full POST body, `token` is the callback token for `POST /respond/:token`, `provider` is `meta` (Graph routes) or `turn` (`/v1/messages`), and `authToken` is the Bearer token the sender presented (`null` on `/:phoneNumberId/messages`).
+`GET /sent/...` returns `{data, token, accountId, platform, provider, authToken}`. `data` is the full POST body, `token` is the callback token for `POST /respond/:token`, `provider` is `meta` (Graph routes), `turn` (`/v1/messages`) or `360dialog` (`/d360/messages`), and `authToken` is the Bearer token (or, on `/d360/messages`, the `D360-API-KEY`) the sender presented (`null` on `/:phoneNumberId/messages`).
 
 ### Turn.io
 
@@ -53,3 +53,19 @@ Fault injection, for retry and error tests. A faulted send is answered at once a
 - `POST /turn/faults/reset` — clears both.
 
 Route order matters: `/v1/messages` and `/v1/media` are registered before `/:phoneNumberId/messages` and `/:phoneNumberId/media`, which would otherwise match them with `phoneNumberId = "v1"`.
+
+### 360dialog
+
+A 360dialog-connected number is platform `whatsapp`; message-worker sends to `POST {D360_BASE_URL}/messages` with the number's key in `D360-API-KEY`. The testrunner sets `D360_BASE_URL=http://facebot:3000/d360`. The mock:
+
+- resolves the account from the key via `/accounts`, and queues the send on the shared per-user FIFO tagged `provider: '360dialog'`;
+- answers 400 when `messaging_product`, `recipient_type`, `type` or `to` is missing, as 360dialog's schema requires them, and 401 without a key;
+- answers an ack of `{res: 'success'}` with 360dialog's success body (`messaging_product`, `contacts`, `messages: [{id, message_status: 'accepted'}]`), and any other ack body with HTTP 400.
+
+Fault injection, answered at once and never queued:
+
+- `POST /d360/faults` — `{key, to?, count?, kind, ...}`, where `kind` is `rate_limit` (429, `Retry-After: retryAfter`, default 1), `graph_error` (`status` default 400, Graph body with the required `code`), `string_error` (`status` default 400, `{"error": message}`) or `insufficient_balance` (403, `{"code":"insufficient_balance","error":...}`).
+- `GET /d360/faults` — `{pending, served}`.
+- `POST /d360/faults/reset` — clears both.
+
+`/d360/messages` is registered before `/:phoneNumberId/messages`, which would otherwise match it with `phoneNumberId = "d360"`.

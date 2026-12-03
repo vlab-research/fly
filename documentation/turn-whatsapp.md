@@ -58,6 +58,7 @@ Changing `account_id` later starts new conversations for everyone, because
   Meta error code, so retries and BLOCKED handling match the Cloud API path.
 - 429 is always retried, waiting at least `Retry-After`. A 429 still failing after
   the retry budget is reported as 130429, which dean's blocked sweep retries.
+  The rule is shared with 360dialog (`documentation/360dialog-whatsapp.md`).
 - Each Turn number is paced to `TURN_RATE_PER_MINUTE` sends per replica (default
   60, Turn's default limit). A paced send holds a worker from the shared pool.
 - Media goes by link. Turn media upload is not implemented, and dashboard-server's
