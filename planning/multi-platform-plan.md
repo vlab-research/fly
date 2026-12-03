@@ -572,6 +572,12 @@ predictable from staging or from the docs.
   removal gate (a scheduled 399 GiB scan, deliberately unrun). At this magnitude
   the sentinel `UPDATE` must be batched, and `''` becomes a ~55k-row population
   every consumer of `messages` has to tolerate.
+
+  **Step 1 of 3.2: scribble never writes NULL `account_id` (decision D6, approved
+  2026-12-03).** An event with no `account_id` is archived as `''` and logs
+  `MESSAGES_ACCOUNT_MISSING` (`scribble/README.md`). This has to be live in vprod
+  before the NOT NULL migration, or one such event crash-loops `scribble-messages`.
+  Deploy record: `planning/scribble-account-sentinel.md`.
 - **3.3 Migration 19 on production. DONE 2026-08-25 00:44 UTC — ran EARLY, ahead of
   Phase 1, and verified.** This is a deliberate departure from the original phase
   order; the reasoning is below and the preconditions were resolved first.

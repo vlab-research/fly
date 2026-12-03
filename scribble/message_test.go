@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"log"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMessageWriterWritesGoodData(t *testing.T) {
@@ -109,11 +114,12 @@ func TestMessageWriterKeepsBothConversationsOfOneParticipant(t *testing.T) {
 			"so the account bytes inside content make fnv64a(content) differ")
 }
 
-// TestMessageWriterArchivesEvenWithoutIdentity pins the choice not to validate
-// the new columns. scribble treats a write error as fatal, so a required
+// TestMessageWriterArchivesEvenWithoutIdentity pins the choice not to reject a
+// missing identity. scribble treats a write error as fatal, so a required
 // account_id would let a producer that stopped stamping the envelope crash-loop
-// the archival consumer. The row is the evidence; it is stored either way, with
-// the unknown identity recorded honestly as NULL.
+// the archival consumer. The row is stored either way, with the unknown account
+// as the empty-string sentinel: messages.account_id is headed for NOT NULL, where
+// a NULL would fail the whole batch.
 func TestMessageWriterArchivesEvenWithoutIdentity(t *testing.T) {
 	pool := testPool()
 	defer pool.Close()
@@ -128,6 +134,64 @@ func TestMessageWriterArchivesEvenWithoutIdentity(t *testing.T) {
 	assert.Nil(t, writer.Write(msgs), "a missing or unreadable identity must not fail the batch")
 
 	assert.Equal(t, 2, len(getCol(pool, "messages", "content")))
-	assert.Equal(t, []string{"<nil>", "<nil>"}, colValues(getCol(pool, "messages", "account_id")),
-		"no per-shape fallback on the forward path: recipient.id is present but must be ignored")
+	assert.Equal(t, []string{"", ""}, colValues(getCol(pool, "messages", "account_id")),
+		"no per-shape fallback on the forward path: recipient.id is present but must be ignored, "+
+			"and the unknown account is '' rather than NULL")
+	assert.Equal(t, []string{"<nil>", "<nil>"}, colValues(getCol(pool, "messages", "platform")),
+		"platform is not headed for NOT NULL and stays NULL when unknown")
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := new(bytes.Buffer)
+	log.SetOutput(buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return buf
+}
+
+func TestMessageMarshalLogsTagOnceWhenAccountMissing(t *testing.T) {
+	buf := captureLog(t)
+	topic := "chat-events"
+	msg := &kafka.Message{
+		Value:          []byte(`{"source":"synthetic","platform":"whatsapp","page":"ACCT_A"}`),
+		Key:            []byte("15551234567"),
+		Timestamp:      time.Now(),
+		TopicPartition: kafka.TopicPartition{Topic: &topic, Partition: 3, Offset: 42},
+	}
+
+	w, err := NewMessageScribbler(nil).Marshal(msg)
+	require.NoError(t, err)
+
+	m := w.(*Message)
+	assert.Equal(t, "", m.AccountID)
+	require.NotNil(t, m.Platform)
+	assert.Equal(t, "whatsapp", *m.Platform)
+
+	out := buf.String()
+	assert.Equal(t, 1, strings.Count(out, MessagesAccountMissingTag), out)
+	assert.Contains(t, out, "ERROR "+MessagesAccountMissingTag)
+	assert.Contains(t, out, "chat-events[3]@42", "the line must locate the event")
+	assert.NotContains(t, out, "15551234567", "the user id is a phone number on WhatsApp and must not be logged")
+}
+
+func TestMessageMarshalIsSilentWhenAccountPresent(t *testing.T) {
+	buf := captureLog(t)
+	msg := &kafka.Message{
+		Value:     []byte(`{"source":"whatsapp","account_id":"ACCT_B","platform":"whatsapp"}`),
+		Key:       []byte("u1"),
+		Timestamp: time.Now(),
+	}
+
+	w, err := NewMessageScribbler(nil).Marshal(msg)
+	require.NoError(t, err)
+
+	assert.Equal(t, "ACCT_B", w.(*Message).AccountID)
+	assert.Empty(t, buf.String())
+}
+
+func TestAccountMissingLine(t *testing.T) {
+	line := accountMissingLine(kafka.TopicPartition{Partition: 0, Offset: 7}, "")
+	assert.True(t, strings.HasPrefix(line, "ERROR MESSAGES_ACCOUNT_MISSING: "), line)
+	assert.Contains(t, line, "account_id=''")
+	assert.Contains(t, line, `platform=""`)
 }
