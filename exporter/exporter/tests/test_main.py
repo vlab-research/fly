@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import patch, MagicMock, call
 
 import pytest
@@ -5,7 +6,10 @@ import pytest
 from exporter.main import (
     ChatLogExportOptions,
     FullMessagesExportOptions,
+    check_timing,
     claim_job,
+    heartbeat,
+    heartbeating,
     mark_failed,
     reset_for_retry,
     process_job,
@@ -225,3 +229,62 @@ class TestRunJob:
         run_job("db-url", self.JOB, max_retries=3)
         mock_reset.assert_not_called()
         mock_failed.assert_called_once_with("db-url", "job-1", error)
+
+
+class TestHeartbeat:
+    @patch("exporter.main.execute")
+    def test_refreshes_the_lock_of_a_running_job_only(self, mock_execute):
+        heartbeat("db-url", "job-1")
+        sql, = mock_execute.call_args.args[1:]
+        assert "SET locked_at = NOW()" in sql
+        assert "status NOT IN ('Requested', 'Finished', 'Failed')" in sql
+        assert mock_execute.call_args.kwargs["vals"] == ("job-1",)
+
+    @patch("exporter.main.heartbeat")
+    def test_beats_while_the_block_runs_and_stops_after(self, mock_heartbeat):
+        beats = threading.Semaphore(0)
+        mock_heartbeat.side_effect = lambda *a: beats.release()
+        with heartbeating("db-url", "job-1", 0.01):
+            assert beats.acquire(timeout=5) and beats.acquire(timeout=5)
+        n = mock_heartbeat.call_count
+        threading.Event().wait(0.05)
+        assert mock_heartbeat.call_count == n
+        mock_heartbeat.assert_called_with("db-url", "job-1")
+
+    @patch("exporter.main.heartbeat")
+    def test_a_failed_heartbeat_does_not_stop_the_next(self, mock_heartbeat):
+        beats = threading.Semaphore(0)
+
+        def flaky(*a):
+            beats.release()
+            raise RuntimeError("db went away")
+        mock_heartbeat.side_effect = flaky
+        with heartbeating("db-url", "job-1", 0.01):
+            assert beats.acquire(timeout=5) and beats.acquire(timeout=5)
+
+    @patch("exporter.main.heartbeat")
+    def test_errors_in_the_block_propagate(self, mock_heartbeat):
+        with pytest.raises(ValueError):
+            with heartbeating("db-url", "job-1", 60):
+                raise ValueError("export failed")
+
+    @patch("exporter.main.mark_failed")
+    @patch("exporter.main.reset_for_retry")
+    @patch("exporter.main.heartbeat")
+    @patch("exporter.main.process_job")
+    def test_run_job_beats_while_processing(self, mock_process, mock_heartbeat, mock_reset, mock_failed):
+        beat = threading.Event()
+        mock_heartbeat.side_effect = lambda *a: beat.set()
+        mock_process.side_effect = lambda *a: beat.wait(timeout=5)
+        run_job("db-url", TestRunJob.JOB, max_retries=3, heartbeat_seconds=0.01)
+        assert beat.is_set()
+        mock_heartbeat.assert_called_with("db-url", "job-1")
+
+
+class TestCheckTiming:
+    def test_defaults_pass(self):
+        check_timing(10, 60)
+
+    def test_timeout_within_three_heartbeats_fails(self):
+        with pytest.raises(ValueError, match="STUCK_TIMEOUT_MINUTES=2"):
+            check_timing(2, 60)

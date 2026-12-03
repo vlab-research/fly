@@ -1,6 +1,7 @@
 import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
@@ -21,7 +22,11 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "5"))
 MAX_EXPORT_RETRIES = int(os.getenv("MAX_EXPORT_RETRIES", "3"))
-STUCK_TIMEOUT_MINUTES = int(os.getenv("STUCK_TIMEOUT_MINUTES", "120"))
+# A running job refreshes locked_at every HEARTBEAT_SECONDS, so one whose lock is
+# older than STUCK_TIMEOUT_MINUTES has lost its worker (e.g. the pod was
+# OOMKilled) and is handed to another, however long the export itself takes.
+STUCK_TIMEOUT_MINUTES = int(os.getenv("STUCK_TIMEOUT_MINUTES", "10"))
+HEARTBEAT_SECONDS = int(os.getenv("HEARTBEAT_SECONDS", "60"))
 WORKER_THREADS = int(os.getenv("WORKER_THREADS", "4"))
 
 
@@ -97,6 +102,39 @@ def claim_job(cnf, max_retries, stuck_timeout_minutes):
     return job
 
 
+def heartbeat(cnf, export_id):
+    """Marks a running job's lock as fresh, so it is not reset as stuck."""
+    execute(cnf, """
+        UPDATE export_status SET locked_at = NOW()
+        WHERE id = %s AND status NOT IN ('Requested', 'Finished', 'Failed')
+    """, vals=(export_id,))
+
+
+@contextmanager
+def heartbeating(cnf, export_id, interval):
+    """
+    Calls heartbeat() every `interval` seconds, from its own thread, while the
+    block runs. A failed heartbeat is logged and the next one tried: the export
+    must not fail over it, and if they keep failing the job is reset as stuck.
+    """
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(interval):
+            try:
+                heartbeat(cnf, export_id)
+            except Exception as e:
+                log.warning(f"export {export_id} heartbeat failed: {e}")
+
+    t = threading.Thread(target=beat, daemon=True, name=f"heartbeat-{export_id}")
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join()
+
+
 def reset_for_retry(cnf, export_id):
     execute(cnf, """
         UPDATE export_status SET status = 'Requested', locked_at = NULL WHERE id = %s
@@ -132,14 +170,15 @@ def process_job(cnf, job):
         export_data(cnf, export_id, user, survey, opts)
 
 
-def run_job(cnf, job, max_retries, worker=""):
+def run_job(cnf, job, max_retries, worker="", heartbeat_seconds=HEARTBEAT_SECONDS):
     """
     Process a claimed job. If it fails, put it back for another attempt unless
     that was its last or the error would recur on every attempt; only then is
     it Failed, with the error in metadata.
     """
     try:
-        process_job(cnf, job)
+        with heartbeating(cnf, job['id'], heartbeat_seconds):
+            process_job(cnf, job)
     except NON_RETRYABLE_ERRORS as e:
         log.error(f"{worker}export {job['id']} failed, not retrying: {e}")
         mark_failed(cnf, job['id'], e)
@@ -165,7 +204,20 @@ def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, pol
             time.sleep(poll_interval)
 
 
+def check_timing(stuck_timeout_minutes, heartbeat_seconds):
+    """
+    Fails fast on a stuck timeout that a live job's heartbeats can't stay
+    ahead of: every long export would be reset and run twice.
+    """
+    if stuck_timeout_minutes * 60 < 3 * heartbeat_seconds:
+        raise ValueError(
+            f"STUCK_TIMEOUT_MINUTES={stuck_timeout_minutes} must be at least three "
+            f"heartbeats (HEARTBEAT_SECONDS={heartbeat_seconds})"
+        )
+
+
 def app():
+    check_timing(STUCK_TIMEOUT_MINUTES, HEARTBEAT_SECONDS)
     log.info(f"starting {WORKER_THREADS} export worker threads (poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_EXPORT_RETRIES})")
 
     def start_worker(i):
