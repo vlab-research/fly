@@ -994,6 +994,14 @@ message-worker:
     value: "https://whatsapp.turn.io"
   - name: TURN_RATE_PER_MINUTE
     value: "60"
+  # 360dialog sends, for whatsapp_business accounts with
+  # details.provider=360dialog. D360_RATE_PER_MINUTE "0" leaves each number
+  # unpaced (360dialog allows 80 msg/s per number, as the Cloud API does) and
+  # relies on 429 handling. See planning/360dialog-integration.md.
+  - name: D360_BASE_URL
+    value: "https://waba-v2.360dialog.io"
+  - name: D360_RATE_PER_MINUTE
+    value: "0"
   - name: WHATSAPP_RETRY_CODES
     # Cloud API error codes retried in the worker. Comma-separated; empty
     # disables in-worker code retries entirely.
