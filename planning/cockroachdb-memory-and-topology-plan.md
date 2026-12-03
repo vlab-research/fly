@@ -8,13 +8,14 @@ the ground has moved. Re-measured numbers are in
 [`documentation/cockroachdb-storage.md`](../documentation/cockroachdb-storage.md#current-state--measured-2026-10-01).
 In short: replicas per node rose from ~8,850 to ~15,000, RSS is now over request
 on all four pods, migration 19 and the `SELECT content` change both shipped
-through the conversation-identity work, and migration 30 pinned `messages` to
-64 MiB ranges at the table level.
+through the conversation-identity work. (This note originally said migration 30
+had pinned `messages` at table level. On 2026-12-01 production had no
+`messages` table zone: migration 30 was never applied there, and every
+`chatroach` table inherits `RANGE default`, including `gc.ttlseconds = 90000`.)
 
-**Part 0 is staged on `feature/cockroachdb-optimization` and not applied.** On
-2026-11-14 the risk was live again: after a node pool replacement,
-`gbv-cockroachdb-0` and `-1` shared node `3v1u`. The live anti-affinity is
-still `soft`. The runbook is
+**Part 0 is applied (2026-11-29, vprod helm revision 693).** The four pods are
+on four distinct nodes, under `requiredDuringScheduling` anti-affinity, with
+zero under-replicated ranges. The runbook is
 [`documentation/cockroachdb-topology.md`](../documentation/cockroachdb-topology.md).
 
 **New here?** The entry point for all CockroachDB size/cost/memory work is
@@ -46,11 +47,11 @@ it's the measured ground truth and maps out these documents. This plan carries t
 
 | # | Action | Gate | Status (2026-10-01) |
 |---|---|---|---|
-| **0** | **Hard anti-affinity for CRDB** | none — do first | Staged on this branch, not applied |
+| **0** | **Hard anti-affinity for CRDB** | none — do first | ✅ Applied 2026-11-29 (helm revision 693) |
 | 1 | `SELECT content` in the replay read | none | ✅ Shipped, replybot v0.0.221 |
 | 2 | Migration 19 (drop `messages_userid_idx`) | 0 | ✅ Applied 2026-08-25 |
-| 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | Applied on staging, **pending on production** |
-| 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 0, 2b | Written as migration 35 (512 MiB for both, superseding migration 30 for `messages`), branch `feature/crdb-range-size`. Not applied |
+| 2b | Migration 29 (drop `messages_userid_timestamp_idx`, NOT VISIBLE since migration 26) | 0 | ✅ Applied to production 2026-11-29 19:40 UTC. `messages` is now `primary` + `messages_userid_account_timestamp_idx`. Before applying, the replacement had 65,140 reads and the canary 0 over 34 days of node uptime. Disk returns after `gc.ttlseconds` (25h) |
+| 3 | Larger ranges for `RANGE default` **and** the `messages` table zone | 0, 2b | Written as migration 35 (512 MiB for both, superseding migration 30 for `messages`), branch `feature/crdb-range-size`. ✅ Applied to production 2026-12-01 11:23 UTC. Merging finished by 2026-12-02 ~09:00 UTC and has been flat since. Final, 2026-12-03 11:40 UTC: replicas per node 12.5–13.2k → **3,188–3,237** (~4×, not the ~13× Part 2 predicted; see Part 2 "Measured outcome"), `chatroach` ranges average ~113 MB, 0 under-replicated throughout, Go heap 1.7–2.9 GiB, RSS 7.4–8.1 GiB. RSS did not fall: the block cache refills whatever the replicas free. The memory payoff is collected in row 5, by lowering `cache`
 | 4 | Tier 1b `states` index cleanup | independent | Not authored; migration numbers 20/21 are taken, use the next free number |
 | 4b | Stop the monitoring reads from churning the block cache (Part 5): migration 36 plus the query and polling changes listed there | 3 settled | Migration 36 written on `feature/crdb-indexes`, tested locally, **not applied**. Recommendations not started |
 | 5 | Re-measure RSS; set `cache` from evidence | 3, 4, 4b | — |
@@ -260,8 +261,8 @@ tick load. **Measure the index work in replicas, not gigabytes.**
 > rows, so a 512 MiB range is the same size whatever the row width. Migration
 > 30's own header already withdrew the claim that range size broke index
 > backfills (the cause was `bulkio.index_backfill.batch_size`). And `messages`
-> is where most of the replica reduction comes from. The table zone is updated
-> with `USING`, so its `gc.ttlseconds = 90000` survives. Migration 35 was tested
+> is where most of the replica reduction comes from. Both zones are updated
+> with `USING`, so `gc.ttlseconds = 90000` is untouched. Migration 35 was tested
 > on a local v24.1.28 node and can be re-run safely.
 
 ## Evidence
@@ -301,9 +302,11 @@ Every replica carries a `Replica` struct, Raft group state, and a periodic tick.
 |---|---|---|
 | Today | 11,801 | ~8,850 |
 | After migration 19 | ~8,885 | ~6,660 |
-| After 512 MiB range size | ~900 | **~675** |
+| After 512 MiB range size (predicted) | ~900 | ~675 |
+| After 512 MiB range size (measured, 2026-12-03) | ~4,300 | **~3,200** |
 
-A ~13× reduction. That is Go heap, Raft tick CPU, allocator and rebalancer work,
+The prediction assumed ranges would merge up toward 512 MiB. They do not; see
+"Measured outcome" below. The measured reduction is ~4×. That is still Go heap, Raft tick CPU, allocator and rebalancer work,
 and range descriptor cache pressure all falling together — on nodes with only
 4 vCPU, where CPU limits are already oversubscribed to 109–181%.
 
@@ -347,11 +350,41 @@ and carry the cluster's own metadata; the win is entirely in `RANGE default`
 -- Range and replica counts should fall steadily over the following days
 SELECT count(*) FROM [SHOW RANGES FROM DATABASE chatroach];
 SELECT node_id, round((metrics->>'replicas')::float,0) FROM crdb_internal.kv_store_status;
--- Average range size should climb toward 512 MiB
+-- Average range size settles between range_min_bytes and 2x it (see below)
 SELECT round(avg(range_size)/1024/1024,1) FROM [SHOW RANGES FROM DATABASE chatroach WITH DETAILS];
 ```
 
 Watch Go heap (`sys.go.allocbytes`) fall alongside it — that is the memory payoff.
+
+## Measured outcome (2026-12-03)
+
+Merging stopped about 22 hours after migration 35, at ~3,200 replicas per node
+and an average `chatroach` range of ~113 MB (`messages`: 2,960 ranges, 27–218 MB).
+`queue.merge.pending` still reads 500–1,250 per store, but those entries are
+each skipped.
+
+The reason is the v24.1 merge rule. A range merges into its right-hand neighbour
+only when **both** are below `range_min_bytes`. A merge-queue trace on the
+smallest `messages` range (27 MB) shows it:
+
+```
+skipping merge: RHS meets minimum size threshold 134217728 with 149471924 bytes
+```
+
+So ranges settle between `range_min_bytes` and about twice that, never near
+`range_max_bytes`. `range_max_bytes` only decides when a growing range splits.
+Range count is governed by `range_min_bytes`. To go further, raise
+`range_min_bytes` (for example to 256 MiB, which should roughly halve replicas
+again). That is a new migration. It needs no restart, and the same off-peak
+precautions as migration 35 apply.
+
+Trace it yourself (DB Console → Advanced Debug → Enqueue Range, queue `merge`,
+"skip should queue" checked), or:
+
+```bash
+curl -s -X POST localhost:8080/_admin/v1/enqueue_range -H 'Content-Type: application/json' \
+  -d '{"node_id":1,"queue":"merge","range_id":<id>,"skip_should_queue":true}'
+```
 
 ---
 
