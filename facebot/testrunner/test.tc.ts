@@ -22,6 +22,9 @@ import {
   WA_TURN,
   WA_D360,
   MEDIA_URL_WHATSAPP_HANDLE,
+  MEDIA_ASSET_TURN_MISS,
+  MEDIA_ASSET_TURN_META,
+  META_MEDIA_ID_ON_TURN,
 } from './seed-db';
 import { flowMaster, flowMasterWhatsApp, TestFlow, ErrorResponse, SuccessResponse, receiveSent, receiveSentEnvelope, registerAccounts, waSentText } from './socket';
 import { snooze, waitFor } from './utils';
@@ -33,6 +36,8 @@ import Redis from 'ioredis';
 import { startStack, stopStack, consumeTopic, topicEndOffsets, Stack } from './stack';
 import type { StartedTestContainer } from 'testcontainers';
 import { triggerDean } from './dean-trigger';
+import { putAssetBytes, reconcileAccount } from './media-reconcile';
+import crypto from 'crypto';
 import { Pool } from 'pg';
 import mustache from 'mustache';
 import fs from 'fs';
@@ -1372,6 +1377,110 @@ describe('Test Bot flow Survey Integration Testing', () => {
       metaRow!.state_json.forms.slice(-1)[0].should.equal('KAvzEUWn');
       JSON.stringify(turnRow!.state_json.qa).should.not.include('590');
       JSON.stringify(metaRow!.state_json.qa).should.not.include('Grace');
+    });
+
+    // Turn sends media by handle only (MEDIA_PROVIDERS turn.modes = ["handle"]),
+    // and only a handle Turn issued. With none, the send is a plain error: the
+    // conversation goes to ERROR (STATE_ACTIONS), the reconciler uploads the
+    // asset through Turn's /v1/media, and dean's errored sweep retries. Each
+    // test needs exactly one retry: the first has no next_retry and runs at
+    // once, a second would wait for the backoff.
+    async function turnUploadOf(bytes: Buffer): Promise<any> {
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      const uploads = await r2.get(`${stack.facebotUrl}/uploads`).json;
+      return uploads.find((u: any) => u.provider === 'turn' && u.sha256 === sha);
+    }
+
+    async function handleOn(assetId: string, accountId: string): Promise<any> {
+      const { rows } = await chatbase.pool.query(
+        'SELECT provider, platform_media_id, expires_at FROM media_handle WHERE asset_id = $1 AND account_id = $2',
+        [assetId, accountId],
+      );
+      return rows[0];
+    }
+
+    // The question after the image (keepMoving) is its own command and still
+    // goes out; what must not go out is the image.
+    async function drainSent(conv: Conversation): Promise<any[]> {
+      const sent: any[] = [];
+      for (;;) {
+        const res = await r2.get(`${stack.facebotUrl}/sent/${conv.accountId}/${encodeURIComponent(conv.userId)}`).json;
+        if (res.missing) return sent;
+        await r2.post(`${stack.facebotUrl}/respond/${res.token}`, { json: { res: 'success' } }).response;
+        sent.push(res.data);
+      }
+    }
+
+    async function expectMediaError(conv: Conversation): Promise<void> {
+      const state = await waitForState(conv.userId, (s) => s.current_state !== 'RESPONDING' && s.current_state !== 'START');
+      state.current_state.should.equal('ERROR');
+      state.state_json.error.tag.should.equal('STATE_ACTIONS');
+      await snooze(2000);
+      (await drainSent(conv)).filter((d: any) => d.type === 'image').should.have.length(0);
+    }
+
+    // Dean's retry replays the failed image; whatever else the replay sends is
+    // drained.
+    async function retryAndReceiveImage(conv: Conversation): Promise<any> {
+      await triggerDean(stack.network, stack.deanImage, stack.deanEnv, 'errored');
+      for (let i = 0; i < 3; i++) {
+        const env = await receiveSentEnvelope(conv);
+        env.provider.should.equal('turn');
+        env.accountId.should.equal(WA_TURN);
+        if (env.data.type === 'image') {
+          await snooze(2000);
+          await drainSent(conv);
+          return env.data.image;
+        }
+      }
+      throw new Error(`no image sent for ${conv.userId} after the retry`);
+    }
+
+    it('Turn-7: media with no Turn handle errors; the reconciler uploads it through Turn and the retry sends that id', async () => {
+      const conv = onWaTurn(waId());
+      const bytes = Buffer.from(`turn-7 image bytes ${Date.now()}`);
+
+      await sendMessage(makeTurnReferral(conv.userId, 'mediaAssetTurnMiss'));
+      await expectMediaError(conv);
+
+      await putAssetBytes(stack, MEDIA_ASSET_TURN_MISS, bytes, 'image/png');
+      await reconcileAccount(stack, WA_TURN);
+
+      const upload = await turnUploadOf(bytes);
+      (upload !== undefined).should.equal(true, 'no Turn upload of the asset bytes');
+      upload.accountId.should.equal(WA_TURN);
+      upload.encoding.should.equal('multipart');
+      upload.type.should.equal('image/png');
+      const handle = await handleOn(MEDIA_ASSET_TURN_MISS, WA_TURN);
+      handle.provider.should.equal('turn');
+      handle.platform_media_id.should.equal(upload.id);
+      (handle.expires_at !== null).should.equal(true);
+
+      const image = await retryAndReceiveImage(conv);
+      image.id.should.equal(upload.id);
+      image.should.not.have.property('link');
+    });
+
+    it('Turn-8: a number moved from Meta to Turn never sends its Meta handle; the reconciler re-issues it through Turn', async () => {
+      const conv = onWaTurn(waId());
+      const bytes = Buffer.from(`turn-8 image bytes ${Date.now()}`);
+      (await handleOn(MEDIA_ASSET_TURN_META, WA_TURN)).provider.should.equal('meta');
+
+      await sendMessage(makeTurnReferral(conv.userId, 'mediaAssetTurnMeta'));
+      await expectMediaError(conv);
+
+      await putAssetBytes(stack, MEDIA_ASSET_TURN_META, bytes, 'image/png');
+      await reconcileAccount(stack, WA_TURN);
+
+      const upload = await turnUploadOf(bytes);
+      (upload !== undefined).should.equal(true, 'no Turn upload of the asset bytes');
+      const handle = await handleOn(MEDIA_ASSET_TURN_META, WA_TURN);
+      handle.provider.should.equal('turn');
+      handle.platform_media_id.should.equal(upload.id);
+
+      const image = await retryAndReceiveImage(conv);
+      image.id.should.equal(upload.id);
+      image.id.should.not.equal(META_MEDIA_ID_ON_TURN);
     });
   });
 

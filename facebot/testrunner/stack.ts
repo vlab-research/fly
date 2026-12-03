@@ -55,6 +55,10 @@ export interface Stack {
   redisUrl: string;
   deanImage: string;
   deanEnv: Record<string, string>;
+  s3: StartedTestContainer;
+  s3Url: string;
+  reconcilerImage: string;
+  reconcilerEnv: Record<string, string>;
 }
 
 /**
@@ -119,6 +123,8 @@ export async function startStack(): Promise<Stack> {
   const formcentralImageName = 'formcentral:test';
   const dinersclubImageName = 'dinersclub:test';
   const messageWorkerImageName = 'message-worker:test';
+  // dashboard-server, for its media reconciler script (media-reconcile.ts).
+  const dashboardImageName = 'dashboard-server:test';
 
   await Promise.all([
     GenericContainer.fromDockerfile(path.join(repoRoot, 'hermes')).build(hermesImageName),
@@ -129,6 +135,7 @@ export async function startStack(): Promise<Stack> {
     GenericContainer.fromDockerfile(path.join(repoRoot, 'formcentral')).build(formcentralImageName),
     GenericContainer.fromDockerfile(path.join(repoRoot, 'dinersclub')).build(dinersclubImageName),
     GenericContainer.fromDockerfile(path.join(repoRoot, 'message-worker')).build(messageWorkerImageName),
+    GenericContainer.fromDockerfile(path.join(repoRoot, 'dashboard-server')).build(dashboardImageName),
   ]);
   console.timeEnd('[setup] image builds');
 
@@ -524,6 +531,38 @@ export async function startStack(): Promise<Stack> {
     .withWaitStrategy(Wait.forListeningPorts())
     .start();
 
+  // Object storage for the media reconciler, which re-uploads an asset's bytes
+  // to the provider. SeaweedFS's S3 gateway: with no identities configured it
+  // accepts any credentials, and its image is pullable without a login.
+  const s3 = await new GenericContainer('chrislusf/seaweedfs:4.56')
+    .withNetwork(network)
+    .withNetworkAliases('s3')
+    .withCommand(['server', '-s3', '-s3.port=9000', '-dir=/data'])
+    .withExposedPorts(9000)
+    .withWaitStrategy(Wait.forListeningPorts())
+    .withStartupTimeout(180000)
+    .start();
+  const s3Url = `http://localhost:${s3.getMappedPort(9000)}`;
+
+  // The reconciler runs one-shot per test (media-reconcile.ts), against this
+  // stack's database, storage and facebot's provider upload mocks.
+  const reconcilerEnv: Record<string, string> = {
+    NODE_ENV: 'production',
+    DB_HOST: 'cockroach',
+    DB_PORT: '26257',
+    DB_USER: 'chatroach',
+    DB_DATABASE: 'chatroach',
+    // config/index.js splits it at load; the reconciler never uses Kafka.
+    KAFKA_BROKERS: 'redpanda:9092',
+    STORAGE_BACKEND: 's3',
+    S3_ENDPOINT: 'http://s3:9000',
+    MEDIA_BUCKET: 'media',
+    FACEBOOK_GRAPH_URL: 'http://facebot:3000',
+    TURN_BASE_URL: 'http://facebot:3000',
+    D360_BASE_URL: 'http://facebot:3000/d360',
+    MEDIA_PROVIDERS: messageWorkerEnv.MEDIA_PROVIDERS,
+  };
+
   // Get facebot mapped port
   const facebotPort = facebot.getMappedPort(3000);
   const facebotUrl = `http://localhost:${facebotPort}`;
@@ -577,6 +616,10 @@ export async function startStack(): Promise<Stack> {
     redisUrl,
     deanImage: deanImageName,
     deanEnv,
+    s3,
+    s3Url,
+    reconcilerImage: dashboardImageName,
+    reconcilerEnv,
   };
 }
 
@@ -586,6 +629,7 @@ export async function startStack(): Promise<Stack> {
 export async function stopStack(stack: Stack): Promise<void> {
   await Promise.all([
     stack.facebot.stop(),
+    stack.s3.stop(),
     stack.botserver.stop(),
     stack.formcentral.stop(),
     stack.dinersclub.stop(),

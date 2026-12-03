@@ -140,11 +140,18 @@ async function whatsapp(pool: Pool, userid: string, phoneNumberId: string, token
 export const MEDIA_ASSET_MESSENGER_HANDLE = '11111111-1111-4111-8111-111111111111';
 export const MEDIA_ASSET_WHATSAPP_HANDLE = '22222222-2222-4222-8222-222222222222';
 export const MEDIA_ASSET_NO_HANDLE = '33333333-3333-4333-8333-333333333333';
+// Turn media (Turn-7, Turn-8). TURN_MISS has no handle for WA_TURN at all;
+// TURN_META has only a Meta-issued one, as a number that moved from Meta to
+// Turn would. Each test runs the reconciler for WA_TURN, so each has its own
+// asset to keep the two independent.
+export const MEDIA_ASSET_TURN_MISS = '44444444-4444-4444-8444-444444444444';
+export const MEDIA_ASSET_TURN_META = '55555555-5555-4555-8555-555555555555';
 
 // The platform media ids the seeded handles carry. Tests assert on these exact
 // strings — that is what proves a send went out by id rather than by URL.
 export const MESSENGER_PLATFORM_MEDIA_ID = '900000000000001';
 export const WHATSAPP_PLATFORM_MEDIA_ID = '900000000000002';
+export const META_MEDIA_ID_ON_TURN = '900000000000003';
 
 // The legacy Messenger attachment id embedded in forms/mediaLegacyId.json.
 export const LEGACY_ATTACHMENT_ID = '1434849748462496';
@@ -164,12 +171,16 @@ export function assetUrl(assetId: string, filename: string): string {
 export const MEDIA_URL_MESSENGER_HANDLE = assetUrl(MEDIA_ASSET_MESSENGER_HANDLE, 'messenger-handled.png');
 export const MEDIA_URL_WHATSAPP_HANDLE = assetUrl(MEDIA_ASSET_WHATSAPP_HANDLE, 'whatsapp-handled.png');
 export const MEDIA_URL_NO_HANDLE = assetUrl(MEDIA_ASSET_NO_HANDLE, 'no-handle.png');
+export const MEDIA_URL_TURN_MISS = assetUrl(MEDIA_ASSET_TURN_MISS, 'turn-miss.png');
+export const MEDIA_URL_TURN_META = assetUrl(MEDIA_ASSET_TURN_META, 'turn-meta.png');
 
 async function media(pool: Pool, userIdA: string): Promise<void> {
   const assets: [string, string][] = [
     [MEDIA_ASSET_MESSENGER_HANDLE, 'messenger-handled.png'],
     [MEDIA_ASSET_WHATSAPP_HANDLE, 'whatsapp-handled.png'],
     [MEDIA_ASSET_NO_HANDLE, 'no-handle.png'],
+    [MEDIA_ASSET_TURN_MISS, 'turn-miss.png'],
+    [MEDIA_ASSET_TURN_META, 'turn-meta.png'],
   ];
 
   for (const [id, filename] of assets) {
@@ -205,15 +216,26 @@ async function media(pool: Pool, userIdA: string): Promise<void> {
   // The same asset with a live handle for WA_D360, so the 360dialog media test
   // proves a cached handle is skipped rather than merely absent.
   await pool.query(
-    `INSERT INTO media_handle(asset_id, account_id, platform, platform_media_id, expires_at)
-     VALUES($1, $2, 'whatsapp', $3, now() + INTERVAL '30 days')
+    `INSERT INTO media_handle(asset_id, account_id, platform, provider, platform_media_id, expires_at)
+     VALUES($1, $2, 'whatsapp', 'meta', $3, now() + INTERVAL '30 days')
      ON CONFLICT (asset_id, account_id) DO UPDATE SET
        platform_media_id = EXCLUDED.platform_media_id,
        expires_at = EXCLUDED.expires_at`,
     [MEDIA_ASSET_WHATSAPP_HANDLE, WA_D360, WHATSAPP_PLATFORM_MEDIA_ID],
   );
 
-  // MEDIA_ASSET_NO_HANDLE deliberately gets no handle row on either account.
+  // A live Meta handle on the Turn number: message-worker must not send it.
+  await pool.query(
+    `INSERT INTO media_handle(asset_id, account_id, platform, provider, platform_media_id, expires_at)
+     VALUES($1, $2, 'whatsapp', 'meta', $3, now() + INTERVAL '30 days')
+     ON CONFLICT (asset_id, account_id) DO UPDATE SET
+       provider = EXCLUDED.provider,
+       platform_media_id = EXCLUDED.platform_media_id,
+       expires_at = EXCLUDED.expires_at`,
+    [MEDIA_ASSET_TURN_META, WA_TURN, META_MEDIA_ID_ON_TURN],
+  );
+
+  // MEDIA_ASSET_NO_HANDLE and MEDIA_ASSET_TURN_MISS deliberately get no handle row.
 }
 
 async function reloadly(pool: Pool, userIdA: string): Promise<void> {

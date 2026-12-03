@@ -252,6 +252,15 @@ with each other.
   `provider === 'turn'` and `authToken`. Fault injection (429, `errors[]`) is described in
   `facebot/README.md`.
 
+- **Media (Turn-7, Turn-8):** Turn is handle-only. The stack also builds the
+  dashboard-server image and runs SeaweedFS as `s3` (an S3 gateway; the MinIO images need a
+  registry login). `media-reconcile.ts` `putAssetBytes` stores an asset's bytes there and
+  `reconcileAccount(stack, WA_TURN)` runs `node scripts/media-reconcile.js --account` one-shot
+  with `stack.reconcilerEnv`, which uploads through facebot's `/v1/media`. Each test drives
+  miss → ERROR → reconcile → one `triggerDean(..., 'errored')` → send by the Turn id. Their
+  assets (`MEDIA_ASSET_TURN_MISS`, `MEDIA_ASSET_TURN_META`, with a Meta handle on `WA_TURN`)
+  are seeded under researcher A; the forms are `forms/mediaAssetTurn*.json`.
+
 Run only these tests: `npm run build && npx mocha --colors dist/test.tc.js --exit -g "Turn WhatsApp provider"`.
 The root `before` still boots the whole stack.
 
