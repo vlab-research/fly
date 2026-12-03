@@ -12,6 +12,7 @@ the map below to the plan you need.
 | [`planning/cockroachdb-memory-and-topology-plan.md`](../planning/cockroachdb-memory-and-topology-plan.md) | 🔴 **Live availability risk** (two CRDB pods on one GKE node) + the **memory** reduction plan. Contains the overall priority order across all this work. | Before *any* cluster change |
 | [`planning/cockroachdb-cost-reduction-plan.md`](../planning/cockroachdb-cost-reduction-plan.md) | The **disk / index-drop** work log. Tier 1 (`messages`), Tier 1b (`states`), Tier 2–4. Tracks what's applied. | Doing index work |
 | [`planning/cockroachdb-operator-and-v25-v26-migration.md`](../planning/cockroachdb-operator-and-v25-v26-migration.md) | Operator adoption + v25.4/v26 upgrades. **Its Phase 1 is cancelled.** | Planning upgrades |
+| [`planning/messages-single-copy-plan.md`](../planning/messages-single-copy-plan.md) | Plan to store `messages.content` once instead of twice (new primary key, drop the covering index). Not applied. | Before any `messages` schema or disk work |
 
 GCP costs outside CockroachDB (disks, IPs, compute discounts) are in
 [`planning/gcp-cost-reduction.md`](../planning/gcp-cost-reduction.md).
@@ -335,6 +336,48 @@ SHOW STATISTICS USING JSON FOR TABLE states;
 # locally, with sql.stats.automatic_collection.enabled = false
 ALTER TABLE states INJECT STATISTICS '<json>';
 ```
+
+## `messages` on disk — measured 2026-12-03
+
+Production, read-only. This supersedes the `messages` rows of the
+2026-10-01 table above: migration 29 (2026-11-29) and migration 35
+(2026-12-01) have both run since.
+
+```sql
+PRIMARY KEY (hsh, userid)
+INDEX messages_userid_account_timestamp_idx (userid, account_id, timestamp) STORING (content, platform)
+-- table zone: range_min 128 MiB, range_max 512 MiB, gc.ttlseconds 90000
+```
+
+| Index | Logical size |
+|---|---|
+| `primary` `(hsh, userid)` | 163.6 GiB |
+| `messages_userid_account_timestamp_idx` | 163.7 GiB |
+
+**`content` is stored twice.** The covering index holds a full second copy
+so that replay never needs an index join. That copy is about 40% of the
+whole cluster: ~40 GiB physical on each of the four stores, out of
+100.5–108.5 GiB used (235.9 GiB capacity, ~3.0–3.1 logical bytes per
+physical byte under snappy). Plan to remove it:
+[`planning/messages-single-copy-plan.md`](../planning/messages-single-copy-plan.md).
+
+Statistics (2026-11-21): 117,656,347 rows. `content` averages 1,262 bytes.
+~55k rows have NULL `account_id` and ~55M have NULL `platform`. Nothing
+reads `messages.platform`.
+
+Row age, by `timestamp`:
+
+| 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|---|
+| 9% | 30% | 18% | 13% | 6% | 9% | 17% |
+
+About 80% of the rows are more than a year old. Replay rarely needs them,
+which is the case for the hot/cold archive (Tier 3 below).
+
+Garbage from a dropped index returns only after `gc.ttlseconds` (25h)
+**and** after the next daily backup. The `chatroach_backup` schedules use
+chained protected timestamps, which hold garbage newer than the last
+backup.
 
 ## How `messages` is actually accessed
 
