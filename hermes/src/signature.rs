@@ -35,7 +35,7 @@ pub fn sign_sha256(secret: &str, body: &[u8]) -> String {
 /// The webhook token for a partner-provider account: lowercase
 /// hex(HMAC-SHA256(key, account_id)). One key serves every account and provider,
 /// so connecting a number needs no new secret in hermes.
-/// `devops/partner-webhook-token.sh` computes the same value for operators.
+/// `devops/provider-webhook-token.sh` computes the same value for operators.
 pub fn webhook_token(key: &str, account_id: &str) -> String {
     hex::encode(hmac_sha256(key, account_id.as_bytes()).finalize().into_bytes())
 }
@@ -99,7 +99,9 @@ mod tests {
     }
 
     // printf %s 108760574464144 | openssl dgst -sha256 -hmac test-key
-    // devops/partner-webhook-token.sh prints the same value for the same inputs.
+    // devops/provider-webhook-token.sh and dashboard-server's webhookToken
+    // (utils/d360/d360.test.js) must produce this same value: dashboard-server
+    // sets the token on the provider and hermes checks it.
     const TOKEN_VECTOR: &str = "f3f1eb5b5d0d564d8ce5c332ac23398d03121dd33c155750e77f586a18746b74";
 
     #[test]

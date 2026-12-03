@@ -94,9 +94,12 @@ pure function in `utils/d360/d360.core.js` or the client:
 - that the template create payload matches Graph's field for field, and that
   `GET /message_templates/{id}` returns one template object with `name`,
   `language`, `status`;
-- 360dialog's error bodies (`normaliseResponse`);
-- the `X-Vlab-Webhook-Token` header name and hex encoding must match what hermes
-  checks.
+- 360dialog's error bodies (`normaliseResponse`).
+
+The token itself is not in doubt: `X-Vlab-Webhook-Token`, lowercase hex of
+HMAC-SHA256 with the key's bytes as key and the `phone_number_id` as message, is
+what hermes checks (`hermes/README.md`), and `d360.test.js` and hermes'
+`signature.rs` assert the same test vector.
 
 ## Tests
 

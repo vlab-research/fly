@@ -27,13 +27,11 @@ Env files sit next to the app they configure, suffixed by environment:
 | `exporter/.env-staging` | `exporter` | `vstag` |
 | `dashboard-server/.env-media-production` | `dashboard-media` | `vprod` |
 | `dashboard-server/.env-media-staging` | `dashboard-media` | `vstag` |
-| `dashboard-server/.env-provider-webhook-production` | `provider-webhook` (optional; must equal hermes' webhook token key) | `vprod` |
-| `dashboard-server/.env-provider-webhook-staging` | `provider-webhook` (optional; must equal hermes' webhook token key) | `vstag` |
+| `dashboard-server/.env-provider-webhook-production` | `provider-webhook` (optional; read by dashboard-server and hermes) | `vprod` |
+| `dashboard-server/.env-provider-webhook-staging` | `provider-webhook` (optional; read by dashboard-server and hermes) | `vstag` |
 | `media-proxy/.env-media-production` | `media-proxy` | `vprod` |
 | `media-proxy/.env-media-staging` | `media-proxy` | `vstag` |
 | `devops/backup/.env-media-mirror` | `minio-media-mirror` | `minio` |
-| `hermes/.env-partners-staging` | `hermes-partners` | `vstag` |
-| `hermes/.env-partners-production` | `hermes-partners` | `vprod` |
 
 Each app's `.gitignore` ignores `.env` and `.env-*`, with `!.env-example`
 re-included. **`.env-example` is the committed template** — it carries every key

@@ -62,7 +62,7 @@ and assert they never observe each other's state. See
 **Turn.io provider**: a fifth messaging account, `WA_TURN`, is a WhatsApp number
 with `details.provider='turn'`. Tests post Turn-shaped webhooks to hermes
 `/turn/{account_id}/{token}`, the token derived from the stack's
-`PARTNER_WEBHOOK_TOKEN_KEY`, and facebot mocks Turn's `/v1/messages` (sends are
+`PROVIDER_WEBHOOK_TOKEN_KEY`, and facebot mocks Turn's `/v1/messages` (sends are
 tagged `provider: 'turn'` with the Bearer token used) plus a fault-injection route
 (`POST /turn/faults`) for 429s and error bodies. The `Turn WhatsApp provider`
 block covers referral start, a full survey, token rejection (401/403),

@@ -217,7 +217,7 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
 pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
 
 /// The account of a partner-provider webhook (`/turn`, `/360dialog`), admitted
-/// only when it presents `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`
+/// only when it presents `hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))`
 /// in the path or the header (the path wins when both are present).
 ///
 /// Status codes are chosen for provider retry policies, where a 4xx ends
@@ -242,13 +242,13 @@ impl FromRequestParts<AppState> for PartnerAccount {
 
         let path = parts.uri.path().split('/').nth(1).unwrap_or("");
         match check_webhook_token(
-            state.config.partner_webhook_token_key.as_deref(),
+            state.config.provider_webhook_token_key.as_deref(),
             &account_id,
             presented,
         ) {
             TokenCheck::Valid => Ok(PartnerAccount(account_id)),
             TokenCheck::NoKey => {
-                error!("[ERR] /{} webhook for account_id {} refused: PARTNER_WEBHOOK_TOKEN_KEY is not set", path, account_id);
+                error!("[ERR] /{} webhook for account_id {} refused: PROVIDER_WEBHOOK_TOKEN_KEY is not set", path, account_id);
                 Err(StatusCode::SERVICE_UNAVAILABLE)
             }
             TokenCheck::Missing => {

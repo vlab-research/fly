@@ -47,7 +47,7 @@ export const WA_D360 = '109870685575255';
 // hermes admits partner-provider webhooks (/turn, /360dialog) that carry
 // hex(HMAC-SHA256(key, account_id)) for this key (stack.ts); sender.ts derives
 // the same token.
-export const PARTNER_WEBHOOK_TOKEN_KEY = 'partner-test-token-key';
+export const PROVIDER_WEBHOOK_TOKEN_KEY = 'partner-test-token-key';
 
 // Keep WHATSAPP_PHONE_NUMBER_ID as an alias of WA_A — mox.ts:3 imports by that name.
 export const WHATSAPP_PHONE_NUMBER_ID = WA_A;

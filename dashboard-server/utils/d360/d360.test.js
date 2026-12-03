@@ -66,6 +66,10 @@ describe('d360.core', () => {
   it('derives the webhook token as hex HMAC-SHA256 of the account id', () => {
     const expected = crypto.createHmac('sha256', 'k').update('123').digest('hex');
     webhookToken('k', '123').should.equal(expected);
+    // Shared with hermes' signature.rs TOKEN_VECTOR: hermes checks the token
+    // dashboard-server sets, so both must derive the same bytes.
+    webhookToken('test-key', '108760574464144')
+      .should.equal('f3f1eb5b5d0d564d8ce5c332ac23398d03121dd33c155750e77f586a18746b74');
     buildWebhookConfig({ baseUrl: 'https://h.example//', tokenKey: 'k', accountId: '123' }).should.deep.equal({
       url: 'https://h.example/360dialog/123',
       headers: { 'X-Vlab-Webhook-Token': expected },

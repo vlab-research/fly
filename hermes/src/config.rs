@@ -14,9 +14,9 @@ pub struct Config {
     /// When false (default), missing account_id/platform are accepted with warning log.
     pub synthetic_require_conversation: bool,
     /// The one Virtual Lab key every partner-provider webhook token is derived
-    /// from (PARTNER_WEBHOOK_TOKEN_KEY). Unset or blank means no partner webhook
+    /// from (PROVIDER_WEBHOOK_TOKEN_KEY). Unset or blank means no partner webhook
     /// can be accepted.
-    pub partner_webhook_token_key: Option<String>,
+    pub provider_webhook_token_key: Option<String>,
 }
 
 impl Config {
@@ -49,7 +49,7 @@ impl Config {
             fb_app_secret: std::env::var("FB_APP_SECRET").ok(),
             whatsapp_verify_token: std::env::var("WHATSAPP_VERIFY_TOKEN").ok(),
             synthetic_require_conversation,
-            partner_webhook_token_key: std::env::var("PARTNER_WEBHOOK_TOKEN_KEY")
+            provider_webhook_token_key: std::env::var("PROVIDER_WEBHOOK_TOKEN_KEY")
                 .ok()
                 .filter(|k| !k.trim().is_empty()),
         })

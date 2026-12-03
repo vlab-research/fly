@@ -34,11 +34,11 @@ participant ─▶ WhatsApp ─▶ 360dialog ──POST /360dialog/{account_id}�
 - `POST /360dialog/{account_id}` with the token in `X-Vlab-Webhook-Token`
   (recommended: 360dialog's webhook API accepts custom headers), or
   `POST /360dialog/{account_id}/{token}`. No GET handshake.
-- The token is `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`, the
+- The token is `hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))`, the
   same key and rule as Turn. **hermes stays stateless**: it computes the token
   in-process from the path's `account_id` and compares it in constant time. It
   has no database, no credentials lookup and no per-number secret; it needs only
-  `PARTNER_WEBHOOK_TOKEN_KEY` (the `hermes-partners` k8s secret) and Kafka.
+  `PROVIDER_WEBHOOK_TOKEN_KEY` (the `provider-webhook` k8s secret) and Kafka.
 - 360dialog's own `x-360dialog-signature` is not checked: its secret is per
   360dialog client account, so hermes would have to store one per customer.
 - The body is Meta's Cloud API webhook unchanged. hermes runs the same entry
@@ -96,20 +96,25 @@ Configuration lives in `devops/values/{staging,production}.yaml` under
 
 ## Connecting a number (webhook)
 
-1. Insert the `credentials` row above (reviewed script; see the plan's
-   "IaC and secrets").
-2. Compute the number's token:
-   `bash devops/partner-webhook-token.sh hermes/.env-partners-<env> <phone_number_id>`.
-   Nothing changes in hermes.
-3. Set the number's webhook with its own key:
+The dashboard's "WhatsApp through 360dialog" form writes the `credentials` row
+and sets the webhook with the right token (`documentation/360dialog-dashboard.md`).
+Nothing changes in hermes. By hand, for example after the form's webhook call
+failed:
+
+1. Compute the number's token:
+   `bash devops/provider-webhook-token.sh dashboard-server/.env-provider-webhook-<env> <phone_number_id>`.
+2. Set the number's webhook with its own key:
    `POST https://waba-v2.360dialog.io/v1/configs/webhook`,
    `{"url": "https://<hermes host>/360dialog/<phone_number_id>", "headers": {"X-Vlab-Webhook-Token": "<token>"}}`.
    Regenerating the API key deletes this webhook; set it again after.
 
-`PARTNER_WEBHOOK_TOKEN_KEY` is set up once per environment: generate it into
-`hermes/.env-partners-<env>` (`hermes/.env-partners-example`), apply with
-`bash devops/secrets.sh <ns> hermes-partners hermes/.env-partners-<env>`, then
-`kubectl rollout restart deployment/gbv-hermes -n <ns>`.
+`PROVIDER_WEBHOOK_TOKEN_KEY` is set up once per environment in the
+`provider-webhook` secret, which dashboard-server (sets tokens) and hermes
+(checks them) both read: generate it into
+`dashboard-server/.env-provider-webhook-<env>`
+(`dashboard-server/.env-provider-webhook-example`), apply with
+`bash devops/secrets.sh <ns> provider-webhook dashboard-server/.env-provider-webhook-<env>`,
+then restart both `deployment/gbv-hermes` and `deployment/gbv-dashboard`.
 
 ## Not covered yet
 

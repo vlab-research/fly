@@ -49,7 +49,7 @@ fn make_config() -> Config {
         fb_app_secret: None,
         whatsapp_verify_token: Some("test-wa-token".into()),
         synthetic_require_conversation: false,
-        partner_webhook_token_key: None,
+        provider_webhook_token_key: None,
     }
 }
 
@@ -857,12 +857,12 @@ async fn whatsapp_produces_account_id_from_phone_number_id_and_platform() {
     assert_eq!(event["phone_number_id"], "PHONE_ID_ACCT");
 }
 
-// --- Partner webhooks: token derived from PARTNER_WEBHOOK_TOKEN_KEY ---
+// --- Partner webhooks: token derived from PROVIDER_WEBHOOK_TOKEN_KEY ---
 
 const TOKEN_KEY: &str = "partner-token-key";
 
 fn make_partner_config() -> Config {
-    Config { partner_webhook_token_key: Some(TOKEN_KEY.into()), ..make_config() }
+    Config { provider_webhook_token_key: Some(TOKEN_KEY.into()), ..make_config() }
 }
 
 /// Where a partner webhook request carries its token.

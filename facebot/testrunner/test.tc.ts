@@ -1192,7 +1192,7 @@ describe('Test Bot flow Survey Integration Testing', () => {
   //
   // A Turn-connected number is still platform 'whatsapp'; only its credentials
   // row says provider 'turn'. Inbound arrives at hermes POST /turn/{account_id}/{token}
-  // in the on-premise shape (token derived from PARTNER_WEBHOOK_TOKEN_KEY); outbound leaves the
+  // in the on-premise shape (token derived from PROVIDER_WEBHOOK_TOKEN_KEY); outbound leaves the
   // worker as POST /v1/messages with the account's Bearer token. Everything in
   // between is the ordinary WhatsApp pipeline.
   //

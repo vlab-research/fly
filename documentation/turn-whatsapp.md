@@ -38,10 +38,11 @@ Changing `account_id` later starts new conversations for everyone, because
 
 - `POST /turn/{account_id}/{token}` (recommended) or `POST /turn/{account_id}`
   with the token in an `X-Vlab-Webhook-Token` header. No GET handshake.
-- The token is `hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))`. hermes
+- The token is `hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))`. hermes
   computes it in-process from the path's `account_id` and one Virtual Lab key,
   so it needs no database, no lookup and no per-number secret: only that key
-  (the `hermes-partners` k8s secret, `hermes/.env-partners-example`) and Kafka.
+  (the `provider-webhook` k8s secret shared with dashboard-server,
+  `dashboard-server/.env-provider-webhook-example`) and Kafka.
   The same key and rule serve 360dialog (`documentation/360dialog-whatsapp.md`).
   The research group never sees the key; it is ours.
 - Turn's own `X-Turn-Hook-Signature` is not checked: it is keyed with a secret
@@ -102,11 +103,12 @@ number. The agreed media design for providers is
    automations are active (they would answer participants too).
 2. Choose `account_id`; insert the `credentials` row above for the researcher.
 3. Compute the number's webhook token:
-   `bash devops/partner-webhook-token.sh hermes/.env-partners-<env> <account_id>`.
+   `bash devops/provider-webhook-token.sh dashboard-server/.env-provider-webhook-<env> <account_id>`.
    Nothing changes in hermes. (Once per environment only: generate
-   `PARTNER_WEBHOOK_TOKEN_KEY` into `hermes/.env-partners-<env>`, apply with
-   `devops/secrets.sh <ns> hermes-partners hermes/.env-partners-<env>`, then
-   `kubectl rollout restart deployment/gbv-hermes -n <ns>`.)
+   `PROVIDER_WEBHOOK_TOKEN_KEY` into `dashboard-server/.env-provider-webhook-<env>`,
+   apply with `devops/secrets.sh <ns> provider-webhook dashboard-server/.env-provider-webhook-<env>`,
+   then restart `deployment/gbv-hermes` and `deployment/gbv-dashboard`. The
+   same secret serves 360dialog.)
 4. In Turn, point the webhook at `https://<hermes host>/turn/<account_id>/<token>`,
    subscription `whatsapp`. Turn's own HMAC secret for the webhook can be left
    as Turn generates it; hermes does not use it.

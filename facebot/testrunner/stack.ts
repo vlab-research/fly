@@ -10,7 +10,7 @@ import {
   Network,
   Wait,
 } from 'testcontainers';
-import { PARTNER_WEBHOOK_TOKEN_KEY } from './seed-db';
+import { PROVIDER_WEBHOOK_TOKEN_KEY } from './seed-db';
 
 interface KubeEnv {
   name: string;
@@ -500,7 +500,7 @@ export async function startStack(): Promise<Stack> {
   botserverEnv.KAFKA_BROKERS = 'redpanda:9092';
   // /turn and /360dialog have no unauthenticated mode: without this key every
   // request to them is 503.
-  botserverEnv.PARTNER_WEBHOOK_TOKEN_KEY = PARTNER_WEBHOOK_TOKEN_KEY;
+  botserverEnv.PROVIDER_WEBHOOK_TOKEN_KEY = PROVIDER_WEBHOOK_TOKEN_KEY;
 
   // Merge in test env for secrets
   const botserverEnvWithSecrets = { ...testEnv, ...botserverEnv };

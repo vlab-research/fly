@@ -232,7 +232,7 @@ with each other.
 `describe('Turn WhatsApp provider')` covers a WhatsApp number connected through Turn.io
 (`planning/turn-integration.md` §2.5). `WA_TURN` is seeded with
 `credentials.details.provider = 'turn'` and token `tok-wa-turn`; `stack.ts` gives hermes
-`PARTNER_WEBHOOK_TOKEN_KEY` (from `seed-db.ts`) and message-worker
+`PROVIDER_WEBHOOK_TOKEN_KEY` (from `seed-db.ts`) and message-worker
 `TURN_BASE_URL=http://facebot:3000`.
 
 - **Inbound:** `mox.ts` `makeTurn*` builders return `{source: 'turn', accountId, body}` in Turn's
@@ -254,7 +254,7 @@ The root `before` still boots the whole stack.
 `planning/360dialog-integration.md` ("e2e tests"). `WA_D360` is seeded under researcher A
 with `details.provider = '360dialog'` and token (API key) `tok-wa-d360`, plus a live
 `media_handle` row for the WhatsApp test asset, so the media test proves a cached handle is
-skipped rather than absent. hermes gets `PARTNER_WEBHOOK_TOKEN_KEY`; message-worker gets
+skipped rather than absent. hermes gets `PROVIDER_WEBHOOK_TOKEN_KEY`; message-worker gets
 `D360_BASE_URL=http://facebot:3000/d360`.
 
 - **Inbound:** hermes `POST /360dialog/{account_id}`. 360dialog sends Meta's Cloud API

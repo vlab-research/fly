@@ -1,6 +1,6 @@
 import r2 from 'r2';
 import crypto from 'crypto';
-import { PARTNER_WEBHOOK_TOKEN_KEY } from './seed-db';
+import { PROVIDER_WEBHOOK_TOKEN_KEY } from './seed-db';
 
 interface Message {
   source: 'synthetic' | string;
@@ -16,7 +16,7 @@ interface Response {
 const botserverUrl = (): string => process.env.BOTSERVER_URL || 'http://localhost:3000';
 
 /** The token hermes expects for a partner-provider account: hex(HMAC-SHA256(key, accountId)). */
-export function webhookToken(accountId: string, key: string = PARTNER_WEBHOOK_TOKEN_KEY): string {
+export function webhookToken(accountId: string, key: string = PROVIDER_WEBHOOK_TOKEN_KEY): string {
   return crypto.createHmac('sha256', key).update(accountId).digest('hex');
 }
 

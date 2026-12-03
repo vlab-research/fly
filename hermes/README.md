@@ -33,7 +33,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `VERIFY_TOKEN` | Yes | — | Messenger webhook token (hub.verify_token must match) |
 | `WHATSAPP_VERIFY_TOKEN` | No | — | WhatsApp webhook token (separate from Messenger). If absent, /whatsapp verification always fails. |
 | `FB_APP_SECRET` | No | — | Meta app secret for payload signature verification (X-Hub-Signature-256, HMAC-SHA256). Applied to both `/webhooks` and `/whatsapp` POST. If unset, signature checks are bypassed (local dev, testrunner). |
-| `PARTNER_WEBHOOK_TOKEN_KEY` | No | — | The one key partner-provider webhook tokens are derived from. Unset or blank means every `POST /turn/...` and `/360dialog/...` is 503. See *Partner-provider webhooks*. |
+| `PROVIDER_WEBHOOK_TOKEN_KEY` | No | — | The one key partner-provider webhook tokens are derived from. Unset or blank means every `POST /turn/...` and `/360dialog/...` is 503. See *Partner-provider webhooks*. |
 | `KAFKA_BROKERS` | Yes | — | Comma-separated Kafka broker addresses (e.g., `kafka:9092` in dev, `broker1:9092,broker2:9092` in prod) |
 | `BOTSERVER_EVENT_TOPIC` | No | `events` | Kafka topic for publishing events. Alias: `VLAB_EVENT_TOPIC`. |
 | `SYNTHETIC_REQUIRE_CONVERSATION` | No | `false` | When `true`/`1`, `POST /synthetic` returns 400 if `account_id` or `platform` is missing. Off means accept-and-log. See *The conversation triple*. Declared explicitly in `devops/values/{production,staging}.yaml` so flipping it is a committed-file edit, not a live mutation. |
@@ -81,7 +81,7 @@ Turn and 360dialog (Meta BSPs, "partner providers") deliver to one URL per
 number, `/<provider>/{account_id}`. Hermes admits a request only when it carries
 
 ```
-token = lowercase hex(HMAC-SHA256(PARTNER_WEBHOOK_TOKEN_KEY, account_id))
+token = lowercase hex(HMAC-SHA256(PROVIDER_WEBHOOK_TOKEN_KEY, account_id))
 ```
 
 either in the `X-Vlab-Webhook-Token` header or as the last path segment
@@ -92,9 +92,9 @@ check is the `PartnerAccount` extractor in `handlers.rs`, built on the pure
 **Hermes stays stateless.** The token is computed in-process from the
 `account_id` in the path and one env key, and compared in constant time. Hermes
 has no database, no credentials lookup and no per-number configuration: it needs
-only `PARTNER_WEBHOOK_TOKEN_KEY` and Kafka. Connecting a number therefore needs no
+only `PROVIDER_WEBHOOK_TOKEN_KEY` and Kafka. Connecting a number therefore needs no
 hermes deploy, restart or secret change; the operator computes the number's token
-with `devops/partner-webhook-token.sh` and pastes it into the provider. Keep it
+with `devops/provider-webhook-token.sh` and pastes it into the provider. Keep it
 that way: a lookup here would put a database on the ingest path of every partner
 message.
 
@@ -413,9 +413,9 @@ Partitioning ensures all events for a user route to the same partition, so downs
 | 401 on GET /webhooks | `VERIFY_TOKEN` env var doesn't match Meta's configured token. Check Facebook App Dashboard → Settings → Basic → Verify Token. |
 | 401 on GET /whatsapp | `WHATSAPP_VERIFY_TOKEN` not set or doesn't match Meta's token. |
 | 401 on POST /webhooks or /whatsapp | Signature verification failed. Check `FB_APP_SECRET` matches Meta app secret, and X-Hub-Signature-256 header is present. |
-| 503 on POST /turn/... or /360dialog/... | `PARTNER_WEBHOOK_TOKEN_KEY` is unset in hermes (`hermes-partners` secret not applied). |
+| 503 on POST /turn/... or /360dialog/... | `PROVIDER_WEBHOOK_TOKEN_KEY` is unset in hermes (`provider-webhook` secret not applied). |
 | 401 on POST /turn/... or /360dialog/... | No token: the provider's webhook has neither the `X-Vlab-Webhook-Token` header nor the token path segment. |
-| 403 on POST /turn/... or /360dialog/... | Token computed with another key, or for another `account_id`. Recompute with `devops/partner-webhook-token.sh`. Turn stops retrying on 4xx. |
+| 403 on POST /turn/... or /360dialog/... | Token computed with another key, or for another `account_id`. Recompute with `devops/provider-webhook-token.sh`. Turn stops retrying on 4xx. |
 | 200 on /360dialog but nothing produced | `[DROP] 360dialog webhook ... carried a change for phone_number_id` in the logs: the number's webhook points at another account's URL. |
 | Connection refused to Kafka | `KAFKA_BROKERS` misconfigured or Kafka not running. Check `kafka:9092` resolves and is listening. |
 | Health check returns 503 | Kafka producer not yet connected. Check logs and broker connectivity. |

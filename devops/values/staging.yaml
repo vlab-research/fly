@@ -755,14 +755,14 @@ hermes:
           key: FACEBOOK_APP_SECRET
     # The one key partner-provider webhook tokens are derived from (Turn,
     # 360dialog): each number's token is hex(HMAC-SHA256(key, account_id)).
-    # Source: hermes/.env-partners-<env> applied as the hermes-partners secret.
-    # Optional so hermes starts without it; then every /turn and /360dialog
-    # request is 503. See documentation/turn-whatsapp.md.
-    - name: PARTNER_WEBHOOK_TOKEN_KEY
+    # The same `provider-webhook` secret dashboard-server reads to set tokens
+    # (dashboard-server/.env-provider-webhook-example). Optional so hermes
+    # starts without it; then every /turn and /360dialog request is 503.
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
       valueFrom:
         secretKeyRef:
-          name: hermes-partners
-          key: PARTNER_WEBHOOK_TOKEN_KEY
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
           optional: true
     # WHATSAPP_VERIFY_TOKEN comes from the gbv-bot-envs secret via envFrom
     # (same pattern as VERIFY_TOKEN). Until the key is added to the secret,
