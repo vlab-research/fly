@@ -433,6 +433,18 @@ with logs in `devops/backfill-logs/sentinel-vstag/`. In short:
 
 Read time follows the rows scanned plus the JSON evaluated on the NULL rows.
 
+### Measured on vprod (2026-12-04)
+
+On ~108M rows, with the 1024-slice default, a full pass takes 23–28 min
+whether it finds NULLs or not, because reads dominate. Details are in
+`planning/multi-platform-phase3-execution.md` §5.5.
+
+| run | result | time |
+|---|---|---|
+| dry run | 54,960 NULL rows, 0 derived, 54,477 inferred, 483 `''` | 26 min |
+| live run | 54,960 rows written, no production impact | 28 min |
+| second dry run | 0 NULL rows | 23 min |
+
 ### Flags
 
 | Flag | Default | |

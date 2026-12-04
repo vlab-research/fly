@@ -632,6 +632,12 @@ predictable from staging or from the docs.
   the sentinel `UPDATE` must be batched, and `''` becomes a ~55k-row population
   every consumer of `messages` has to tolerate.
 
+  **Sentinel pass DONE on vprod 2026-12-04 (execution doc §5.5).** All 54,960
+  NULL rows were filled: 54,477 with the user's only account and 483 with `''`.
+  A confirming gate run reads 0 NULL. Migration 39 (`SET NOT NULL`) is the next
+  step. It has not been applied and is to be scheduled separately; its 24 h
+  scribble gate is met from 2026-12-04 15:55 UTC.
+
   **Step 1 of 3.2: scribble never writes NULL `account_id` (decision D6, approved
   2026-12-03).** An event with no `account_id` is archived as `''` and logs
   `MESSAGES_ACCOUNT_MISSING` (`scribble/README.md`). This has to be live in vprod
