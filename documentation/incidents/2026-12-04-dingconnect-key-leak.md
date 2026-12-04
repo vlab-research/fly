@@ -104,9 +104,11 @@ planning document, and that planning document was committed.
 ## Open
 
 - [ ] DingConnect: confirm which key was used.
-- [ ] A full history scan of every `vlab-research` and personal repository,
-      against both pattern rules and every real secret value held locally
-      (running).
+- [x] A full history scan of all 193 `vlab-research` and personal
+      repositories (every commit on every branch), against gitleaks' rules and
+      every real secret value held locally. It found other credentials exposed
+      in older commits, mostly from 2015-2023. Rotating them is tracked
+      privately.
 - [ ] Check whether the production MinIO root credential is the same as the
       local-development one that was published, and rotate it if so.
 - [ ] Turn off or cap automatic top-up on DingConnect and Reloadly; keep wallet
