@@ -81,23 +81,11 @@ exactly what it was designed to do, and it did not matter.
 key the transfers were made with. If they match the leaked key, the cause is
 settled.
 
-## Why it cost what it did
+## Cause
 
-1. **A plaintext copy existed to be leaked.** Fly's secrets model
-   ([`documentation/secrets.md`](../secrets.md)) keeps every credential in
-   gitignored `.env` files on developers' laptops. Ignoring a file in git
-   protects it from `git add` and from nothing else: not from an agent that
-   reads it, nor from a backup, a copied folder or a laptop that is lost or
-   compromised.
-2. **The key could spend money and was not limited.** It could send any
-   transfer to any country, with no spending cap. Automatic top-up turned "spend
-   the balance" into "spend from our card".
-3. **Nothing was watching.** No secret scanning on commits. No alert on
-   unusual DingConnect activity (a new country, a new product type, a sudden
-   rate). It was found only because invoicing happened to fall that day.
-4. **Planning documents were committed in bulk.** A batch of agent-written notes
-   went to `main` without review. Notes describing a setup will quote its
-   configuration, which is exactly where keys live.
+Every `.env` file was gitignored and our secrets were kept in `.env` files, as
+intended. An agent wrote the contents of one of those `.env` files into a
+planning document, and that planning document was committed.
 
 ## Done
 
@@ -133,16 +121,8 @@ settled.
 
 ## Lessons
 
-- **A gitignored file is not a secret store.** The only safe place for a key is
-  one an agent, a document or a copied folder cannot read it from. Laptops get
-  secrets injected at run time from a secrets manager, production reads them
-  from the cloud's secret store, and no `.env` file holds a value.
-- **Keys that move money do not belong on laptops**, and should be the
-  narrowest key the provider offers, behind the smallest balance that works.
-- **Assume an agent will write down anything it reads.** Agent tools must not
-  be able to read secrets at all; a rule telling them not to copy secrets is a
-  backstop, not a control.
-- **This repository is public. Scan every commit.** A secret with no
-  recognisable prefix needs its own rule; the default rules will not see it.
-- **Unreviewed bulk commits of generated notes are a leak path.** Review them
-  like code, or keep them out of a public repository.
+- **A gitignored `.env` file does not keep a secret out of the repository.**
+  An agent that can read the file can write its contents anywhere, including a
+  file that gets committed. Secrets must live where agents cannot read them.
+- **This repository is public. Scan every commit,** with a rule for any secret
+  that has no recognisable prefix.
