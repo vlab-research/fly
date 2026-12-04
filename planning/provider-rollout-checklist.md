@@ -135,6 +135,43 @@ can follow, recorded as open.
 
 ## 3. Production (`vprod`)
 
+**Status (2026-12-04): steps 2–8 done; step 1 (DNS) is NOT done, and step 9
+waits on it.** Deployed on the user's go-ahead, before UAT sign-off.
+
+- Migration 38 applied before the helm upgrade. VERIFY: `meta | 207`; the
+  column is `provider VARCHAR NOT NULL DEFAULT 'meta'`.
+- hermes v0.0.8, message-worker v0.1.34, dashboard v0.0.87 (the staging tags),
+  helm revision **705** (11:27:20 UTC). The same upgrade pruned the completed
+  `gbv-messages-sentinel-prod-gate-1` Job, which PR #255 had disarmed in the
+  file but not applied (its logs were already in
+  `devops/backfill-logs/sentinel-vprod/`). The image change rolled all three
+  deployments with the secret already present, so no separate restart was
+  needed.
+- `sql-exporter` revision **13** in `monitoring`, after the migration:
+  `media_handles_desired 234`, `media_handles_missing 27`.
+- Smoke: message-worker logs `registered WhatsApp client` with both providers
+  and `media_providers=360dialog=link,meta=handle+link,turn=handle`. Through
+  the ingress (curl `--resolve` to the cluster IP), POST `/turn/x` and
+  `/360dialog/x` answer 401 and `/webhooks` answers 404.
+- Live traffic, first ~12 min against the hour before (message-worker logs):
+  Messenger only (no WhatsApp sends in either window), no `AccountError`,
+  `provider_not_supported`, `credential_rejected` or handover errors, Meta
+  media still sent by `attachment_id`, no restarts. Final failures on the
+  running `recontact_button_restart` campaign (page 111108121363615) rose from
+  about 6% to about 20%, all Graph 551/1893047 "Recipient Not Available". Not a
+  regression: request bodies are the same shape, failing commands made the
+  same ~15 budget-bound attempts, 70 of the 122 users who failed had already
+  failed before the deploy, and none had succeeded before. The new failures
+  per 10 minutes (about 50) match the earlier rate (about 40).
+- **DNS gap.** `fly-providers.vlab.digital` has no record at the
+  authoritative servers (NOERROR with no answer; only `staging.fly-providers`
+  exists). So `fly-providers-cert` stays not Ready: cert-manager's HTTP-01
+  self-check fails with `no such host` and keeps retrying. Add the CNAME from
+  step 1, then check that the certificate goes Ready. Until then, do not
+  connect a production Turn or 360dialog number, because the connect form
+  would point its webhook at a name that does not resolve (hazard 4). Meta
+  traffic does not use this host.
+
 Do this only after UAT sign-off. Same order as staging:
 
 1. **DNS.** Add a CNAME from `fly-providers` to `vlab-cluster.vlab.digital`.

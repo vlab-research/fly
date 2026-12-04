@@ -65,7 +65,10 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # only credentials unique index production has (#219).
 # v0.0.84 -> v0.0.85: MCP export text says .csv.gz, 24-hour links, 2-day
 #   retention, matching exporter v0.8.1.
-versionDashboard: &vdashboard v0.0.86
+# v0.0.86 -> v0.0.87: 360dialog connect form, partner webhook tokens,
+#   media_handle.provider (VIR-124). REQUIRES MIGRATION 38 and the
+#   provider-webhook secret.
+versionDashboard: &vdashboard v0.0.87
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity
@@ -76,7 +79,9 @@ versionBotserver: &vbotserver v0.0.12
 # so the WhatsApp work is retained -- and it drops the -wa suffix, as the note
 # above asks. vstag has run v0.0.5 since 2026-08-23 with all 5.3 gates at zero.
 # v0.0.7: Kafka producer linger 1000ms -> 5ms.
-versionHermes: &vhermes v0.0.7
+# v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
+#   (VIR-124). REQUIRES the provider-webhook secret.
+versionHermes: &vhermes v0.0.8
 # ############################################################################
 # MUST be >= v0.0.221 -- this file no longer sets CHATBASE_BACKEND.
 #
@@ -258,7 +263,9 @@ versionExodus: &vexodus v0.2.9
 # v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
 # v0.1.32: chat-events partitioner matches hermes (murmur2_random).
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
-versionMessageWorker: &vmessageworker v0.1.33
+# v0.1.34: Turn and 360dialog send paths; MEDIA_PROVIDERS replaces
+#   MEDIA_HANDLE_USE (VIR-124). REQUIRES MIGRATION 38.
+versionMessageWorker: &vmessageworker v0.1.34
 versionMediaProxy: &vmediaproxy v0.0.1
 # One-shot, not a service: the Phase 1.5 messages backfill
 # (planning/backfill-in-cluster-job.md). Kept here anyway so its image is
