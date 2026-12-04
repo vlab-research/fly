@@ -2,8 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"time"
 
 	"github.com/caarlos0/env/v6"
@@ -14,9 +15,10 @@ import (
 type Config struct {
 	Db               string        `env:"CHATBASE_DATABASE,required"`
 	User             string        `env:"CHATBASE_USER,required"`
-	Password         string        `env:"CHATBASE_PASSWORD,required"`
+	Password         string        `env:"CHATBASE_PASSWORD"`
 	Host             string        `env:"CHATBASE_HOST,required"`
 	Port             string        `env:"CHATBASE_PORT,required"`
+	SSLMode          string        `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 	KafkaBrokers     string        `env:"KAFKA_BROKERS,required"`
 	KafkaPollTimeout time.Duration `env:"KAFKA_POLL_TIMEOUT,required"`
 	Topic            string        `env:"KAFKA_TOPIC,required"`
@@ -44,8 +46,23 @@ func handle(err error) {
 	}
 }
 
+func buildDSN(user, password, host, port, db, sslmode string) string {
+	u := &url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/" + db,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode)
+	return u.String()
+}
+
 func getPool(cfg *Config) *pgxpool.Pool {
-	conString := fmt.Sprintf("postgresql://%s@%s:%s/%s?sslmode=disable", cfg.User, cfg.Host, cfg.Port, cfg.Db)
+	conString := buildDSN(cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Db, cfg.SSLMode)
 	config, err := pgxpool.ParseConfig(conString)
 	handle(err)
 
