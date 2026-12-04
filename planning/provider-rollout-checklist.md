@@ -153,6 +153,16 @@ waits on it.** Deployed on the user's go-ahead, before UAT sign-off.
   and `media_providers=360dialog=link,meta=handle+link,turn=handle`. Through
   the ingress (curl `--resolve` to the cluster IP), POST `/turn/x` and
   `/360dialog/x` answer 401 and `/webhooks` answers 404.
+- Live traffic, first ~12 min against the hour before (message-worker logs):
+  Messenger only (no WhatsApp sends in either window), no `AccountError`,
+  `provider_not_supported`, `credential_rejected` or handover errors, Meta
+  media still sent by `attachment_id`, no restarts. Final failures on the
+  running `recontact_button_restart` campaign (page 111108121363615) rose from
+  about 6% to about 20%, all Graph 551/1893047 "Recipient Not Available". Not a
+  regression: request bodies are the same shape, failing commands made the
+  same ~15 budget-bound attempts, 70 of the 122 users who failed had already
+  failed before the deploy, and none had succeeded before. The new failures
+  per 10 minutes (about 50) match the earlier rate (about 40).
 - **DNS gap.** `fly-providers.vlab.digital` has no record at the
   authoritative servers (NOERROR with no answer; only `staging.fly-providers`
   exists). So `fly-providers-cert` stays not Ready: cert-manager's HTTP-01
