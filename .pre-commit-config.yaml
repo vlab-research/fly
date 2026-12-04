@@ -1,0 +1,9 @@
+# Blocks a commit that adds a secret. This repository is PUBLIC.
+# One-time setup per clone:  pipx install pre-commit && pre-commit install
+# Rules live in .gitleaks.toml; reviewed non-secrets in .gitleaksignore.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.29.1
+    hooks:
+      - id: gitleaks
+        args: ["--config", ".gitleaks.toml"]

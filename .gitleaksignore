@@ -1,0 +1,14 @@
+# Reviewed 2026-12-04: placeholders, test fixtures and prose, not secrets. One fingerprint per finding;
+# add one here only after checking the value is not a real credential.
+facebot/README.md:dingconnect-api-key:40
+planning/dingconnect-api-findings.md:curl-auth-header:374
+planning/dingconnect-api-findings.md:curl-auth-header:391
+planning/dingconnect-api-findings.md:generic-api-key:401
+planning/dingconnect-api-findings.md:curl-auth-header:413
+planning/dingconnect-api-findings.md:curl-auth-header:458
+planning/dingconnect-api-findings.md:curl-auth-header:497
+planning/dingconnect-api-findings.md:curl-auth-header:524
+planning/dingconnect-credentials-plan.md:generic-api-key:294
+planning/error-message-ui-findings.md:dingconnect-api-key:418
+planning/exporter-integration-test-plan.md:generic-api-key:587
+planning/multi-platform-phase3-execution.md:generic-api-key:461

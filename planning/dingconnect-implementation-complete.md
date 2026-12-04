@@ -198,7 +198,7 @@ $ go build -o dinersclub .
 ### DingConnect API Key
 - **Source**: `DINGCONNECT_API_KEY` environment variable
 - **File**: `.env` or `.env-ding` (loaded separately for security)
-- **Current Value** (in `.env-ding`): `FtzZtnTRhBe5l4KYxRxK2r`
+- **Current Value** (in `.env-ding`): `<REDACTED: leaked here, rotated 2026-12-04; never paste a key into a doc>`
 - **Validation**: Required at provider creation (constructor fails if missing)
 
 ### Provider Enablement

@@ -1,6 +1,6 @@
 auth:
   rootUser: admin
-  rootPassword: "4f01f399-179f-43e4-aec4-b6d59d07d026"
+  rootPassword: "CHANGE-ME-local-dev-only"
 defaultBuckets: "fly"
 ingress:
   enabled: true
