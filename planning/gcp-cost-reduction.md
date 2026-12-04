@@ -149,6 +149,12 @@ Before 2027-09-22: finish the memory and CPU work and settle the next shape.
 At 2027-09-22: change the node pool, then buy a new commitment (1-year is the
 safer term) sized to the new floor, or none.
 
+**Check renewal before 2027-08.** The console shows no auto-renew setting for
+this commitment (2026-12-04). Resource-based commitments have an opt-in
+auto-renew; Flexible ones are not known to renew, but confirm it on the
+commitment's detail page or with Cloud Billing support well before the end
+date, so it cannot roll over at today's size.
+
 ## The road from here
 
 Monthly, after credits, steady state. Temporary costs (soft-deleted backups,
