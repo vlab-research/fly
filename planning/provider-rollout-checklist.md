@@ -31,6 +31,11 @@ Infrastructure as Code").
 
 ## 1. Staging (`vstag`)
 
+**Status (2026-12-03): steps 1–7 done.** hermes v0.0.8, message-worker v0.1.34,
+dashboard v0.0.87 (tags on 4f99dafc, PR #256), helm revision 138. Migration 38
+VERIFY returned `meta | 3`. Smoke checks passed; the Meta survey check is left
+to UAT (S5).
+
 1. **DNS.** In the Netlify DNS zone for `vlab.digital`, add a CNAME from
    `staging.fly-providers` to `vlab-cluster.vlab.digital`
    (`documentation/staging.md` § DNS). Check it with `dig +short staging.fly-providers.vlab.digital`.
@@ -50,8 +55,11 @@ Infrastructure as Code").
    ingress host are already in the file.
 5. **Apply.** Render first with `helm template gbv vlab -f values/staging.yaml`,
    then run `helm upgrade gbv vlab -f values/staging.yaml -n vstag` from
-   `devops/`, then `helm upgrade --install sql-exporter devops/sql-exporter -n monitoring`
-   (its `media_health` query now reads `provider`).
+   `devops/`. **Do not upgrade `sql-exporter` here.** It has one install, in
+   `monitoring`, and its DSN points at the **vprod** database
+   (`devops/sql-exporter/values.yaml`). Its `media_health` query reads
+   `media_handle.provider`, so upgrading it before production has migration 38
+   would break media-health metrics. It belongs to §3 step 6.
 6. **Restart.** Run `kubectl rollout restart deployment/gbv-hermes deployment/gbv-dashboard deployment/gbv-message-worker -n vstag`,
    because pods do not reload secrets.
 7. **Smoke checks** (read-only):
@@ -63,8 +71,9 @@ Infrastructure as Code").
    - `https://staging.fly-providers.vlab.digital/webhooks` returns 404. That
      host serves only `/turn` and `/360dialog`.
    - The certificate `staging-fly-providers-cert` is `Ready`.
-   - Existing Messenger and Meta WhatsApp test surveys still complete. Run the
-     testrunner smoke (`facebot/testrunner/README.md`, cluster mode).
+   - Existing Messenger and Meta WhatsApp test surveys still complete. The
+     testrunner's cluster mode (`./dev.sh`) targets the dev kind cluster, not
+     `vstag`, so on staging run a real test survey on a Meta number instead.
 
 ## 2. UAT on staging
 
@@ -141,8 +150,10 @@ Do this only after UAT sign-off. Same order as staging:
    UAT-tested tags **in the same commit** as the provider values (hazard 2).
    If UAT changed `mediaProviders`, carry that change over too.
 6. **Apply.** Run `helm template` to check, then
-   `helm upgrade gbv vlab -f values/production.yaml -n vprod`, then the
-   `sql-exporter` upgrade.
+   `helm upgrade gbv vlab -f values/production.yaml -n vprod`, then
+   `helm upgrade --install sql-exporter devops/sql-exporter -n monitoring`.
+   This is the only place it runs: the exporter reads vprod's database, so it
+   must come after step 3's migration.
 7. **Restart.** Run `kubectl rollout restart deployment/gbv-hermes deployment/gbv-dashboard deployment/gbv-message-worker -n vprod`.
 8. Run the smoke checks from 1.7 against `fly-providers.vlab.digital`.
 9. Connect the production Turn and 360dialog numbers (C1–C3), then run one
