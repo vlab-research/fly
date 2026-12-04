@@ -758,7 +758,7 @@ in `devops/backfill-logs/sentinel-vprod/`.
 | P1b (dry) | `prod-gate-1b` | #266 · 706 | 12:46:47 → 13:13:13 (26 min) | null_found **54,960** · derived **0** · inferred_single_account **54,477** · ambiguous **437** · no_other_account **46** · bad_json **16** · sentinel 483. Shapes equal P1's. **Exactly the §5.4 census** | 1.31 / 2.61 / 12.79 s |
 | P3 (live) | `prod-live-1` | #267 · 707 | 13:14:26 → 13:41:59 (28 min) | **written 54,960**, with the same split as P1b: 54,477 got the user's only account and 483 got `''` | 1.39 / 2.64 / 9.08 s |
 | P4 (dry) | `prod-gate-2` | #268 · 708 | 13:43:12 → 14:06:38 (23 min) | **null_found 0**, with every count 0. No NULL `account_id` remains, so no producer wrote a NULL during the run | 1.21 / 2.21 / 9.52 s |
-| P6 disarm | — | this PR · 709 | — | `enabled: false`. The Job is pruned | — |
+| P6 disarm | — | #269 · 709 | — | `enabled: false`. The Job is pruned | — |
 
 P3 and P1b agree row for row, as `devops/backfill/README.md`
 predicts when `derived` is 0. A gate dry run costs about the same whether or
