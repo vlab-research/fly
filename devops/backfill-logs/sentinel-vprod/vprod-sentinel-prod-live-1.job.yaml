@@ -1,0 +1,86 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    meta.helm.sh/release-name: gbv
+    meta.helm.sh/release-namespace: vprod
+  creationTimestamp: "2026-12-04T13:14:26Z"
+  generation: 1
+  labels:
+    app.kubernetes.io/instance: gbv
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: messages-sentinel
+  name: gbv-messages-sentinel-prod-live-1
+  namespace: vprod
+  resourceVersion: "1796391719542319018"
+  uid: dcb4bb7c-cc2a-4b93-aacc-744073fc7b2e
+spec:
+  backoffLimit: 3
+  completionMode: NonIndexed
+  completions: 1
+  manualSelector: false
+  parallelism: 1
+  podReplacementPolicy: TerminatingOrFailed
+  selector:
+    matchLabels:
+      batch.kubernetes.io/controller-uid: dcb4bb7c-cc2a-4b93-aacc-744073fc7b2e
+  suspend: false
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: gbv
+        app.kubernetes.io/name: messages-sentinel
+        batch.kubernetes.io/controller-uid: dcb4bb7c-cc2a-4b93-aacc-744073fc7b2e
+        batch.kubernetes.io/job-name: gbv-messages-sentinel-prod-live-1
+        controller-uid: dcb4bb7c-cc2a-4b93-aacc-744073fc7b2e
+        job-name: gbv-messages-sentinel-prod-live-1
+    spec:
+      containers:
+      - args:
+        - --sql-dir=/app/sql
+        - --yes
+        - --mode=sentinel
+        - --slices=1024
+        - --write-batch=100
+        - --as-of=-30s
+        - --statement-timeout=10m
+        - --cursor-key=prod-live-1
+        env:
+        - name: BACKFILL_DSN
+          value: postgres://root@gbv-cockroachdb-public:26257/chatroach?sslmode=disable
+        image: ghcr.io/vlab-research/backfill:v0.3.0
+        imagePullPolicy: IfNotPresent
+        name: messages-sentinel
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+      dnsPolicy: ClusterFirst
+      restartPolicy: Never
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+status:
+  completionTime: "2026-12-04T13:41:59Z"
+  conditions:
+  - lastProbeTime: "2026-12-04T13:41:59Z"
+    lastTransitionTime: "2026-12-04T13:41:59Z"
+    message: Reached expected number of succeeded pods
+    reason: CompletionsReached
+    status: "True"
+    type: SuccessCriteriaMet
+  - lastProbeTime: "2026-12-04T13:41:59Z"
+    lastTransitionTime: "2026-12-04T13:41:59Z"
+    message: Reached expected number of succeeded pods
+    reason: CompletionsReached
+    status: "True"
+    type: Complete
+  ready: 0
+  startTime: "2026-12-04T13:14:26Z"
+  succeeded: 1
+  terminating: 0
+  uncountedTerminatedPods: {}
