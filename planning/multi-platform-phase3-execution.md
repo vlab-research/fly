@@ -602,6 +602,145 @@ dominate. The writes are 54,960 rows in ~550 UPDATEs of 100 rows each, about
 4. **P5** (migration 39). This one is gated on scribble v0.0.35 having been
    live in vprod for 24 h, which it reaches at 2026-12-04 15:55 UTC.
 
+### 5.4 NULL-row census (2026-12-04)
+
+Every one of the 54,960 NULL rows was found and classified, not a sample. The
+read was read-only, `AS OF SYSTEM TIME '-30s'`, and seek-only on `messages`; the
+method is at the end. All 54,960 have `platform` NULL. The row count and the
+shape counts both equal P1's.
+
+**Verdict: 0 platform mismatches.** Every inferred account is a Messenger page,
+and no NULL-row user has any WhatsApp account. However, the 4-slice sample
+behind D5 (revised) found that every user had exactly one account. The full
+census finds 284 users with two, so 437 rows get `''` as `ambiguous`.
+
+**Outcome under PR #261's rule** (what the re-run P1 should report):
+
+| outcome | users | rows |
+|---|---|---|
+| derived | 0 | 0 |
+| `inferred_single_account` | 37,676 | **54,477** |
+| `ambiguous` (2 accounts) | 284 | **437** |
+| `no_other_account` | 6 | **46** |
+| **total** | **37,966** | **54,960** |
+
+**What the rows are, by shape**
+
+| shape | rows | users | first → last | content | outcome |
+|---|---|---|---|---|---|
+| `synthetic` `external` `linksniffer:click` | 54,823 | 37,949 | 2021-08-06 → 2026-08-17 | `{event:{type:external, value:{type:"linksniffer:click", url}}, page:"", source, timestamp, user}`, ~210 B. `page` is `""` in every row. There is no `form` and no `platform`. URL hosts: scribd.com 23,948, cov19reg.phd.iq 12,669, covax.moph.gov.lb 11,933, vaccinare-covid.gov.ro 3,216, bit.ly 2,946, typeform 50, other or malformed 61 | inferred 54,417 · ambiguous 367 · none 39 |
+| `synthetic` `external` `moviehouse:{seeked,play,pause,ended}` | 95 (58/22/12/3) | 8 | 2020-02-13 → 2022-09-18 | `{data, event:{type:external, value:{id,type}}, source, …}`. `page` is absent in 87 rows and `""` in 8 | ambiguous 70 · inferred 23 · none 2 |
+| `message_worker` `message_sent` | 21 | 4 | 2026-06-28 19:54 → 20:09 | `{conversation_id, event_id, payload, platform, source, timestamp, type, user_id}`. `platform` is a string-encoded `{"account_id": …, "type": "messenger"}`, which the backfill rule does not read | inferred 21 |
+| `<invalid-json>` | 16 | 8 | 2026-07-11 07:57 → 21:20 | One pair per user. The first is a `synthetic` `machine_report` with `page` 101435865704727 and an inner `platform: messenger`. The second is its Messenger echo, with `sender.id` 101435865704727. Bad `\'` escapes in the message text make the JSON invalid | inferred 16 |
+| `synthetic` `machine_report` | 5 | 2 | 2026-08-05 → 2026-08-17 | no `page`; `value` is `{error, newState, publish, …}` | none 5 |
+
+**Dates** (`timestamp`, all shapes; min 2020-02-13, max 2026-08-17):
+
+| year | rows | by month |
+|---|---|---|
+| 2020 | 8 | 02: 8 (moviehouse) |
+| 2021 | 27,109 | 08: 3,734 · 09: 11,771 · 10: 4,685 · 11: 3,154 · 12: 3,765 |
+| 2022 | 27,685 | 01: 276 · 02: 132 · 03: 72 · 04: 244 · 05: 444 · 06: 2,460 · **07: 23,965** · 08: 56 · 09: 6 · 10: 3 · 11: 5 · 12: 22 |
+| 2023 | 30 | 01: 1 · 02: 4 · 03: 5 · 04: 9 · 05: 2 · 07: 4 · 08: 2 · 10: 1 · 12: 2 |
+| 2024 | 68 | 02: 2 · 04: 63 · 07: 1 · 08: 1 · 09: 1 |
+| 2025 | 14 | 02: 3 · 12: 11 |
+| 2026 | 46 | 06: 21 (`message_sent`) · 07: 16 (invalid JSON) · 08: 9 (5 `machine_report`, 4 linksniffer) |
+
+99.7% of the rows are 2021–22 linksniffer clicks. The 46 rows from 2026 are
+the three newer shapes plus 4 linksniffer clicks from test userids.
+
+**Inferred accounts.** There are 11. Every one is `entity = 'facebook_page'` in
+`credentials`. A sample of each account's rows (40 users per account) shows
+`messages.platform` as only `messenger` or NULL, never `whatsapp`.
+
+| account | page | rows | users | the NULL rows' evidence |
+|---|---|---|---|---|
+| 105246245358509 | Nineveh TV | 23,962 | 18,688 | scribd.com clicks (23,944) |
+| 108799718170394 | vaccination study, Iraq | 12,336 | 8,414 | cov19reg.phd.iq (12,333) |
+| 102096262181249 | vaccination study, Lebanon | 11,936 | 7,310 | covax.moph.gov.lb (11,933) |
+| 110760784778452 | perception study, Romania | 3,216 | 2,068 | vaccinare-covid.gov.ro (all) |
+| 108855965065280 | Africa Health Study | 2,889 | 1,159 | bit.ly |
+| 104662068658429 | (Arabic-named page) | 46 | 13 | bit.ly |
+| 1855355231229529 | Virtual Lab | 30 | 5 | `message_sent` naming this account (12), moviehouse 8, typeform 10 |
+| 106964348279583 | World Bank Surveys | 26 | 4 | typeform |
+| 101435865704727 | Our World In Surveys | 22 | 9 | `message_sent` / `machine_report` naming this account (all 22) |
+| 107875348595095 | (Arabic-named page) | 11 | 4 | bit.ly |
+| 758018254333043 | Global Health Hub | 3 | 2 | `message_sent` naming this account (all 3) |
+
+The countries line up, which supports the inference: each national
+registration-site URL lands on that country's study page. The one exception is a
+single cov19reg.phd.iq click inferred onto the Lebanon page. Each inferred user
+has exactly one `states` row, and it is on the inferred account. That row's
+`platform` is NULL for 37,663 users and `messenger` for 13. None is `whatsapp`.
+
+**Mismatch count: 0.**
+
+| check | rows | mismatches |
+|---|---|---|
+| row `platform` vs the inferred account's platform | 54,477 | 0: every row's `platform` is NULL, and every inferred account is Messenger |
+| event-implied platform vs the inferred account | 37 rows that name an account and platform (21 `message_sent`, 16 invalid JSON) | 0: all say `messenger`, with **the same account** the lookup infers |
+| linksniffer / moviehouse | 54,440 | 0 possible: the event carries no platform, and `page` is `""` or absent. The secondary evidence (URL country, the user's `states` row) agrees |
+
+**Surprises**
+
+1. **284 users are ambiguous, not 0.**
+   - 283 of them pair the Iraq page 108799718170394 with the Virtual Lab page
+     1855355231229529.
+   - 230 have a `states` row on both pages; 53 have no `states` row on Virtual
+     Lab.
+   - The Virtual Lab rows of these users are synthetic: `machine_report`,
+     `external`, `timeout` and so on. Of the 288 users with any row on that
+     page, only 5 have Messenger rows there.
+   - Their 437 rows get `''` and stop replaying after 3.1 (D5 (a) behaviour).
+     316 of the rows are from 2021 and 102 from 2022.
+2. **A malformed account id exists.** One ambiguous user has
+   `account_id = '105246245358509)'`, with a trailing `)`. It appears in
+   `messages` and in `states` (END, 2022-10), but not in `credentials`. The
+   rule counts it as a second account.
+3. **46 rows belong to junk userids** that are not in `states`, `responses` or
+   `chat_log`. These are scanner, test or broken-link traffic, and all 46 get
+   `''`:
+   - the literal `'null'`: 29 linksniffer clicks, 2022-01 and 2024-04;
+   - `'1'`: 3 rows;
+   - `'1'''`: 5 rows;
+   - `'23456'`: 2 moviehouse rows;
+   - a Log4Shell `${jndi:ldap://…}` probe: 1 row;
+   - one numeric id: 6 rows, 2024–25.
+4. **The 37 rows from 2026 name their account in the content.** In
+   `message_sent` it is the string-encoded `platform.account_id`. In the invalid
+   JSON it is a valid page and echo sender. The backfill rule misses them only
+   because of that encoding or escaping. The inference recovers exactly that
+   account.
+5. **16 inferred users are not dormant.** Their `states.updated` is after
+   2026-09-05. Eight are BLOCKED Nineveh TV users (retry machinery), 7 are Our
+   World In Surveys users, and 1 is a Virtual Lab user updated today. This
+   contradicts §2.3's "none updated in the last 90 days". For these users,
+   inference keeps replay unchanged, where `''` would not.
+6. **linksniffer was still sending `page: ""` recently**: 11 rows in 2025-12,
+   and test users on 2026-08-17. Those rows predate scribble's `''` fallback.
+
+**Method.**
+
+1. P1's log has only per-slice counts, no userids. So the userid set came from
+   all 1,215,142 distinct `states.userid`, read from the narrow
+   `states_auto_index_fk_pageid_ref_facebook_pages` (7 s).
+2. 608 batched statements of the form
+   `userid IN (2,000 ids) AND account_id IS NULL` ran on
+   `messages_userid_account_timestamp_idx`. EXPLAIN shows one tight
+   `/userid/NULL` span per id. They took ~1.4 s each and found 54,914 rows.
+3. The other 46 came from a gap scan. Checking the userids that are only in
+   `responses` or `chat_log` found no NULL rows. The scan then made one
+   `ORDER BY userid LIMIT 1` seek between each pair of consecutive known
+   userids. EXPLAIN ANALYZE showed 1 KV row read per seek. It repeated until no
+   gap held a new userid, which took 3 rounds and found 7,394 userids that are
+   not in `states`, `responses` or `chat_log`.
+4. Row fields came from JSON extracts only, never the message text. Accounts
+   came from PR #261's own round lookup (`account_id > $prev ORDER BY account_id
+   LIMIT 1`, 2 rounds). Platforms came from `credentials` plus the 40-user
+   sample per account.
+5. The totals reconcile: 54,960 rows, the same as P1, and the per-shape counts
+   equal P1's.
+
 ---
 
 ## 6. What this changes in the other docs

@@ -329,9 +329,12 @@ plan that chose it would scan the whole table once per slice.
 
 ### The account lookup
 
-Why infer at all: every production user sampled with NULL rows (mostly 2021–22
-linksniffer clicks with `page: ""`) has exactly one other account, and
-`chatbase.get()` already replays NULL rows into that user's conversations. The
+Why infer at all: nearly every production user with NULL rows (mostly 2021–22
+linksniffer clicks with `page: ""`) has exactly one other account. The full
+vprod census found 37,676 users with one account, 284 with two and 6 with none,
+and every inferred account is a Messenger page
+(`planning/multi-platform-phase3-execution.md` §5.4). `chatbase.get()` already
+replays NULL rows into that user's conversations. The
 single account is the true value, and writing it keeps replay unchanged after
 3.1 drops `OR account_id IS NULL`. Two or more accounts would be a guess, so
 those rows get `''`.
