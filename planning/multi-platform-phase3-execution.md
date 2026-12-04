@@ -410,7 +410,7 @@ the exit code.
 | 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
 | 3 | **Rehearse on vstag** (8,791 NULLs) — **DONE 2026-12-03, passed (§5.2)**: dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
 | 4 | **vprod dry run = REMOVAL GATE**, exact — **DONE 2026-12-03: 54,960 NULL, derived 0 (§5.3)** | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
-| 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0; D5's `inferred_single_account` / `no_other_account` / `ambiguous` split, which needs a dry run on the image that has it) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. Every row it fills is one the rule derives no account for, so it can be found again and reverted to NULL if ever required (see §5.1 Rollback) | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
+| 5 | **vprod sentinel run** — **DONE 2026-12-04: 54,960 written, then 0 NULL (§5.5)** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0; D5's `inferred_single_account` / `no_other_account` / `ambiguous` split, which needs a dry run on the image that has it) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. Every row it fills is one the rule derives no account for, so it can be found again and reverted to NULL if ever required (see §5.1 Rollback) | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
 | 6 | **3.2 migration** `ALTER TABLE chatroach.messages ALTER COLUMN account_id SET NOT NULL` | new `devops/migrations/39-*.sql`, applied by `kubectl exec` | step 5 verified; step 1 live in vprod ≥ 24 h; no other schema job on `messages` | `SHOW JOBS` (match a short prefix; descriptions truncate at 69 chars); `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL`; scribble-messages restarts flat | `ALTER ... DROP NOT NULL` (fast job) | off-peak; **~25–60 min** validation scan (est. from the 24.5 min full stats scan). A `23502` failure is safe: the column stays nullable |
 | 7 | Disarm the Job | `messagesSentinel.enabled: false`, `helm upgrade` | logs captured | Job `NotFound` | — | minutes |
 | 8 | **3.1** replybot release (§4.3) | replybot tag bump, staging → production | step 6 done (NOT NULL is the gate); vstag soak 24 h | replay p50/p99 unchanged; `EXPLAIN` of `get()` shows one span `/userid/acct`; no `HISTORY_LIMIT` / empty-replay spikes | previous replybot tag | business hours; ~1 day incl. soak |
@@ -590,17 +590,16 @@ that call because P1 only reads. It ran under key `prod-gate-1`, image
 dominate. The writes are 54,960 rows in ~550 UPDATEs of 100 rows each, about
 54 per slice.
 
-**Next, not yet started:**
-0. **D5 was revised after this run** (§3). Tag and publish the backfill image
-   with the account lookup, then re-run P1 under a new key: its summary is the
-   `inferred_single_account` / `no_other_account` / `ambiguous` split the
-   review needs. The expectation from the 4-slice sample is nearly all
-   `inferred_single_account`.
-1. **A human reviews these numbers** (runbook §5.1, "review").
-2. **P3** (live run, key `prod-sentinel-1`).
-3. **P4** (dry run, key `prod-gate-2`, must read 0).
-4. **P5** (migration 39). This one is gated on scribble v0.0.35 having been
-   live in vprod for 24 h, which it reaches at 2026-12-04 15:55 UTC.
+**Next** (steps 0–3 are done; see §5.5):
+0. ~~Re-run P1 on the image with the D5 (revised) lookup.~~ **Done** as
+   `prod-gate-1b` on `backfill-v0.3.0`; it matched the §5.4 census exactly.
+1. ~~A human reviews these numbers.~~ The census (§5.4) was the review. The
+   re-run P1 had to match it before P3 could start, and it did.
+2. ~~**P3**~~ **Done**, under key `prod-live-1` rather than `prod-sentinel-1`.
+3. ~~**P4**~~ **Done**, key `prod-gate-2`: `null_found` 0.
+4. **P5** (migration 39). **Not run; still in `devops/migrations/gated/`.**
+   Its time gate is scribble v0.0.35 having been live in vprod for 24 h,
+   which it reaches at 2026-12-04 15:55 UTC. It is to be scheduled separately.
 
 ### 5.4 NULL-row census (2026-12-04)
 
@@ -740,6 +739,66 @@ has exactly one `states` row, and it is on the inferred account. That row's
    sample per account.
 5. The totals reconcile: 54,960 rows, the same as P1, and the per-shape counts
    equal P1's.
+
+### 5.5 Production P1b, P3 and P4, 2026-12-04: PASSED, 0 NULL rows left
+
+All three ran in one afternoon on image `backfill-v0.3.0` (#261, with the D5
+(revised) account lookup), not off-peak. P1b and P4 only read. P3 wrote 54,960
+rows, at most 100 per UPDATE, which §5.3 sized at about 0.1 GB cluster-wide.
+
+Each step followed the same sequence: a values-only PR, merge, then
+`helm upgrade`. Before each upgrade, `--dry-run=server` from a fresh
+`origin/main` was diffed against `helm get manifest`. Every diff showed only
+the sentinel Job: its name, `--dry-run` and the cursor key. On the first step
+it also showed the image tag. Logs, Job YAML and `describe` for each key are
+in `devops/backfill-logs/sentinel-vprod/`.
+
+| step | key | PR · helm rev | window (UTC) | result | per slice (median / p95 / max) |
+|---|---|---|---|---|---|
+| P1b (dry) | `prod-gate-1b` | #266 · 706 | 12:46:47 → 13:13:13 (26 min) | null_found **54,960** · derived **0** · inferred_single_account **54,477** · ambiguous **437** · no_other_account **46** · bad_json **16** · sentinel 483. Shapes equal P1's. **Exactly the §5.4 census** | 1.31 / 2.61 / 12.79 s |
+| P3 (live) | `prod-live-1` | #267 · 707 | 13:14:26 → 13:41:59 (28 min) | **written 54,960**, with the same split as P1b: 54,477 got the user's only account and 483 got `''` | 1.39 / 2.64 / 9.08 s |
+| P4 (dry) | `prod-gate-2` | #268 · 708 | 13:43:12 → 14:06:38 (23 min) | **null_found 0**, with every count 0. No NULL `account_id` remains, so no producer wrote a NULL during the run | 1.21 / 2.21 / 9.52 s |
+| P6 disarm | — | #269 · 709 | — | `enabled: false`. The Job is pruned | — |
+
+P3 and P1b agree row for row, as `devops/backfill/README.md`
+predicts when `derived` is 0. A gate dry run costs about the same whether or
+not it finds NULLs: reads dominate.
+
+**Production impact: none observed.** Health was checked every 5 min through
+all three runs:
+
+- Under-replicated and unavailable ranges stayed at 0/0.
+- CRDB, scribble-* and replybot had 0 restarts.
+- The live Job logged no `error`, `fail` or `panic` lines.
+- In the 35 min after P3, `scribble-messages` and `replybot` logged no
+  `23502`, not-null, `MESSAGES_ACCOUNT_MISSING`, fatal, panic or `40001`
+  lines.
+- Kafka max lag over each 5 min window stayed within the hour-before baseline
+  (scribble-messages 127, scribble-states 136, replybot 6): at most 129, 128
+  and 4.
+- CRDB CPU was 0.3–1.5 cores per pod, with one pod at a time running hotter.
+  The single peak was 2.3 of 4 cores on gbv-cockroachdb-3 at the end of P1b.
+- Free disk did not move: 126–134 GB per node, before and after.
+
+**What is now true on vprod:**
+
+- `messages.account_id` has no NULL rows.
+- 483 rows hold `''`: 437 ambiguous rows (284 users, 283 of them on the
+  Iraq + Virtual Lab pair) and 46 rows with no other account (junk userids,
+  §5.4 surprise 3).
+- 54,477 rows hold the user's only account.
+- Both sets can be found again; see §5.1 Rollback.
+
+**Migration 39 has not been applied.** It stays in
+`devops/migrations/gated/`, to be scheduled separately. Its gates are now:
+
+- the NOT NULL precondition (0 NULL rows), met by P4;
+- scribble v0.0.35 having been live in vprod for at least 24 h, met from
+  2026-12-04 15:55 UTC.
+
+Re-check P4 before applying it if any producer has changed since. The
+constraint has still never been exercised by a real insert (§5.2, change 2),
+so watch `scribble-messages` for an hour after applying it.
 
 ---
 
