@@ -28,18 +28,20 @@ Browser ─► grafana.vlab.digital (nginx ingress, TLS via cert-manager)
  Grafana ──[auth.google]──► accounts.google.com  ("Sign in with Google")
    │   allowlist enforced by role_attribute_path + role_attribute_strict
    ├─► Prometheus  http://prometheus-kube-prometheus-prometheus.monitoring:9090/
-   ├─► Loki        http://loki:3100
-   └─► PostgreSQL  gbv-cockroachdb-public.vprod.svc.cluster.local:26257  (CockroachDB)
+   └─► Loki        http://loki:3100
 ```
 
 `Prometheus` and `Loki` are **provisioned as code**, both from the `grafana:`
 key of `devops/prometheus/values.yaml` (see "Datasource provisioning" below).
-`PostgreSQL` exists **only in Grafana's database** — it was added by hand years
-ago and nothing in the repo declares it. It points at **prod CockroachDB** and is
-what the older study dashboards (`form-status`, `campaign-optimization`,
-`responses-over-time`) query. Grafana rewrote the Postgres datasource backend
-after 7.x, so include a Cockroach-backed dashboard in the post-upgrade
-spot-check, not just a Prometheus one.
+Those two are the only datasources. Grafana has **no direct connection to
+CockroachDB**: database-derived metrics reach it through `sql_exporter` →
+Prometheus (`devops/sql-exporter`). The older study dashboards (Form Status,
+Campaign Optimization, Responses Over Time, Response Share Over Time) were
+written against a hand-added `PostgreSQL` datasource that no longer exists, so
+their panels show "datasource not found". Rebuild them on `sql_exporter`
+metrics rather than re-adding a database credential to Grafana. Any datasource
+added by hand in the UI is also a standing credential that nothing in the repo
+records; declare new ones under `grafana.additionalDataSources` instead.
 
 **Deliberately different from Karma.** Karma (`devops/karma/`) has no auth of its
 own, so it sits behind oauth2-proxy in nginx `auth_request` mode, needs two
