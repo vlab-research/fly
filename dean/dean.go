@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -44,9 +46,10 @@ func handle(err error) {
 type Config struct {
 	Db                 string        `env:"CHATBASE_DATABASE,required"`
 	User               string        `env:"CHATBASE_USER,required"`
-	Password           string        `env:"CHATBASE_PASSWORD,required"`
+	Password           string        `env:"CHATBASE_PASSWORD"`
 	Host               string        `env:"CHATBASE_HOST,required"`
 	Port               string        `env:"CHATBASE_PORT,required"`
+	SSLMode            string        `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 	Botserver          string        `env:"BOTSERVER_URL,required"`
 	Codes              []string      `env:"DEAN_FB_CODES,required" envSeparator:","`
 	ErrorTags          []string      `env:"DEAN_ERROR_TAGS,required" envSeparator:","`
@@ -142,8 +145,23 @@ func process(cfg *Config, ch <-chan *ExternalEvent) {
 	log.Printf("Dean successfully sent %v new events", counter)
 }
 
+func buildDSN(user, password, host, port, db, sslmode string) string {
+	u := &url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/" + db,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode)
+	return u.String()
+}
+
 func getConn(cfg *Config) *pgxpool.Pool {
-	conString := fmt.Sprintf("postgresql://%s@%s:%s/%s?sslmode=disable", cfg.User, cfg.Host, cfg.Port, cfg.Db)
+	conString := buildDSN(cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Db, cfg.SSLMode)
 	config, err := pgxpool.ParseConfig(conString)
 	handle(err)
 
