@@ -72,7 +72,7 @@ In deployment scenarios:
 **Security**: Added to `.gitignore` — must never be committed
 
 ```
-DINGCONNECT_API_KEY=FtzZtnTRhBe5l4KYxRxK2r
+DINGCONNECT_API_KEY=<REDACTED: leaked here, rotated 2026-12-04; never paste a key into a doc>
 ```
 
 ### 2. `/home/nandan/Documents/vlab-research/fly/dinersclub/.env`
@@ -166,7 +166,7 @@ export $(cat .env-local | grep -v '^#' | xargs)  # personal overrides
 
 ## Security Considerations
 
-1. **`.env-ding` must never be committed** - Contains API key `FtzZtnTRhBe5l4KYxRxK2r`
+1. **`.env-ding` must never be committed** - Contains API key `<REDACTED: leaked here, rotated 2026-12-04; never paste a key into a doc>`
    - Gitignore rule prevents accidental commits
    - Should be managed via: secrets manager, environment variables in CI/CD, or secure file sharing
 

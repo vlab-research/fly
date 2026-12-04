@@ -790,7 +790,7 @@ Browser                  Dashboard-Server         Kafka          Exporter       
 
 **Local development** (`/home/nandan/Documents/vlab-research/fly/devops/values/integrations/minio.yaml`):
 - Default bucket: `fly`
-- Root user: `admin`, password: `4f01f399-179f-43e4-aec4-b6d59d07d026`
+- Root user: `admin`, password: `<REDACTED: see devops/values/integrations/minio.yaml>`
 - Console hostname: `minio.fly.local`
 
 **Production exporter config** (`/home/nandan/Documents/vlab-research/fly/devops/values/production.yaml`, lines 595-613):
