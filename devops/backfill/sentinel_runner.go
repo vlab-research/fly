@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v4/pgxpool"
@@ -27,12 +28,18 @@ type SentinelRunner struct {
 	Log        func(string)
 	Sink       SentinelSink
 
-	// derivedLogged caps the per-row log of derived rows, which are expected to
-	// be zero and are listed so a human can inspect them.
-	derivedLogged int
+	// notableLogged caps, per outcome, the per-row log of rows that are not a
+	// plain inference. They are expected to be few and are listed so a human can
+	// inspect them.
+	notableLogged map[Outcome]int
 }
 
-const maxDerivedLogged = 200
+const (
+	maxNotableLogged = 200
+	// lookupBatch is the users per account-lookup statement: one UNION ALL
+	// branch, and two placeholders, each.
+	lookupBatch = 100
+)
 
 // Run processes slices from p.NextSlice until the keyspace ends or maxSlices
 // slices have been done in this process (0 = no limit). It returns the progress
@@ -53,8 +60,13 @@ func (r *SentinelRunner) Run(ctx context.Context, p SentinelProgress, maxSlices 
 			return p, fmt.Errorf("reading slice %d %s: %w", s.Index, s, err)
 		}
 
-		plan := PlanSlice(rows)
-		r.logDerived(s, plan.Derived)
+		accounts, err := r.userAccounts(ctx, UsersToLookUp(rows))
+		if err != nil {
+			return p, fmt.Errorf("looking up accounts for slice %d %s: %w", s.Index, s, err)
+		}
+
+		plan := PlanSlice(rows, accounts)
+		r.logNotable(s, plan.Notable)
 
 		if !r.DryRun {
 			for _, chunk := range Chunk(plan.Writes, r.WriteBatch) {
@@ -73,9 +85,9 @@ func (r *SentinelRunner) Run(ctx context.Context, p SentinelProgress, maxSlices 
 		r.save(ctx, p)
 
 		t := plan.Tally
-		r.logf("slice %d/%d %s null=%d derived=%d no_account=%d bad_json=%d written=%d | total null=%d derived=%d written=%d | %.2fs",
-			s.Index+1, r.Slices, s, t.NullFound, t.Derived, t.NoAccount, t.BadJSON, t.Written,
-			p.Totals.NullFound, p.Totals.Derived, p.Totals.Written, time.Since(started).Seconds())
+		r.logf("slice %d/%d %s null=%d derived=%d inferred=%d no_other_account=%d ambiguous=%d bad_json=%d written=%d | total null=%d derived=%d inferred=%d sentinel=%d written=%d | %.2fs",
+			s.Index+1, r.Slices, s, t.NullFound, t.Derived, t.Inferred, t.NoOtherAccount, t.Ambiguous, t.BadJSON, t.Written,
+			p.Totals.NullFound, p.Totals.Derived, p.Totals.Inferred, p.Totals.Sentinel(), p.Totals.Written, time.Since(started).Seconds())
 		if !r.DryRun && t.Written != t.NullFound {
 			r.logf("NOTE: slice %d wrote %d of %d rows; the rest were filled between the read and the write", s.Index+1, t.Written, t.NullFound)
 		}
@@ -106,6 +118,51 @@ func (r *SentinelRunner) read(ctx context.Context, s Slice) ([]NullRow, error) {
 	return out, rows.Err()
 }
 
+// userAccounts finds every real account each user has in messages. It walks
+// all the users in lockstep, one statement per round per lookupBatch users, and
+// a round only carries the users whose previous round found an account, so the
+// rounds number one more than the most accounts any of them has.
+func (r *SentinelRunner) userAccounts(ctx context.Context, users []string) (map[string][]string, error) {
+	acc := map[string][]string{}
+	open := make([]AccountCursor, len(users))
+	for i, u := range users {
+		open[i] = AccountCursor{UserID: u}
+	}
+
+	for len(open) > 0 {
+		found := map[string]string{}
+		for _, chunk := range Chunk(open, lookupBatch) {
+			if err := r.nextAccounts(ctx, chunk, found); err != nil {
+				return nil, err
+			}
+		}
+		open = AdvanceCursors(acc, open, found)
+	}
+	return acc, nil
+}
+
+func (r *SentinelRunner) nextAccounts(ctx context.Context, cs []AccountCursor, found map[string]string) error {
+	q, args := NextAccountQuery(cs, r.AsOf)
+
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+
+	rows, err := r.Pool.Query(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var u, a string
+		if err := rows.Scan(&u, &a); err != nil {
+			return err
+		}
+		found[u] = a
+	}
+	return rows.Err()
+}
+
 func (r *SentinelRunner) write(ctx context.Context, ws []Write) (int64, error) {
 	q, args := SentinelUpdateQuery(ws)
 
@@ -132,15 +189,20 @@ func (r *SentinelRunner) save(ctx context.Context, p SentinelProgress) {
 	}
 }
 
-func (r *SentinelRunner) logDerived(s Slice, ws []Write) {
-	for _, w := range ws {
-		if r.derivedLogged >= maxDerivedLogged {
-			return
+func (r *SentinelRunner) logNotable(s Slice, ds []Decision) {
+	if r.notableLogged == nil {
+		r.notableLogged = map[Outcome]int{}
+	}
+	for _, d := range ds {
+		o := d.Reason.Outcome
+		if r.notableLogged[o] >= maxNotableLogged {
+			continue
 		}
-		r.derivedLogged++
-		r.logf("DERIVED slice=%d hsh=%d userid=%s account=%s platform=%s", s.Index+1, w.Hsh, w.UserID, w.Account, w.Platform)
-		if r.derivedLogged == maxDerivedLogged {
-			r.logf("DERIVED: %d rows listed, no more will be", maxDerivedLogged)
+		r.notableLogged[o]++
+		r.logf("%s slice=%d hsh=%d userid=%s account=%q platform=%s reason=%s",
+			strings.ToUpper(string(o)), s.Index+1, d.Hsh, d.UserID, d.Account, d.Platform, d.Reason)
+		if r.notableLogged[o] == maxNotableLogged {
+			r.logf("%s: %d rows listed, no more will be", strings.ToUpper(string(o)), maxNotableLogged)
 		}
 	}
 }

@@ -12,9 +12,10 @@ import (
 
 // --mode=sentinel against a real CockroachDB, seeded with fixtureRows(): six rows
 // the rule derives, one synthetic row with no account, one poison row. All of
-// them start NULL, so the derivable six are exactly what D4 is about.
+// them start NULL, so the derivable six are exactly what D4 is about, and the
+// other two have no account to infer from.
 
-const fixtureDerivable, fixtureNoAccount, fixtureBadJSON = 6, 1, 1
+const fixtureDerivable, fixtureNoOtherAccount, fixtureBadJSON = 6, 2, 1
 
 func newSentinel(t *testing.T, pool *pgxpool.Pool, slices int, dryRun bool) *SentinelRunner {
 	t.Helper()
@@ -76,7 +77,7 @@ func TestSentinelDryRunIsTheExactGateAndWritesNothing(t *testing.T) {
 
 	p := runSentinelToEnd(t, newSentinel(t, pool, 16, true))
 
-	want := Tally{NullFound: 8, Derived: fixtureDerivable, NoAccount: fixtureNoAccount, BadJSON: fixtureBadJSON}
+	want := Tally{NullFound: 8, Derived: fixtureDerivable, NoOtherAccount: fixtureNoOtherAccount, BadJSON: fixtureBadJSON}
 	got := p.Totals
 	got.Labels = nil
 	if !reflect.DeepEqual(got, want) {
@@ -172,7 +173,7 @@ func TestTheUpdateLeavesARowFilledSinceTheReadAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	q, args := SentinelUpdateQuery(PlanSlice(rows).Writes)
+	q, args := SentinelUpdateQuery(PlanSlice(rows, nil).Writes)
 	tag, err := pool.Exec(ctx, q, args...)
 	if err != nil {
 		t.Fatal(err)
@@ -196,6 +197,87 @@ func TestAPlatformAlreadyOnTheRowIsKept(t *testing.T) {
 		if v[1] != "kept" {
 			t.Errorf("platform overwritten to %q for %s", v[1], content)
 		}
+	}
+}
+
+// insertWithAccount adds rows that already carry an account_id, which is what
+// the account lookup reads. content is unique per row because hsh is its hash.
+func insertWithAccount(t *testing.T, pool *pgxpool.Pool, userid string, accounts ...string) {
+	t.Helper()
+	for i, a := range accounts {
+		_, err := pool.Exec(context.Background(),
+			`INSERT INTO chatroach.messages (userid, content, timestamp, account_id) VALUES ($1, $2, $3, $4)`,
+			userid, fmt.Sprintf(`{"existing":%q,"n":%d,"account":%q}`, userid, i, a),
+			time.UnixMilli(int64(1700000000000+i*1000)).UTC(), a)
+		if err != nil {
+			t.Fatalf("inserting %s/%s: %v", userid, a, err)
+		}
+	}
+}
+
+// D5: a row the rule cannot attribute gets its user's only real account; ” is
+// not an account; two accounts are ambiguous; content that is not JSON is
+// inferred like any other row.
+func TestSentinelInfersTheUsersOnlyAccount(t *testing.T) {
+	pool := testPool(t)
+	defer pool.Close()
+	rows := fixtureRows()
+	seed(t, pool, rows)
+
+	// PARTICIPANT_5's NULL row is the synthetic one, PARTICIPANT_6's the poison.
+	insertWithAccount(t, pool, "PARTICIPANT_5", "ACCOUNT_5", "ACCOUNT_5", "")
+	insertWithAccount(t, pool, "PARTICIPANT_6", "ACCOUNT_6A", "ACCOUNT_6B")
+
+	dry := runSentinelToEnd(t, newSentinel(t, pool, 16, true))
+	want := Tally{NullFound: 8, Derived: fixtureDerivable, Inferred: 1, Ambiguous: 1, BadJSON: 1}
+	got := dry.Totals
+	got.Labels = nil
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("dry tally = %+v, want %+v", got, want)
+	}
+
+	live := runSentinelToEnd(t, newSentinel(t, pool, 16, false))
+	if live.Totals.Written != 8 || live.Totals.Inferred != 1 || live.Totals.Ambiguous != 1 {
+		t.Errorf("live tally = %+v", live.Totals)
+	}
+	table := derived(t, pool)
+	if a := table[rows[6].content][0]; a != "ACCOUNT_5" {
+		t.Errorf("PARTICIPANT_5's row got %q, want its only account ACCOUNT_5", a)
+	}
+	if a := table[rows[7].content][0]; a != "" {
+		t.Errorf("PARTICIPANT_6's row got %q, want '' for an ambiguous user", a)
+	}
+}
+
+// The lookup batches users lookupBatch to a statement; a slice with more users
+// than that must still find every one of them.
+func TestSentinelLooksUpMoreUsersThanOneStatementHolds(t *testing.T) {
+	pool := testPool(t)
+	defer pool.Close()
+	seed(t, pool, nil)
+
+	n := 2*lookupBatch + 7
+	for i := 0; i < n; i++ {
+		u := fmt.Sprintf("MANY_%03d", i)
+		if _, err := pool.Exec(context.Background(),
+			`INSERT INTO chatroach.messages (userid, content, timestamp) VALUES ($1, $2, now())`,
+			u, fmt.Sprintf(`{"source":"synthetic","user":%q,"event":{"type":"external"}}`, u)); err != nil {
+			t.Fatal(err)
+		}
+		insertWithAccount(t, pool, u, "PAGE_"+u)
+	}
+
+	p := runSentinelToEnd(t, newSentinel(t, pool, 2, false))
+	if p.Totals.Inferred != int64(n) || p.Totals.Written != int64(n) {
+		t.Errorf("tally = %+v, want %d inferred and written", p.Totals, n)
+	}
+	var wrong int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM chatroach.messages WHERE account_id IS DISTINCT FROM 'PAGE_' || userid`).Scan(&wrong); err != nil {
+		t.Fatal(err)
+	}
+	if wrong != 0 {
+		t.Errorf("%d rows do not carry their user's account", wrong)
 	}
 }
 

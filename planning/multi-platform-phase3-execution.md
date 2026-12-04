@@ -217,7 +217,7 @@ migration in the test DB:
 | D2 | **Flip 2.2 `SYNTHETIC_REQUIRE_CONVERSATION` once moviehouse et al. are verified** to send the triple at their current deploys. Separate from Phase 3. |
 | D3 | **3.2 before 3.1.** A successful `SET NOT NULL` is 3.1's gate. |
 | D4 | **A NULL row the backfill rule can attribute gets the derived account**, counted and reported; the sentinel pass does not abort on it. |
-| D5 | **Accept (a):** the ~54k `''` rows stop replaying after 3.1. Their users are dormant. |
+| D5 | **Revised 2026-12-03 to (b):** a NULL row the rule cannot attribute gets its user's only account when the user has exactly one; otherwise `''`. See D5 below. (Originally (a): accept that ~54k `''` rows stop replaying.) |
 | D6 | **scribble writes `''` plus a log tag** (`MESSAGES_ACCOUNT_MISSING`). |
 
 The analysis that led to each decision follows, unchanged.
@@ -274,6 +274,26 @@ out of scoped replay. The sample says every affected conversation is dormant.
     against it.
   - **(c)** Keep `OR account_id = ''` in `get()`. This is not recommended: it
     reintroduces exactly the cross-account leak 3.1 removes.
+
+**D5 revised (2026-12-03, user-approved): (b), as an ordered rule.** The P1 dry
+run (§5.3) and a manual sample of 4 slices changed the picture: every one of the
+214 sampled users with NULL rows has exactly one other distinct non-NULL,
+non-`''` `account_id` in `messages`. Today `get()` matches
+`account_id = $x OR account_id IS NULL`, so those rows already replay into each
+of that user's conversations, which is to say into that one account's. Writing
+that account is the true value, and it keeps replay exactly as it is after 3.1,
+where `''` would silently drop the rows. The rule, in order:
+
+1. the account the backfill rule derives from the event, if any (D4);
+2. else the user's only account in `messages`, if exactly one distinct
+   non-NULL, non-`''` value exists (`inferred_single_account`);
+3. else `''`, reported as `no_other_account` (0 accounts) or
+   `ambiguous (N accounts)` (2 or more).
+
+`bad_json` is counted across the outcomes, since unparseable content still has a
+`userid` and is inferred like any other row. Built in `devops/backfill`
+(`ResolveAccount` in `sentinel.go`); `devops/backfill/README.md` describes the
+lookup.
 
 **D6 — The scribble fallback shape (§4.1).** Write `''` plus a log tag
 (recommended). The alternatives are `''` with no tag, or a column `DEFAULT ''`.
@@ -352,6 +372,14 @@ differences. The full description is in `devops/backfill/README.md`, "`--mode=se
   indexes, and the old version is kept for `gc.ttlseconds`. On vstag the 8,791
   NULL rows held 1.39 GB of `content` (avg ~158 KB). Size production's before
   the live run (runbook step P2).
+- **D5 revised: a per-slice account lookup** (after `backfill-v0.2.0`; not yet
+  tagged). For the slice's rows the rule cannot attribute, the runner finds each
+  user's distinct real accounts in `messages_userid_account_timestamp_idx`, as
+  rounds of `UNION ALL`-ed, uncorrelated `ORDER BY account_id LIMIT 1` seeks:
+  one index entry per user per round, however many messages the user has. A
+  correlated, `LATERAL` or recursive form was tried first and is decorrelated
+  into a lookup join that reads every one of the user's entries (with `content`,
+  which the index stores). Same `AS OF SYSTEM TIME` as the slice read.
 
 ### 4.3 3.1 code (prepared now, deployed at step 8)
 
@@ -382,7 +410,7 @@ the exit code.
 | 2 | Build `--mode=sentinel` (§4.2) | PR; CI publishes image | tests green | — | — | ~1.5 days |
 | 3 | **Rehearse on vstag** (8,791 NULLs) — **DONE 2026-12-03, passed (§5.2)**: dry run → real run → NOT NULL migration → 3.1 replybot build | values `messagesSentinel` on vstag; migration `39-messages-account-not-null.sql` via `kubectl exec` | — | dry-run counts reconcile with stats; post-run `SHOW CREATE TABLE` shows `NOT NULL`; facebot suite green on the 3.1 build | `ALTER ... DROP NOT NULL`; replybot previous tag | ~0.5 day |
 | 4 | **vprod dry run = REMOVAL GATE**, exact — **DONE 2026-12-03: 54,960 NULL, derived 0 (§5.3)** | `messagesSentinel.enabled: true, dryRun: true` in `values/production.yaml`; `helm upgrade` | step 3 clean; no #237 migration running; no CRDB node event in the last 24 h | the Job's summary line: `null_found` (expect ≈ 54,960), `derived` (expect 0); capture logs to `devops/backfill-logs/` | delete the Job (read-only) | off-peak; **~55 min** serial |
-| 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. `''` rows are identifiable by content, so they can be reverted to NULL if ever required | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
+| 5 | **vprod sentinel run** | same block, `dryRun: false` | the human reviews step 4's numbers (D4 if `derived` > 0; D5's `inferred_single_account` / `no_other_account` / `ambiguous` split, which needs a dry run on the image that has it) | cursor `done=t`; re-run step 4 dry: `null_found` must be **0** | none needed: it only fills NULLs. Every row it fills is one the rule derives no account for, so it can be found again and reverted to NULL if ever required (see §5.1 Rollback) | off-peak; **~1 h** (read-dominated) + 2nd dry run ~55 min |
 | 6 | **3.2 migration** `ALTER TABLE chatroach.messages ALTER COLUMN account_id SET NOT NULL` | new `devops/migrations/39-*.sql`, applied by `kubectl exec` | step 5 verified; step 1 live in vprod ≥ 24 h; no other schema job on `messages` | `SHOW JOBS` (match a short prefix; descriptions truncate at 69 chars); `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL`; scribble-messages restarts flat | `ALTER ... DROP NOT NULL` (fast job) | off-peak; **~25–60 min** validation scan (est. from the 24.5 min full stats scan). A `23502` failure is safe: the column stays nullable |
 | 7 | Disarm the Job | `messagesSentinel.enabled: false`, `helm upgrade` | logs captured | Job `NotFound` | — | minutes |
 | 8 | **3.1** replybot release (§4.3) | replybot tag bump, staging → production | step 6 done (NOT NULL is the gate); vstag soak 24 h | replay p50/p99 unchanged; `EXPLAIN` of `get()` shows one span `/userid/acct`; no `HISTORY_LIMIT` / empty-replay spikes | previous replybot tag | business hours; ~1 day incl. soak |
@@ -429,8 +457,8 @@ coordinate before applying.
 |---|---|---|---|
 | **P1 gate** | `enabled: true`, `dryRun: true`, `cursorKey: prod-gate-1` | ~55 min at ~3.2 s/slice. `null_found` ≈ 54,960. **`derived` = 0.** By shape: mostly `synthetic:external` (linksniffer clicks) | a slice takes > 60 s, a CRDB restart, or p99 SQL latency on the dashboards visibly up |
 | **P2 size it** | none: one read-only query, `SELECT count(*), sum(length(content)) FROM chatroach.messages AS OF SYSTEM TIME '-30s' WHERE account_id IS NULL` (an indexed scan is not available, so run it only if P1's per-slice timings were comfortable; otherwise extrapolate from staging's ~158 KB/row) | the bytes P3 rewrites, ×2 for the two indexes, divided by the store's compression ratio (`livebytes / capacity.used`). Kept for 25 h (`gc.ttlseconds` 90000) | that estimate exceeds 25% of the free disk on any node |
-| review | none | **a human reads P1's summary.** If `derived` > 0, those rows get their derived account (D4); the `DERIVED` lines list them | — |
-| **P3 sentinel** | `dryRun: false`, `cursorKey: prod-sentinel-1` | ~1 h, dominated by reads. `written` = P1's `null_found` (± rows that arrived since) | a write error, a CRDB restart (it resumes by itself, `backoffLimit: 3`; check the cursor afterwards), or disk falling below 25% free |
+| review | none | **a human reads P1's summary.** If `derived` > 0, those rows get their derived account (D4); the `DERIVED` lines list them. Under D5 (revised) also read `inferred_single_account`, `no_other_account` and `ambiguous`: only the last two get `''`, and the `NO_OTHER_ACCOUNT` / `AMBIGUOUS` lines list them. P1 under `backfill-v0.2.0` predates this split, so re-run P1 on the image that has it (new key, e.g. `prod-gate-1b`) before P3 | — |
+| **P3 sentinel** | `dryRun: false`, `cursorKey: prod-sentinel-1` | ~1 h, dominated by reads. `written` = P1's `null_found` (± rows that arrived since). Inferred rows get the user's account, the rest `''` | a write error, a CRDB restart (it resumes by itself, `backoffLimit: 3`; check the cursor afterwards), or disk falling below 25% free |
 | **P4 gate again** | `dryRun: true`, `cursorKey: prod-gate-2` | ~55 min. **`null_found` = 0** | anything other than 0: do not apply 39. Find the rows from the `DERIVED`/per-slice lines, then rerun P3 under a new key |
 | **P5 migration 39** | none: `kubectl exec -i ... cockroach sql < devops/migrations/gated/39-messages-account-not-null.sql` | ~25–60 min validation scan. `SHOW CREATE TABLE` shows `account_id VARCHAR NOT NULL` | `23502`: safe, the column stays nullable. Rerun P3 and P4 |
 | **P6 disarm** | `enabled: false` | the Job is pruned | — |
@@ -450,8 +478,10 @@ re-arming a finished key prints it and exits.
 
 **Rollback.** P1, P2 and P4 write nothing. P3 only fills NULLs. Its `''` rows
 are identifiable (`account_id = ''`; no producer writes `''` before the scribble
-fallback, and that logs `MESSAGES_ACCOUNT_MISSING`), so they can be set back to
-NULL if that were ever needed. P5: `ALTER TABLE chatroach.messages ALTER COLUMN account_id DROP NOT NULL`.
+fallback, and that logs `MESSAGES_ACCOUNT_MISSING`). Its inferred rows are the
+rows with a non-`''` `account_id` for which `devops/sql/messages-account-id-expr.sql`
+evaluates to NULL; every row the backfill wrote has the expression's own value.
+Both sets can be set back to NULL if that were ever needed (a full scan). P5: `ALTER TABLE chatroach.messages ALTER COLUMN account_id DROP NOT NULL`.
 
 ### 5.2 Staging rehearsal (vstag), 2026-12-03: PASSED
 
@@ -561,6 +591,11 @@ dominate. The writes are 54,960 rows in ~550 UPDATEs of 100 rows each, about
 54 per slice.
 
 **Next, not yet started:**
+0. **D5 was revised after this run** (§3). Tag and publish the backfill image
+   with the account lookup, then re-run P1 under a new key: its summary is the
+   `inferred_single_account` / `no_other_account` / `ambiguous` split the
+   review needs. The expectation from the 4-slice sample is nearly all
+   `inferred_single_account`.
 1. **A human reviews these numbers** (runbook §5.1, "review").
 2. **P3** (live run, key `prod-sentinel-1`).
 3. **P4** (dry run, key `prod-gate-2`, must read 0).
