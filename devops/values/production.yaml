@@ -1651,11 +1651,11 @@ messagesBackfill:
 # planning/multi-platform-phase3-execution.md. Off except for the run in hand.
 messagesSentinel:
   enabled: true
-  dryRun: false
+  dryRun: true
   image:
     repository: ghcr.io/vlab-research/backfill
     tag: *vbackfill
-  cursorKey: prod-live-1
+  cursorKey: prod-gate-2
 
 cockroachdb:
   image:
