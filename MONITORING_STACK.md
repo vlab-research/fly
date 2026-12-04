@@ -262,19 +262,9 @@ Should return JSON with metric results.
 
 ### How to Access Dashboards
 
-Dashboards are accessible **only via port-forward** (no ingress/public URL):
-
-```bash
-# Port-forward Grafana (use unique port if other port-forwards are active)
-kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
-
-# Get admin password
-kubectl -n monitoring get secret prometheus-grafana -o jsonpath='{.data.admin-password}' | base64 -d
-
-# Open browser to http://localhost:3000
-# Login: admin / <password from above>
-# Search for "Kafka" to find the dashboards
-```
+Open **https://grafana.vlab.digital** and sign in with Google (allowlisted
+accounts only; there is no username/password login). Search for "Kafka" to find
+the dashboards. See `devops/grafana/README.md`.
 
 ### How Provisioning Works
 
@@ -359,14 +349,10 @@ helm upgrade grafana-dashboards devops/grafana-dashboards --namespace monitoring
 #### Step 4: Verify It Loaded
 
 ```bash
-# Port-forward Grafana
-kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
-
-# Get admin password
-kubectl -n monitoring get secret prometheus-grafana -o jsonpath='{.data.admin-password}' | base64 -d
-
-# Check via API
-curl -u admin:<password> 'http://localhost:3000/api/search?query=<dashboard-title>'
+# Check via API with a service-account token (basic auth is disabled);
+# see devops/grafana/README.md ("API access")
+source devops/grafana/.env-api
+curl -H "Authorization: Bearer $GRAFANA_TOKEN" 'https://grafana.vlab.digital/api/search?query=<dashboard-title>'
 ```
 
 ### Legacy Dashboards (Reference Only)
