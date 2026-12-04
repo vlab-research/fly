@@ -124,11 +124,29 @@ grafana:
   # `bash secrets.sh monitoring grafana-oauth grafana/.env`.
   envFromSecret: grafana-oauth
 
+  # The local `admin` account's credentials. Without this the chart generates a
+  # secret holding its public default password. Source: devops/grafana/.env-admin
+  # -> `bash secrets.sh monitoring grafana-admin grafana/.env-admin`.
+  # Grafana reads GF_SECURITY_ADMIN_PASSWORD only when it first creates its
+  # database, so changing the secret does not change the stored password; see
+  # devops/grafana/README.md ("The local admin account").
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+
   grafana.ini:
     server:
       # Must match the Authorized redirect URI on the Google OAuth client
       # exactly (that URI is <root_url>/login/google), or login breaks.
       root_url: https://grafana.vlab.digital
+    # Google sign-in is the only way in: no username/password form, and no
+    # HTTP basic auth on the API. The local admin password therefore opens
+    # nothing from outside the pod.
+    auth:
+      disable_login_form: true
+    auth.basic:
+      enabled: false
     # Straight to Google -- no identity broker in between. The OAuth client is
     # created by hand in the Google Cloud Console (there is no API for creating
     # "Sign in with Google" web clients), which is why only the id/secret are

@@ -11,6 +11,8 @@ Grafana is **not its own Helm release**. It ships as the `grafana` subchart of
 | Path | What it is |
 |---|---|
 | `.env-example` | Committed template for `.env` → the `grafana-oauth` secret |
+| `.env-admin-example` | Committed template for `.env-admin` → the `grafana-admin` secret (local `admin` account) |
+| `.env-api-example` | Committed template for `.env-api`, a local service-account token for scripts (see "API access") |
 | `dashboards/` | **Historical** hand-exported dashboard JSON (2020–2021). Reference only — not provisioned by anything. The live copies are in Grafana's database. |
 | `queries.sql` | Ad-hoc SQL behind some of the older study dashboards |
 
@@ -77,16 +79,20 @@ fails closed.
 >
 > This shipped that way on 2026-08-05 and the instance was open for about an hour.
 > The tell: the *allowlisted* account also came out as `Viewer` instead of `Admin`.
-> If the allowlist ever appears to stop working, check this setting first:
+> If the allowlist ever appears to stop working, check this setting first.
+> Read the **effective** settings, not `values.yaml`: the failure is a default
+> you never wrote winning over config you did. Basic auth is disabled, so call
+> the settings API with an Admin-role service-account token (see "API access"):
 >
 > ```bash
-> kubectl -n monitoring exec deploy/prometheus-grafana -c grafana -- sh -c \
->   'wget -qO- "http://admin:$GF_SECURITY_ADMIN_PASSWORD@localhost:3000/api/admin/settings"' \
+> source devops/grafana/.env-api
+> curl -s -H "Authorization: Bearer $GRAFANA_TOKEN" https://grafana.vlab.digital/api/admin/settings \
 >   | python3 -c "import sys,json;print(json.load(sys.stdin)['auth.google'])"
 > ```
 >
-> Read the **effective** settings, not `values.yaml` — the failure is a default
-> you never wrote winning over config you did.
+> (`/api/admin/settings` needs Grafana server-admin rights; if the token is
+> refused, the behavioural test is just as conclusive: an allowlisted account
+> landing as **Viewer** means the allowlist is not being evaluated.)
 
 > **Adding or removing a teammate** = edit that one line, then `helm upgrade`
 > (below). This is the equivalent of Karma's `oauth2-proxy-emails` ConfigMap.
@@ -99,9 +105,61 @@ Two things that look like bugs but aren't:
 
 - A rejected user sees an **HTTP 500**, not a clean 403. Long-standing Grafana
   papercut ([grafana/grafana#82971](https://github.com/grafana/grafana/issues/82971)).
-- The **username/password form is still on the login page**, on purpose. It is
-  the break-glass path for the local `admin` account if the OAuth config breaks.
-  Don't set `disable_login_form` without another way in.
+
+### Google is the only way in
+
+`[auth] disable_login_form = true` removes the username/password form, and
+`[auth.basic] enabled = false` makes the API refuse `-u user:password`. With
+both, no password opens Grafana from outside the pod, the local `admin`
+account's included: `POST /login` answers `400 auth.client.notConfigured` and
+basic auth answers `401`. Check both after any change to `grafana.ini`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -u admin:anything https://grafana.vlab.digital/api/user   # 401
+curl -s -H 'Content-Type: application/json' -d '{"user":"admin","password":"x"}' \
+  https://grafana.vlab.digital/login                                                         # 400 notConfigured
+```
+
+### The local admin account
+
+`admin` still exists; it is Grafana's server admin and owns the instance. Its
+credentials come from the `grafana-admin` secret (`grafana.admin.existingSecret`
+in `values.yaml`, source `devops/grafana/.env-admin`), so the chart never falls
+back to its public default password.
+
+Grafana reads `GF_SECURITY_ADMIN_PASSWORD` **only when it creates its
+database**. Changing the secret does not change the password Grafana has
+stored. To make the stored password match the secret:
+
+```bash
+sed -n 's/^admin-password=//p' devops/grafana/.env-admin \
+  | kubectl -n monitoring exec -i deploy/prometheus-grafana -c grafana -- \
+      grafana cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini \
+      admin reset-admin-password --password-from-stdin
+```
+
+**Break-glass, if Google sign-in breaks:** the password alone no longer gets you
+in. In `values.yaml` set `grafana.ingress.enabled: false` *and*
+`auth.basic.enabled: true`, `helm upgrade`, reach Grafana through
+`kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80` with
+`admin` and the password above, fix OAuth, then revert both values and upgrade
+again. Never re-enable password auth while the ingress is up.
+
+### API access
+
+Scripts and agents call the API with a **service-account token**, not a
+password. Create one in Grafana (Administration → Users and access → Service
+accounts → Add, role Viewer unless the job needs more → Add token, with an
+expiry), keep it in the gitignored `devops/grafana/.env-api` (template:
+`.env-api-example`), and send it as a bearer token:
+
+```bash
+source devops/grafana/.env-api
+curl -H "Authorization: Bearer $GRAFANA_TOKEN" 'https://grafana.vlab.digital/api/search?query='
+```
+
+Delete tokens nobody is using; every one is a standing credential. The list is
+under Administration → Service accounts.
 
 `oauth_allow_insecure_email_lookup` is left at its secure default (`false`).
 That is only safe because this instance has exactly one pre-existing user
@@ -404,6 +462,7 @@ reconciling that file first — a separate job.
 | Allowlisted user logs in as **Viewer** instead of Admin | Same cause — `role_attribute_path` is not being evaluated at all. |
 | `Error 403: access_denied` from Google | The consent screen is in Testing *and* the scopes aren't the exempt name/email/profile set. Add the account under **Test users**. |
 | Logged in but **500** | Working as designed for a non-allowlisted email. Otherwise check the `role_attribute_path` JMESPath. |
+| Script gets **401** with `-u admin:…` | Basic auth is disabled. Use a service-account token (see "API access"). |
 | Login button missing | `grafana-oauth` secret absent or not picked up — `envFrom` is read at container start, so `rollout restart` after `secrets.sh`. |
 | Cert stuck `READY=False` | DNS not resolving yet; `kubectl -n monitoring describe certificate grafana-tls`. |
 | Pod crash-loops after a tag bump | Almost certainly the playlists migration above. Revert the tag, restore the snapshot. |
