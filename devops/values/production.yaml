@@ -350,7 +350,7 @@ dinersclub:
     - name: CHATBASE_PORT
       value: "26257"
     - name: CHATBASE_USER
-      value: "chatroach"
+      value: "dinersclub"
     - name: CHATBASE_MAX_CONNECTIONS
       value: "1"
     - name: KAFKA_BROKERS
@@ -456,7 +456,7 @@ dean:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "dean"
   - name: CHATBASE_PASSWORD
     value: ""
   - name: CHATBASE_HOST
@@ -601,7 +601,7 @@ scribble:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "scribble"
   - name: CHATBASE_PASSWORD
     value: ""
   - name: CHATBASE_HOST
@@ -687,7 +687,7 @@ formcentral:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "formcentral"
   - name: CHATBASE_PASSWORD
     value: ""
   - name: CHATBASE_HOST
@@ -767,9 +767,9 @@ dashboard:
     - name: CUBEJS_DB_NAME
       value: 'chatroach'
     - name: DB_USER
-      value: 'chatroach'
+      value: 'dashboard'
     - name: CUBEJS_DB_USER
-      value: 'chatroach'
+      value: 'dashboard'
     - name: DB_PASSWORD
       value: ''
     - name: CUBEJS_DB_PASS
@@ -931,7 +931,7 @@ replybot:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "replybot"
   - name: CHATBASE_PASSWORD
     value: ""
   - name: CHATBASE_HOST
@@ -1211,6 +1211,10 @@ exporter:
       value: "30"
     - name: "PGAPPNAME"
       value: "exporter"
+    # Overrides DATABASE_URL from the `exporter` secret (explicit env wins over
+    # envFrom), so the exporter connects as its own user rather than root.
+    - name: "DATABASE_URL"
+      value: "postgresql://exporter@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
   envSecrets:
     - exporter
 
@@ -1225,7 +1229,7 @@ exodus:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "exodus"
   - name: CHATBASE_PASSWORD
     value: ""
   - name: CHATBASE_HOST
@@ -1337,7 +1341,7 @@ message-worker:
     # worker.go rejects with a plain error -> burrow FatalOnError -> crashloop.
     value: "latest"
   - name: DATABASE_URL
-    value: "postgresql://chatroach@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+    value: "postgresql://message_worker@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
   - name: PGAPPNAME
     value: "message-worker"
   - name: BOTSERVER_URL
@@ -1669,6 +1673,14 @@ cockroachdb:
   image:
     tag: v24.1.28
   statefulset:
+    # Clients may still connect without TLS; their authentication is governed
+    # by host-based auth. Remove once every client sets sslmode=require.
+    args:
+      - --accept-sql-without-tls
+    # Insecure and secure nodes cannot talk to each other, so a rolling restart
+    # across a mode change never converges: pods are restarted together by hand.
+    updateStrategy:
+      type: OnDelete
     replicas: 4
     resources:
       requests:
@@ -1693,8 +1705,12 @@ cockroachdb:
     cache: 3500Mi
     max-sql-memory: 3000Mi
     max-disk-temp-storage: 24GiB
+  # Secure mode. The chart's self-signer creates and rotates the CA, node and
+  # root client certificates (Secrets gbv-cockroachdb-{ca,node,client}-secret).
+  # Root needs a client certificate or a password; who else may log in, and how,
+  # is the host-based-auth setting in migrations/40-hba-application-users.sql.
   tls:
-    enabled: no
+    enabled: true
   storage:
     persistentVolume:
       size: 240Gi

@@ -149,13 +149,7 @@ info "Executing migration..."
 echo ""
 
 # Execute the migration
-if cat "$MIGRATION_FILE" | kubectl run -n "$NAMESPACE" -i --rm cockroach-client \
-    --image=cockroachdb/cockroach:v24.1.28 \
-    --restart=Never \
-    --pod-running-timeout=5m \
-    --command -- ./cockroach sql --insecure \
-    --host "$DB_HOST" \
-    --database "$DB_NAME"; then
+if bash "$(dirname "$0")/cockroach-sql.sh" "$NAMESPACE" --database "$DB_NAME" < "$MIGRATION_FILE"; then
     echo ""
     success "Migration completed successfully!"
     exit 0
