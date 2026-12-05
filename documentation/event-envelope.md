@@ -252,7 +252,7 @@ moviehouse below.
 | `replybot` | `machine_report` (on every report) | yes |
 | `linksniffer` | `external` (`linksniffer:click`) | yes — but `platform` is *assumed* when absent, see below |
 | `exodus` | `bailout` | yes — but conditions-based bails send an *assumed* platform, see below |
-| **`moviehouse`** | `external` (`moviehouse:play`, `:pause`, `:ended`, `:seeked`, `:volumechange`, `:playbackratechange`, `:error`, **`:heartbeat` every 30s**) | yes — and `platform` is **omitted rather than assumed** when absent, see below |
+| **`moviehouse`** | `external` (`moviehouse:play`, `:pause`, `:ended`, `:seeked`, `:volumechange`, `:playbackratechange`, `:error`, **`:heartbeat` every 30s**), posted to **`/video-events`**, which accepts only these types and rebuilds the same record `/synthetic` would produce (`hermes/README.md` § Video Events) | yes — and `platform` is **omitted rather than assumed** when absent, see below |
 
 `replybot` and `message-worker` are the highest-volume producers by a wide margin — one
 posts on every report, the other on every send failure. **`moviehouse` is the highest

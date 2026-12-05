@@ -4,7 +4,7 @@
 // synthetic producer.
 //
 // Every event on `chat-events` must carry the conversation triple
-// `(platform, account_id, user_id)`. moviehouse POSTs to hermes' `/synthetic`
+// `(platform, account_id, user_id)`. moviehouse POSTs to hermes' `/video-events`
 // endpoint on every video event AND a heartbeat every 30 seconds, so it is a
 // producer under that contract like any other. See
 // `../documentation/event-envelope.md` and `../moviehouse/README.md`.
@@ -172,7 +172,7 @@
     };
   }
 
-  // Pure. Build the `/synthetic` POST body for one moviehouse event.
+  // Pure. Build the `/video-events` POST body for one moviehouse event.
   //
   // `page` is retained alongside `account_id` as a deliberate deprecated alias:
   // the historical `messages` backfill reads the account out of archived
