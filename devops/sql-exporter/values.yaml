@@ -21,7 +21,7 @@ database:
   # FQDN. The password comes from passwordSecret: the deployment passes this DSN
   # as --config.data-source-name, and Kubernetes substitutes $(DB_PASSWORD), so
   # the password is in neither this file nor the ConfigMap.
-  dataSourceName: "postgres://sql_exporter:$(DB_PASSWORD)@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=disable&application_name=sql-exporter"
+  dataSourceName: "postgres://sql_exporter:$(DB_PASSWORD)@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=require&application_name=sql-exporter"
   # Populated from devops/cockroach/.env-production:
   #   bash devops/secrets.sh monitoring cockroach-users devops/cockroach/.env-production
   passwordSecret:

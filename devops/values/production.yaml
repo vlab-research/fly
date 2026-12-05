@@ -356,6 +356,8 @@ dinersclub:
         secretKeyRef:
           name: cockroach-users
           key: dinersclub
+    - name: CHATBASE_SSLMODE
+      value: "require"
     - name: CHATBASE_MAX_CONNECTIONS
       value: "1"
     - name: KAFKA_BROKERS
@@ -467,6 +469,8 @@ dean:
       secretKeyRef:
         name: cockroach-users
         key: dean
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -615,6 +619,8 @@ scribble:
       secretKeyRef:
         name: cockroach-users
         key: scribble
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -704,6 +710,8 @@ formcentral:
       secretKeyRef:
         name: cockroach-users
         key: formcentral
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -781,6 +789,8 @@ dashboard:
         secretKeyRef:
           name: cockroach-users
           key: dashboard
+    - name: PGSSLMODE
+      value: "no-verify"
     - name: DB_HOST
       value: *host
     - name: DB_PORT
@@ -940,6 +950,8 @@ replybot:
       secretKeyRef:
         name: cockroach-users
         key: replybot
+  - name: PGSSLMODE
+    value: "no-verify"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -1225,7 +1237,7 @@ exporter:
           name: cockroach-users
           key: exporter
     - name: "DATABASE_URL"
-      value: "postgresql://exporter:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+      value: "postgresql://exporter:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=require"
   envSecrets:
     - exporter
 
@@ -1246,6 +1258,8 @@ exodus:
       secretKeyRef:
         name: cockroach-users
         key: exodus
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -1360,7 +1374,7 @@ message-worker:
         name: cockroach-users
         key: message_worker
   - name: DATABASE_URL
-    value: "postgresql://message_worker:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+    value: "postgresql://message_worker:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=require"
   - name: PGAPPNAME
     value: "message-worker"
   - name: BOTSERVER_URL
