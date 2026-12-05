@@ -1,6 +1,10 @@
 # CockroachDB client TLS: plan and runbook
 
-Status: **approved by the owner 2026-12-05, not started.** Phase C of
+Status: **done 2026-12-05.** vstag: clients on TLS 03:07, non-TLS refused
+03:08:42 UTC. vprod: gbv revision 713 03:10:40-03:11:13, sql-exporter rev 15,
+bailers, vlab PG_URL and vlab rev 159 03:11-03:12:26, migration 44 03:12:40,
+non-TLS refused (migration 45) 03:20:55 UTC. Step 6 (drop
+`--accept-sql-without-tls`) not done. Phase C of
 `planning/cockroach-secure-mode.md`. Read that file's STATUS section and
 `documentation/secrets.md` § Database logins first.
 
