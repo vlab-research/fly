@@ -224,25 +224,6 @@ pre-filter so the lateral version-resolution join does not scan the whole
 | `/media` | Researcher media library — upload bytes, get back a permanent public URL. Platform-independent: no page selector, no connected-page requirement. See "Media endpoints" below |
 | `/message-templates` | Facebook Utility Message templates (CRUD per `(page, name, language)`); see `documentation/utility-messages.md`. Also the four `*_message_template` MCP tools |
 | `/tickets` | Support tickets — thin UI proxy over Linear (no local storage); see `documentation/tickets.md` |
-| `/cubejs-api` | Cube.js analytics (see "Cube.js analytics" below) |
-
-### Cube.js analytics (`/cubejs-api`)
-
-The `/cubejs-api` endpoint provides aggregated analytics queries via Cube.js, mounted by
-`CubejsServerCore.initApp(app)` in `index.js` with `checkAuthMiddleware: auth`.
-
-**Cubes:**
-- `Responses` — measures: `count`, `uniqueUserCount`, `startTime`, `endTime`; dimensions: `formid`, `userid`, `flowid`, `timestamp`, `response`, `questionId`
-- `LastQuestions` — measure: `count`; dimensions: `formid`, `timestamp`, `response`, `questionRef`, `questionText`
-
-**Known limitation:** The endpoint is authenticated but **not scoped to the caller's surveys**.
-The cube SQL is `SELECT * FROM responses` with no email join and no `queryRewrite`, so the only
-survey filter is the `formid` dimension that the browser client supplies. Any Auth0 user or
-unscoped API key can read any survey's response data by providing another survey's id. Scoped
-API keys are refused only because `/cubejs-api` is not listed in `ROUTE_RESOURCES`, not because
-the endpoint itself enforces scoping. To restrict analytics to a caller's own surveys, a
-`queryRewrite` in the Cube config would be needed to inject an email-based filter, or the five
-analytics reports in the dashboard should be replaced with scoped REST queries.
 
 ### Credentials
 
@@ -951,7 +932,6 @@ off. All AlertManager failures are fail-soft (2s timeout, empty notices).
 
 ### External Integrations
 
-- **Cube.js**: Used for analytics aggregation on the dashboard
 - **Kafka**: not used by the dashboard for exports since migration 16; export requests are rows in `export_status` that the exporter polls
 - **Linear**: Support tickets (`/tickets`) are proxied to Linear's GraphQL API using a service-account API key (`LINEAR_API_KEY`) filing into a single team (`LINEAR_TEAM_ID`). Nothing is stored locally — "my tickets" is scoped by a `vlab-reporter:<email>` sentinel embedded in each issue description. See `documentation/tickets.md`.
 
