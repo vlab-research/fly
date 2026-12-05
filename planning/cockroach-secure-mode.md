@@ -8,7 +8,7 @@ connection, applications not running as `root`, and humans using named users.
 Review date: 2026-12-05. Live state was read with read-only `kubectl` and SQL
 `SHOW` queries.
 
-## STATUS (2026-12-05 00:50 UTC)
+## STATUS (2026-12-05 03:30 UTC)
 
 **Phases A and B, and the least-privilege part of D, are done in vstag and
 vprod.** Every login needs a credential: root a client certificate, every
@@ -33,11 +33,17 @@ passwords are kept and applied: `documentation/secrets.md` § Database logins.
 - Read-only `investigator` login for people and agents (migration 43, prod/18),
   used through `devops/cockroach-ro.sh`. Live in vstag and vprod.
 
+- Phase C, client TLS (runbook `planning/cockroach-client-tls.md`): every
+  client connects over TLS, and non-TLS connections are refused (migration
+  45). vstag: clients 03:07, refusal 03:08:42 UTC. vprod: gbv 03:11,
+  sql-exporter, bailers and vlab 03:11-03:12, refusal 03:20:55 UTC. The auth log (migration 44) confirmed transport per user before
+  the switch.
+- The vlab migration hook connects as `vlab` with a password over TLS (vlab
+  PRs for 650efb1b and #287).
+
 **Still open:**
-- Phase C: clients still connect without TLS (`sslmode=disable`,
-  `--accept-sql-without-tls`). Passwords cross the pod network in clear text.
-- The vlab chart's migration hook connects as root without a certificate and
-  will fail on the next vlab deploy.
+- Nodes still run `--accept-sql-without-tls`. Redundant once migration 45
+  rejects non-TLS; removing it needs a rolling restart (runbook step 6).
 - Scripts that hard-code `--insecure` (Makefile, associate-whatsapp-number.sh,
   backfill scripts, the study-health and triage skills) need switching to
   `devops/cockroach-sql.sh`.

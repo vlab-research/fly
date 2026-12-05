@@ -139,8 +139,10 @@ the file's key list against the live secret before every apply.
 
 ## Database logins
 
-CockroachDB runs in secure mode, and every login needs a credential
-(`server.host_based_authentication.configuration`, set by migration 42):
+CockroachDB runs in secure mode. Every connection must use TLS, and every
+login needs a credential (`server.host_based_authentication.configuration`,
+set by migration 45; a connection without TLS is refused before
+authentication):
 
 | Who | Logs in as | Credential |
 |---|---|---|
@@ -152,6 +154,24 @@ CockroachDB runs in secure mode, and every login needs a credential
 | vlab platform (database `vlab`) | `vlab` | password |
 
 `chatroach`, `chatreader` and `adopt` are roles that cannot log in.
+
+### Connections must use TLS
+
+Clients encrypt but do not verify the server certificate (it is signed by the
+chart's private CA, which no client carries). How each kind of client asks
+for that:
+
+| Client | Setting |
+|---|---|
+| Go services (dean, scribble, formcentral, dinersclub, exodus) | env `CHATBASE_SSLMODE=require` (the code defaults to `disable`) |
+| node-postgres (replybot, dashboard, media-reconciler) | env `PGSSLMODE=no-verify`. Not `require`: node-postgres reads `require` as "verify the certificate", which fails against the private CA |
+| URL clients (message-worker, exporter, sql-exporter, bailers, vlab `PG_URL`, vlab migration hook) | `?sslmode=require` in the URL |
+| `cockroach-ro.sh`, `cockroach-sql.sh` | already TLS |
+
+A new client that leaves sslmode at `disable` gets `authentication rejected
+by configuration`. Every connection is logged with its transport (`hostssl`
+or `hostnossl`) in each node's `cockroach-data/logs/cockroach-sql-auth.*.log`
+(migration 44).
 
 ### Read-only access: `devops/cockroach-ro.sh`
 
