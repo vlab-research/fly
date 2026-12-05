@@ -623,35 +623,18 @@ dashboard:
       value: 'nope'
     - name: TYPEFORM_URL
       value: 'https://api.typeform.com'
-    - name: CUBEJS_API_SECRET
-      value: 'notasecret'
-    - name: CUBEJS_DB_TYPE
-      value: 'postgres'
     - name: DB_DATABASE
       value: 'chatroach'
-    - name: CUBEJS_DB_NAME
-      value: 'chatroach'
     - name: DB_USER
-      value: 'dashboard'
-    - name: CUBEJS_DB_USER
       value: 'dashboard'
     - name: DB_PASSWORD
       valueFrom:
         secretKeyRef:
           name: cockroach-users
           key: dashboard
-    - name: CUBEJS_DB_PASS
-      valueFrom:
-        secretKeyRef:
-          name: cockroach-users
-          key: dashboard
     - name: DB_HOST
       value: *host
-    - name: CUBEJS_DB_HOST
-      value: *host
     - name: DB_PORT
-      value: '26257'
-    - name: CUBEJS_DB_PORT
       value: '26257'
     - name: FORMCENTRAL_URL
       value: 'http://gbv-formcentral'
