@@ -127,7 +127,7 @@ versionLinksniffer: &vlinksniffer v0.0.9
 #   names the column -- and DEAN_FOLLOWUP_MAX of 23 hours below.
 # v0.0.49: follow-ups only on the platforms in DEAN_FOLLOWUP_PLATFORMS (PR
 #   #183). REQUIRES that variable below -- dean refuses to start without it.
-versionDean: &vdean v0.0.49
+versionDean: &vdean v0.0.50
 # ############################################################################
 # DO NOT APPLY THIS VALUE BEFORE MIGRATION 28a HAS COMPLETED.
 #
@@ -143,7 +143,7 @@ versionDean: &vdean v0.0.49
 # Bumped v0.0.32 -> v0.0.34 together with the repository move below; ghcr holds
 # only v0.0.34, so the registry change cannot ship without the version change.
 # ############################################################################
-versionScribble: &vscribble v0.0.35
+versionScribble: &vscribble v0.0.36
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and the env block below move together, never
@@ -210,8 +210,8 @@ versionScribble: &vscribble v0.0.35
 # becomes `recovery="respondent"`: the vlab-alerts chart and the live-traffic
 # dashboard at this commit read the new label, so upgrade vlab-alerts with it.
 # No env or config change.
-versionDinersclub: &vdinersclub v0.0.54
-versionFormcentral: &vformcentral v0.0.14-wa
+versionDinersclub: &vdinersclub v0.0.55
+versionFormcentral: &vformcentral v0.0.15
 # v0.7.2: export objects are keyed under exports/<owner-hash>/ so researchers who
 #   share a survey name no longer overwrite each other (PR #185, VIR-23). Ship
 #   BEFORE dashboard v0.0.81, which refuses links outside the caller's prefix.
@@ -244,7 +244,7 @@ versionExporter: &vexporter v0.8.3
 # v0.2.8 -> v0.2.9: a user_list bail may carry conditions; each run moves only
 # the listed participants matching them then (VIR-111). Create/update refuse a
 # scheduled or immediate user_list without conditions. No schema/config change.
-versionExodus: &vexodus v0.2.9
+versionExodus: &vexodus v0.2.10
 # v0.1.19 -> v0.1.21: same reason as versionHermes above -- both carry
 # 36808aa5, the producer-side envelope. Clean descendant. vstag has run v0.1.21
 # since 2026-08-23, zero CHAT_EVENTS_ENVELOPE_MISSING.
@@ -350,7 +350,12 @@ dinersclub:
     - name: CHATBASE_PORT
       value: "26257"
     - name: CHATBASE_USER
-      value: "chatroach"
+      value: "dinersclub"
+    - name: CHATBASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dinersclub
     - name: CHATBASE_MAX_CONNECTIONS
       value: "1"
     - name: KAFKA_BROKERS
@@ -456,9 +461,12 @@ dean:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "dean"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: dean
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -601,9 +609,12 @@ scribble:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "scribble"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: scribble
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -687,9 +698,12 @@ formcentral:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "formcentral"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: formcentral
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -767,13 +781,19 @@ dashboard:
     - name: CUBEJS_DB_NAME
       value: 'chatroach'
     - name: DB_USER
-      value: 'chatroach'
+      value: 'dashboard'
     - name: CUBEJS_DB_USER
-      value: 'chatroach'
+      value: 'dashboard'
     - name: DB_PASSWORD
-      value: ''
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dashboard
     - name: CUBEJS_DB_PASS
-      value: ''
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dashboard
     - name: DB_HOST
       value: *host
     - name: CUBEJS_DB_HOST
@@ -931,9 +951,12 @@ replybot:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "replybot"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: replybot
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -1211,6 +1234,15 @@ exporter:
       value: "30"
     - name: "PGAPPNAME"
       value: "exporter"
+    # Overrides DATABASE_URL from the `exporter` secret (explicit env wins over
+    # envFrom), so the exporter connects as its own user rather than root.
+    - name: "DB_PASSWORD"
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: exporter
+    - name: "DATABASE_URL"
+      value: "postgresql://exporter:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
   envSecrets:
     - exporter
 
@@ -1225,9 +1257,12 @@ exodus:
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "exodus"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: exodus
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -1336,8 +1371,13 @@ message-worker:
     # abandoned trial; "earliest" would replay legacy `native` commands, which
     # worker.go rejects with a plain error -> burrow FatalOnError -> crashloop.
     value: "latest"
+  - name: DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: message_worker
   - name: DATABASE_URL
-    value: "postgresql://chatroach@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+    value: "postgresql://message_worker:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
   - name: PGAPPNAME
     value: "message-worker"
   - name: BOTSERVER_URL
@@ -1669,6 +1709,14 @@ cockroachdb:
   image:
     tag: v24.1.28
   statefulset:
+    # Clients may still connect without TLS; their authentication is governed
+    # by host-based auth. Remove once every client sets sslmode=require.
+    args:
+      - --accept-sql-without-tls
+    # Insecure and secure nodes cannot talk to each other, so a rolling restart
+    # across a mode change never converges: pods are restarted together by hand.
+    updateStrategy:
+      type: OnDelete
     replicas: 4
     resources:
       requests:
@@ -1693,8 +1741,12 @@ cockroachdb:
     cache: 3500Mi
     max-sql-memory: 3000Mi
     max-disk-temp-storage: 24GiB
+  # Secure mode. The chart's self-signer creates and rotates the CA, node and
+  # root client certificates (Secrets gbv-cockroachdb-{ca,node,client}-secret).
+  # Root needs a client certificate or a password; who else may log in, and how,
+  # is the host-based-auth setting in migrations/40-hba-application-users.sql.
   tls:
-    enabled: no
+    enabled: true
   storage:
     persistentVolume:
       size: 240Gi

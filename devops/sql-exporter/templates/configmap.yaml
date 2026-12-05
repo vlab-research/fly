@@ -8,7 +8,8 @@ data:
   config.yml: |
     # Global connection configuration for CockroachDB study health metrics.
     target:
-      data_source_name: {{ .Values.database.dataSourceName | quote }}
+      # Overridden by --config.data-source-name, which carries the password.
+      data_source_name: {{ .Values.database.dataSourceName | replace ":$(DB_PASSWORD)" "" | quote }}
       # Protect the DB: run each collector at most once per its min_interval.
       collectors:
         - study_health

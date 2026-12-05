@@ -136,6 +136,7 @@ When this migration finishes, delete this section.
 | **`<project>/README.md`** | Describe the PARTS | Architecture, structure, setup, dependencies — **read before working in that app; update when app structure changes** |
 | **`documentation/<feature>.md`** | Describe the FEATURES | Cross-component behavior, data flows — **read before exploring code; update after exploration** |
 | **`planning/`** | Plans for WORK | Implementation plans, findings (temporary) |
+| **`devops/cockroach-ro.sh`** | Production DATA | Read-only SQL on any database: `bash devops/cockroach-ro.sh vprod -c "SELECT ..."`. Use it for every look at the data; `cockroach-sql.sh` (root) is for writes. See `documentation/secrets.md` § Database logins |
 
 ## Code Comments
 
