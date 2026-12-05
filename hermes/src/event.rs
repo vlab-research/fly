@@ -542,9 +542,9 @@ mod tests {
     fn validate_synthetic_request_missing_components() {
         let event = json!({ "account_id": "a1" }); // missing user and platform
         let missing = validate_synthetic_request(&event);
-        assert_eq!(missing.user, true);
-        assert_eq!(missing.account_id, false);
-        assert_eq!(missing.platform, true);
+        assert!(missing.user);
+        assert!(!missing.account_id);
+        assert!(missing.platform);
     }
 
     #[test]
@@ -555,9 +555,9 @@ mod tests {
             "platform": "messenger"
         });
         let missing = validate_synthetic_request(&event);
-        assert_eq!(missing.user, false);
-        assert_eq!(missing.account_id, false);
-        assert_eq!(missing.platform, false);
+        assert!(!missing.user);
+        assert!(!missing.account_id);
+        assert!(!missing.platform);
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod tests {
             "platform": "messenger"
         });
         let missing = validate_synthetic_request(&event);
-        assert_eq!(missing.user, true);
+        assert!(missing.user);
     }
 
     #[test]
@@ -579,6 +579,6 @@ mod tests {
             "platform": "whatsapp"
         });
         let missing = validate_synthetic_request(&event);
-        assert_eq!(missing.account_id, false);
+        assert!(!missing.account_id);
     }
 }

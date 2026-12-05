@@ -1320,3 +1320,169 @@ async fn d360_ignores_meta_app_signature() {
     );
     assert_eq!(status_and_calls(config, req).await, (StatusCode::OK, 3));
 }
+
+// --- /video-events ---
+
+fn moviehouse_body(value_type: &str) -> serde_json::Value {
+    json!({
+        "user": "u1",
+        "account_id": "acct1",
+        "page": "acct1",
+        "platform": "messenger",
+        "data": { "currentTime": 31.2 },
+        "event": { "type": "external", "value": { "type": value_type, "id": "76979871" } }
+    })
+}
+
+#[tokio::test]
+async fn video_event_produces_the_same_record_as_synthetic() {
+    let video = Arc::new(MockProducer::new());
+    let resp = make_app(video.clone())
+        .oneshot(json_post(
+            "/video-events",
+            moviehouse_body("moviehouse:heartbeat"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let synthetic = Arc::new(MockProducer::new());
+    let resp = make_app(synthetic.clone())
+        .oneshot(json_post(
+            "/synthetic",
+            moviehouse_body("moviehouse:heartbeat"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (video_calls, synthetic_calls) = (video.get_calls(), synthetic.get_calls());
+    assert_eq!(video_calls.len(), 1);
+    assert_eq!(synthetic_calls.len(), 1);
+    let (topic, key, data) = &video_calls[0];
+    assert_eq!(topic, "test-events");
+    assert_eq!(key, "u1");
+
+    let mut produced: serde_json::Value = serde_json::from_slice(data).unwrap();
+    let mut reference: serde_json::Value = serde_json::from_slice(&synthetic_calls[0].2).unwrap();
+    assert!(produced["timestamp"].as_i64().unwrap() > 0);
+    produced["timestamp"] = json!(0);
+    reference["timestamp"] = json!(0);
+    assert_eq!(
+        serde_json::to_string(&produced).unwrap(),
+        serde_json::to_string(&reference).unwrap()
+    );
+    assert_eq!(
+        produced,
+        json!({
+            "user": "u1",
+            "account_id": "acct1",
+            "page": "acct1",
+            "platform": "messenger",
+            "data": { "currentTime": 31.2 },
+            "event": { "type": "external", "value": { "type": "moviehouse:heartbeat", "id": "76979871" } },
+            "source": "synthetic",
+            "timestamp": 0
+        })
+    );
+}
+
+#[tokio::test]
+async fn video_event_with_a_forbidden_type_is_400_and_produces_nothing() {
+    let mut not_external = moviehouse_body("moviehouse:play");
+    not_external["event"] =
+        json!({ "type": "restore_state", "value": { "type": "moviehouse:play", "id": "v" } });
+
+    for body in [moviehouse_body("payment:reloadly"), not_external] {
+        let producer = Arc::new(MockProducer::new());
+        let resp = make_app(producer.clone())
+            .oneshot(json_post("/video-events", body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(producer.get_calls().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn video_event_over_4kib_is_rejected_and_produces_nothing() {
+    let mut body = moviehouse_body("moviehouse:play");
+    body["padding"] = json!("x".repeat(5000));
+
+    let producer = Arc::new(MockProducer::new());
+    let resp = make_app(producer.clone())
+        .oneshot(json_post("/video-events", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(producer.get_calls().len(), 0);
+}
+
+#[tokio::test]
+async fn video_event_gate_on_missing_platform_is_400() {
+    let producer = Arc::new(MockProducer::new());
+    let mut config = make_config();
+    config.synthetic_require_conversation = true;
+    let mut body = moviehouse_body("moviehouse:play");
+    body.as_object_mut().unwrap().remove("platform");
+
+    let resp = make_app_with_config(producer.clone(), config)
+        .oneshot(json_post("/video-events", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(producer.get_calls().len(), 0);
+}
+
+#[tokio::test]
+async fn synthetic_still_accepts_any_event_type_and_forwards_unknown_fields() {
+    let producer = Arc::new(MockProducer::new());
+    let body = json!({
+        "user": "u1",
+        "account_id": "acct1",
+        "platform": "messenger",
+        "md": { "k": "v" },
+        "event": { "type": "repeat_payment", "value": { "anything": [1, 2] } }
+    });
+
+    let resp = make_app(producer.clone())
+        .oneshot(json_post("/synthetic", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let calls = producer.get_calls();
+    assert_eq!(calls.len(), 1);
+    let event: serde_json::Value = serde_json::from_slice(&calls[0].2).unwrap();
+    assert_eq!(event["event"]["type"], "repeat_payment");
+    assert_eq!(event["md"], json!({ "k": "v" }));
+}
+
+#[tokio::test]
+async fn synthetic_accepts_a_body_over_4kib() {
+    let producer = Arc::new(MockProducer::new());
+    let body = json!({ "user": "u1", "padding": "x".repeat(5000) });
+
+    let resp = make_app(producer.clone())
+        .oneshot(json_post("/synthetic", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(producer.get_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn video_event_cors_preflight_is_allowed() {
+    let app =
+        make_app(Arc::new(MockProducer::new())).layer(tower_http::cors::CorsLayer::permissive());
+    let req = Request::builder()
+        .method("OPTIONS")
+        .uri("/video-events")
+        .header("origin", "https://example.netlify.app")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.headers().contains_key("access-control-allow-origin"));
+}

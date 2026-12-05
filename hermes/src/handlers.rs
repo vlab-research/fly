@@ -24,6 +24,8 @@ use crate::producer::EventProducer;
 use crate::signature::{check_webhook_token, verify_sha256, TokenCheck};
 use crate::templates::handle_template_status_update;
 use crate::turn::{is_whatsapp_subscription, turn_events};
+use crate::video_event::{build_video_event, MAX_VIDEO_EVENT_BYTES};
+use tower_http::limit::RequestBodyLimitLayer;
 
 /// Must match main.rs's RequestBodyLimitLayer so the middleware's body
 /// buffering can never be the effective request-size limit.
@@ -93,6 +95,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/360dialog/:account_id", post(handle_d360))
         .route("/360dialog/:account_id/:token", post(handle_d360))
         .route("/synthetic", post(handle_synthetic))
+        .route(
+            "/video-events",
+            post(handle_video_event).layer(RequestBodyLimitLayer::new(MAX_VIDEO_EVENT_BYTES)),
+        )
         .route("/health", get(health))
         .with_state(state)
 }
@@ -566,10 +572,7 @@ pub async fn handle_synthetic(
         None => return StatusCode::BAD_REQUEST,
     };
 
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now_ms = now_ms();
 
     let mut message = body;
     message["source"] = Value::String("synthetic".to_string());
@@ -588,5 +591,51 @@ pub async fn handle_synthetic(
         .producer
         .produce(&state.config.event_topic, user, bytes);
 
+    StatusCode::OK
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Handles moviehouse video events (POST /video-events), the route browser
+/// clients post to; /synthetic is for in-cluster posters. Validation and the
+/// record are built by `video_event::build_video_event`; this only logs,
+/// produces and answers.
+pub async fn handle_video_event(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let value_type = body
+        .pointer("/event/value/type")
+        .and_then(Value::as_str)
+        .map(|t| t.chars().take(64).collect::<String>());
+
+    let event = match build_video_event(body, now_ms(), state.config.synthetic_require_conversation)
+    {
+        Ok(ev) => ev,
+        Err(reason) => {
+            warn!(
+                "[VIDEO_EVENT_REJECTED] {}: event_value_type={:?}",
+                reason, value_type
+            );
+            return StatusCode::BAD_REQUEST;
+        }
+    };
+
+    if event.is_incomplete_conversation() {
+        warn!(
+            "[INCOMPLETE_CONVERSATION] /video-events: missing account_id/platform for event_value_type={:?}",
+            value_type
+        );
+    }
+
+    let bytes = serde_json::to_vec(&event.message).expect("serialization is infallible");
+    state
+        .producer
+        .produce(&state.config.event_topic, event.key, bytes);
     StatusCode::OK
 }
