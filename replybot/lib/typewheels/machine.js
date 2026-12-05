@@ -897,13 +897,15 @@ function getPayment(ctx, qa, ref) {
   return payment
 }
 
+// userid, pageid and timestamp identify the conversation, so they always come
+// from the event and are applied last: the side-effect data can't set them.
 function _wrapSideEffect(ctx, data) {
   if (!data) return
   return {
+    ...data,
     userid: ctx.user.id,
     pageid: ctx.page.id,
     timestamp: ctx.timestamp,
-    ...data
   }
 }
 

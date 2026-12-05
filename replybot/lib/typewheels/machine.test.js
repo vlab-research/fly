@@ -4667,3 +4667,61 @@ describe('act() publishes the payment a rendered message carries', () => {
     should.not.exist(result.payment)
   })
 })
+
+describe('act() takes conversation identity from the event, not the side-effect data', () => {
+  const ctxFor = fields => ({
+    form: { id: 'PAYFORM', title: 'pay', fields, thankyou_screens: [] },
+    user: { id: 'U1' }, page: { id: 'P1' },
+    timestamp: 1788566896445, platform: 'whatsapp'
+  })
+
+  const payField = payment => ({
+    id: 'f1', ref: 'pay', type: 'statement', title: 'Sending…',
+    properties: { description: JSON.stringify({ payment }) }
+  })
+
+  const authored = {
+    provider: 'reloadly',
+    key: 'RELOADLY',
+    details: { number: '+15555550100', amount: 5 },
+    userid: 'OTHER_USER',
+    pageid: 'OTHER_PAGE',
+    timestamp: 1,
+    platform: 'messenger'
+  }
+
+  const state = { state: 'RESPONDING', question: 'pay', qa: [], forms: ['PAYFORM'], md: {} }
+
+  it('MAKE_PAYMENT ignores userid, pageid, timestamp and platform in the payment block', () => {
+    const { payment } = act(ctxFor([payField(authored)]), state, { action: 'MAKE_PAYMENT', question: 'pay' })
+
+    payment.userid.should.equal('U1')
+    payment.pageid.should.equal('P1')
+    payment.timestamp.should.equal(1788566896445)
+    payment.platform.should.equal('whatsapp')
+    payment.provider.should.equal('reloadly')
+    payment.key.should.equal('RELOADLY')
+    payment.details.should.eql({ number: '+15555550100', amount: 5 })
+  })
+
+  it('a payment carried by a rendered message ignores them too', () => {
+    const ctx = ctxFor([payField(authored)])
+    const { payment } = act(ctx, { ...state, question: null }, { action: 'RESPOND', question: 'pay' })
+
+    should.exist(payment)
+    payment.userid.should.equal('U1')
+    payment.pageid.should.equal('P1')
+    payment.timestamp.should.equal(1788566896445)
+    payment.platform.should.equal('whatsapp')
+  })
+
+  it('HANDOFF ignores userid, pageid and timestamp in the handoff data', () => {
+    const handoff = { mode: 'wait', userid: 'OTHER_USER', pageid: 'OTHER_PAGE', timestamp: 1 }
+    const result = act(ctxFor([]), state, { action: 'HANDOFF', handoff })
+
+    result.handoff.userid.should.equal('U1')
+    result.handoff.pageid.should.equal('P1')
+    result.handoff.timestamp.should.equal(1788566896445)
+    result.handoff.mode.should.equal('wait')
+  })
+})
