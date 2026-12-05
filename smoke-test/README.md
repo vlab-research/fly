@@ -524,7 +524,7 @@ once here.
    The wait arms when the echo of the button message returns (same mechanism as
    handoff).
 3. moviehouse POSTs `{user, page, event:{type:'external', value:{type:'moviehouse:play', id:'164118668'}}}`
-   to its baked-in `SERVER_URL` (`…/synthetic`). Replybot flattens the event
+   to its baked-in `SERVER_URL` (`…/video-events`). Replybot flattens the event
    into the hidden field **`e_moviehouse_play_id`** (= `"164118668"`).
 4. **Logic reacts to the event**: the field's rule jumps to `movie_watched`
    when `e_moviehouse_play_id == "164118668"`, else to `movie_timeout`. That is
@@ -532,9 +532,12 @@ once here.
 
 **Dependencies / gotchas:**
 - Both moviehouse deployments (`../moviehouse/`, `netlify.toml`) must post to
-  the `/synthetic` endpoint (Hermes) of their environment — verified:
-  prod → `https://fly-botserver.vlab.digital/synthetic`,
-  staging → `https://staging.fly-botserver.vlab.digital/synthetic`.
+  the `/video-events` route (Hermes) of their environment:
+  prod → `https://fly-botserver.vlab.digital/video-events`,
+  staging → `https://staging.fly-botserver.vlab.digital/video-events`.
+  To inject any other synthetic event by hand, port-forward to hermes
+  (`kubectl -n <ns> port-forward svc/gbv-hermes 8080:80`) and POST to
+  `http://localhost:8080/synthetic`; it is not on the public host.
 - The video **id must be quoted** in the `wait` (`"id":"164118668"`):
   moviehouse takes the id from a URL query param, so it always arrives as a
   *string*, and the wait matcher compares by strict equality (see `_matches` in

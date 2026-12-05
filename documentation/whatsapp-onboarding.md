@@ -251,10 +251,13 @@ Messenger-parity metadata`, which drives a **raw** webhook through `parseEvent`
 into `getState`.
 
 `user` is the recipient's phone number in E.164 without `+` (it becomes the
-Cloud API `to`), and `page` is the `phone_number_id`:
+Cloud API `to`), and `page` is the `phone_number_id`. `/synthetic` is not on the
+public host, so port-forward to hermes first:
 
 ```bash
-curl -X POST https://fly-botserver.vlab.digital/synthetic \
+kubectl -n vprod port-forward svc/gbv-hermes 8080:80 &
+curl -X POST http://localhost:8080/synthetic \
+  -H 'X-Vlab-Poster: manual' \
   -H 'Content-Type: application/json' \
   -d '{
     "user": "27123456789",
