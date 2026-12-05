@@ -108,7 +108,6 @@ src/
   services/
     api/            # API client — standard fetcher with Auth0 Bearer token
     auth/           # Auth0 integration and session management
-    cube/           # Cube.js client for analytics queries
 ```
 
 **Container pattern**: Feature components live in `src/containers/` and compose reusable pieces from `src/components/`. Containers typically handle data fetching, state management, and business logic, while components handle presentation.
