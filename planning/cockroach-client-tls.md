@@ -52,6 +52,16 @@ Staging first (vstag has no sql-exporter, bailers or vlab), then production.
 No downtime: clients keep working at every step; only step 4 can refuse a
 client, and it is undone by re-running migration 42.
 
+### Before anything: coordinate
+
+Other sessions deploy gbv too. Session "fly-f0" planned a gbv upgrade
+(dashboard v0.0.88 + a replybot fix) after vstag rev 142 / vprod rev 711 and
+was told to build on this branch's values. Before step 0: check
+`helm history gbv -n vstag --max 3` and `-n vprod`. If there are revisions
+newer than 142 / 711, find out where their values came from (ask fly-f0 via
+SendMessage) and merge those changes into this branch's values first, so this
+rollout does not revert them. Message fly-f0 before the first `helm upgrade`.
+
 ### 0. Prepare (repo only)
 
 In the worktree `/home/nandan/Documents/vlab-research/fly-crdb-secure`, branch
