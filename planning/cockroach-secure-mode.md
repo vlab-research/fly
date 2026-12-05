@@ -30,6 +30,9 @@ passwords are kept and applied: `documentation/secrets.md` § Database logins.
   and the vlab platform (`vlab/devops/.env-toixo`, now gitignored). tarot is
   scaled to 0. The stale NodePort `db-cockroachdb-external` is deleted.
 
+- Read-only `investigator` login for people and agents (migration 43, prod/18),
+  used through `devops/cockroach-ro.sh`. Live in vstag and vprod.
+
 **Still open:**
 - Phase C: clients still connect without TLS (`sslmode=disable`,
   `--accept-sql-without-tls`). Passwords cross the pod network in clear text.

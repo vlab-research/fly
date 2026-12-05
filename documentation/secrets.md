@@ -144,13 +144,44 @@ CockroachDB runs in secure mode, and every login needs a credential
 
 | Who | Logs in as | Credential |
 |---|---|---|
-| Operators, migrations | `root` | client certificate, through `devops/cockroach-sql.sh <ns>` |
+| People and agents investigating anything | `investigator` (read-only) | password, through `devops/cockroach-ro.sh <ns>` |
+| Operators, migrations, writes | `root` | client certificate, through `devops/cockroach-sql.sh <ns>` |
 | Each fly service | its own user (`replybot`, `scribble`, `dean`, ...) | password |
 | sql-exporter (monitoring) | `sql_exporter` | password |
 | bailer CronJobs (`bailer-job/kube/`) | `bailer` | password |
 | vlab platform (database `vlab`) | `vlab` | password |
 
 `chatroach`, `chatreader` and `adopt` are roles that cannot log in.
+
+### Read-only access: `devops/cockroach-ro.sh`
+
+The default way to look at a database, for people and agents alike:
+
+```bash
+bash devops/cockroach-ro.sh vprod                                  # interactive psql
+bash devops/cockroach-ro.sh vprod -c "SELECT count(*) FROM states"
+bash devops/cockroach-ro.sh vprod -A -F $'\t' -c "SHOW CLUSTER SESSIONS"   # TSV
+bash devops/cockroach-ro.sh vprod --db vlab -c "SELECT ..."         # other databases
+bash devops/cockroach-ro.sh vprod url    # holds a tunnel open, prints a URL for any client
+```
+
+`investigator` reads every table in every database (`chatroach`; in vprod also
+`vlab` and `tarot`), including tables created later and `credentials`, plus
+the cluster's own activity: live and past statements and sessions, insights,
+contention, jobs, settings, ranges and `system.*` tables. It cannot write, and
+its sessions start read-only. Statements stop after 5 minutes; for a longer one,
+`SET statement_timeout = '30m'`. On big tables (`messages` has 100M+ rows), add
+`AS OF SYSTEM TIME '-10s'` to read a snapshot without holding up writers.
+
+It needs `kubectl` access and `psql`; it tunnels with `kubectl port-forward`.
+Its password is in the gitignored `devops/cockroach/.env-investigator-<env>`
+(`investigator=<hex>`), kept out of the `cockroach-users` Secret so no pod has
+it. The script finds that file in the main worktree when run from another
+worktree. To rotate: write a new value, then
+`bash devops/cockroach/set-passwords.sh <ns> devops/cockroach/.env-investigator-<env>`.
+
+Grants: `devops/migrations/43-investigator-read-only.sql`, and
+`devops/migrations/prod/18-investigator-read-only.sql` for vlab and tarot.
 
 Each user can touch only the tables its code uses:
 `devops/migrations/41-service-db-grants.sql` lists them. A service that starts
