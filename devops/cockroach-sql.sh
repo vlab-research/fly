@@ -33,14 +33,26 @@ if ! kubectl get secret -n "$NAMESPACE" "$CLIENT_SECRET" > /dev/null 2>&1; then
     exit 1
 fi
 
+# A terminal on both ends gives an interactive shell; piped SQL needs none.
+if [[ -t 0 && -t 1 ]]; then
+    tty=true; tty_flag=-t
+else
+    tty=false; tty_flag=""
+fi
+
 # The Secret is type kubernetes.io/tls (tls.crt/tls.key); `cockroach sql`
 # looks for client.root.crt/client.root.key in --certs-dir.
-args_json=$(printf '%s\n' "$@" | jq -R . | jq -s .)
+if [[ $# -gt 0 ]]; then
+    args_json=$(printf '%s\n' "$@" | jq -R . | jq -s .)
+else
+    args_json='[]'
+fi
 overrides=$(jq -n \
     --arg image "$IMAGE" \
     --arg host "$HOST" \
     --arg secret "$CLIENT_SECRET" \
     --argjson args "$args_json" \
+    --argjson tty "$tty" \
     '{spec: {
         volumes: [{name: "certs", secret: {secretName: $secret, defaultMode: 256, items: [
             {key: "ca.crt", path: "ca.crt"},
@@ -51,11 +63,12 @@ overrides=$(jq -n \
             image: $image,
             stdin: true,
             stdinOnce: true,
+            tty: $tty,
             command: (["/cockroach/cockroach", "sql", "--certs-dir=/certs", "--host=\($host)"] + $args),
             volumeMounts: [{name: "certs", mountPath: "/certs"}]}]}}')
 
 exec kubectl run -n "$NAMESPACE" "cockroach-sql-$$" \
-    -i --rm --quiet --restart=Never \
+    -i $tty_flag --rm --quiet --restart=Never \
     --pod-running-timeout=5m \
     --image="$IMAGE" \
     --overrides="$overrides"
