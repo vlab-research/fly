@@ -137,6 +137,48 @@ This matters because `accounts.sh` **replaces the whole secret** — applying a
 hand-written file that is missing a key deletes that key from the cluster. Diff
 the file's key list against the live secret before every apply.
 
+## Database logins
+
+CockroachDB runs in secure mode, and every login needs a credential
+(`server.host_based_authentication.configuration`, set by migration 42):
+
+| Who | Logs in as | Credential |
+|---|---|---|
+| Operators, migrations | `root` | client certificate, through `devops/cockroach-sql.sh <ns>` |
+| Each fly service | its own user (`replybot`, `scribble`, `dean`, ...) | password |
+| sql-exporter (monitoring) | `sql_exporter` | password |
+| bailer CronJobs (`bailer-job/kube/`) | `bailer` | password |
+| vlab platform (database `vlab`) | `vlab` | password |
+
+`chatroach`, `chatreader` and `adopt` are roles that cannot log in.
+
+Each user can touch only the tables its code uses:
+`devops/migrations/41-service-db-grants.sql` lists them. A service that starts
+using a new table fails with SQLSTATE `42501`; add the grant there and re-run
+the migration.
+
+The passwords live in one gitignored file per environment,
+`devops/cockroach/.env-<env>` (`username=password`, hex from
+`openssl rand -hex 32`; template `.env-example`). That one file sets the
+database side and the Kubernetes side:
+
+```bash
+bash devops/cockroach/set-passwords.sh <ns> devops/cockroach/.env-<env>    # ALTER USER ... WITH PASSWORD
+bash devops/secrets.sh <ns> cockroach-users devops/cockroach/.env-<env>    # the Secret pods read
+bash devops/secrets.sh monitoring cockroach-users devops/cockroach/.env-production  # sql-exporter (prod only)
+```
+
+Pods read their password from the `cockroach-users` Secret by key
+(`secretKeyRef` in `devops/values/<env>.yaml`). Clients that take a single URL
+build it with Kubernetes interpolation, e.g.
+`postgresql://exporter:$(DB_PASSWORD)@...`. vlab is the exception: its
+`PG_URL`, password included, is in the gitignored `vlab/devops/.env-toixo`,
+applied as the `vlab-db-envs` Secret.
+
+To rotate a password, change it in the file, run both commands, then restart
+the clients (pods do not reload secrets). Between the two commands the client
+holds the old password, so new connections fail until the restart.
+
 ## Gotcha: database URL schemes
 
 `DATABASE_URL` values consumed by libpq-based clients (psycopg, `pg`, anything

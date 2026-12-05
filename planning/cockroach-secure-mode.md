@@ -8,30 +8,37 @@ connection, applications not running as `root`, and humans using named users.
 Review date: 2026-12-05. Live state was read with read-only `kubectl` and SQL
 `SHOW` queries.
 
-## STATUS (2026-12-05 00:25 UTC)
+## STATUS (2026-12-05 00:50 UTC)
 
-**Phase A is done in vstag and vprod.** Both clusters run secure mode
-(`--certs-dir`, `--accept-sql-without-tls`). Root and admin need the client
-certificate; an unauthenticated connection as root is refused (verified in both).
+**Phases A and B, and the least-privilege part of D, are done in vstag and
+vprod.** Every login needs a credential: root a client certificate, every
+application user a password. No `trust` rule remains (migration 42). Each user
+has only the table privileges its code uses (migration 41); `chatroach`,
+`chatreader` and `adopt` can no longer log in, and `test` is dropped. How the
+passwords are kept and applied: `documentation/secrets.md` § Database logins.
 
-- vstag restarted 23:43 UTC 12-04 (~40 s outage). vprod restarted 00:17:45 to
-  00:23:21 UTC (~5.5 min; the old pods took ~5 min to terminate, and the new
-  secure nodes could not serve until they had).
-- Before the vprod restart: GCE snapshots of all four data disks
+- Secure-mode restarts: vstag 23:43 UTC 12-04 (~40 s), vprod 00:17:45 to
+  00:23:21 UTC (~5.5 min; the old pods took ~5 min to terminate). Before the
+  vprod restart: GCE snapshots of all four data disks
   (`crdb-pre-secure-20261205-n0..n3`) and a copy of each node's log directory.
-- Every service connects as its own user (migration 39). The vlab platform
-  moved from root to `vlab` (prod migration 17, `vlab/devops/.env-toixo`). The
-  exporter moved from root to `exporter` (values override). tarot is scaled to
-  0. The stale NodePort `db-cockroachdb-external` is deleted.
-- **Not yet done: passwords (Phase B).** Application users are still on the
-  `trust` line of migration 40. Anything in the cluster can still connect as
-  `chatroach` or a service user, without a password, and read and write the
-  chatroach tables. Root is closed; the data is not, yet.
-- The Go DSN fixes (dean, dinersclub, formcentral, scribble, exodus) are on
-  this branch, not yet released.
-- Ops: `devops/cockroach-sql.sh <ns>` is root SQL via the client cert; the
-  migration runners use it. Other scripts that hard-code `--insecure` are
-  broken until switched over.
+- Passwords and grants: vstag 00:39 UTC, vprod 00:46 UTC, no downtime. Verified
+  in both: every client connects as its own user; no auth or privilege errors;
+  root, admin and service users without a password are refused; `chatroach` is
+  refused. sql-exporter metrics are intact.
+- Outside the gbv chart: sql-exporter (chart `devops/sql-exporter`), the
+  `vlab-bailer-*` CronJobs (`bailer-job/kube/`, applied with `kubectl apply`),
+  and the vlab platform (`vlab/devops/.env-toixo`, now gitignored). tarot is
+  scaled to 0. The stale NodePort `db-cockroachdb-external` is deleted.
+
+**Still open:**
+- Phase C: clients still connect without TLS (`sslmode=disable`,
+  `--accept-sql-without-tls`). Passwords cross the pod network in clear text.
+- The vlab chart's migration hook connects as root without a certificate and
+  will fail on the next vlab deploy.
+- Scripts that hard-code `--insecure` (Makefile, associate-whatsapp-number.sh,
+  backfill scripts, the study-health and triage skills) need switching to
+  `devops/cockroach-sql.sh`.
+- Stale `gbv-cockroachdb-rotate-self-signer-client` Jobs to clean up.
 
 Surprises recorded for next time:
 - Both namespaces had ~80-90 Jobs from `gbv-cockroachdb-rotate-self-signer-client`,

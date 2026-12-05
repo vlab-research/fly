@@ -79,8 +79,8 @@ versionLinksniffer: &vlinksniffer v0.0.9
 #   names the column -- and DEAN_FOLLOWUP_MAX of 23 hours below.
 # v0.0.49: follow-ups only on the platforms in DEAN_FOLLOWUP_PLATFORMS (PR
 #   #183). REQUIRES that variable below -- dean refuses to start without it.
-versionDean: &vdean v0.0.49
-versionScribble: &vscribble v0.0.35
+versionDean: &vdean v0.0.50
+versionScribble: &vscribble v0.0.36
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and these values move together, never separately:
@@ -91,8 +91,8 @@ versionScribble: &vscribble v0.0.35
 # so Tigo Honduras numbers are reached (VIR-54); see production.yaml.
 # v0.0.54: only failures another number could fix reach the form; the rest are
 # withheld and re-driven; see production.yaml.
-versionDinersclub: &vdinersclub v0.0.54
-versionFormcentral: &vformcentral v0.0.14-wa
+versionDinersclub: &vdinersclub v0.0.55
+versionFormcentral: &vformcentral v0.0.15
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
 # v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
 versionExporter: &vexporter v0.8.3
@@ -102,7 +102,7 @@ versionExporter: &vexporter v0.8.3
 # v0.2.8: bail platform comes from the owner's credential (VIR-60, VIR-64);
 # see production.yaml.
 # v0.2.9: user_list bails may carry conditions (VIR-111); see production.yaml.
-versionExodus: &vexodus v0.2.9
+versionExodus: &vexodus v0.2.10
 # v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
 # v0.1.32: chat-events partitioner matches hermes (murmur2_random).
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
@@ -191,6 +191,11 @@ dinersclub:
       value: "26257"
     - name: CHATBASE_USER
       value: "dinersclub"
+    - name: CHATBASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dinersclub
     - name: CHATBASE_MAX_CONNECTIONS
       value: "1"
     - name: KAFKA_BROKERS
@@ -245,7 +250,10 @@ dean:
   - name: CHATBASE_USER
     value: "dean"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: dean
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -375,7 +383,10 @@ scribble:
   - name: CHATBASE_USER
     value: "scribble"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: scribble
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -464,7 +475,10 @@ replybot:
   - name: CHATBASE_USER
     value: "replybot"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: replybot
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -539,7 +553,10 @@ formcentral:
   - name: CHATBASE_USER
     value: "formcentral"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: formcentral
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -619,9 +636,15 @@ dashboard:
     - name: CUBEJS_DB_USER
       value: 'dashboard'
     - name: DB_PASSWORD
-      value: ''
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dashboard
     - name: CUBEJS_DB_PASS
-      value: ''
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dashboard
     - name: DB_HOST
       value: *host
     - name: CUBEJS_DB_HOST
@@ -874,8 +897,13 @@ exporter:
       value: "exporter"
     # Overrides DATABASE_URL from the `exporter` secret (explicit env wins over
     # envFrom), so the exporter connects as its own user rather than root.
+    - name: "DB_PASSWORD"
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: exporter
     - name: "DATABASE_URL"
-      value: "postgresql://exporter@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+      value: "postgresql://exporter:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
     - name: KAFKA_BROKERS
       value: *kb
     - name: KAFKA_TOPIC
@@ -900,7 +928,10 @@ exodus:
   - name: CHATBASE_USER
     value: "exodus"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: exodus
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -988,8 +1019,13 @@ message-worker:
     value: "vlab-staging-message-worker"
   - name: KAFKA_AUTO_OFFSET_RESET
     value: "latest"
+  - name: DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: message_worker
   - name: DATABASE_URL
-    value: "postgresql://message_worker@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+    value: "postgresql://message_worker:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
   - name: PGAPPNAME
     value: "message-worker"
   - name: BOTSERVER_URL

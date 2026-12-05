@@ -21,8 +21,15 @@ spec:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.passwordSecret.name }}
+                  key: {{ .Values.database.passwordSecret.key }}
           args:
             - "--config.file=/etc/sql-exporter/config.yml"
+            - {{ printf "--config.data-source-name=%s" .Values.database.dataSourceName | quote }}
           ports:
             - name: metrics
               containerPort: {{ .Values.exporter.port }}
