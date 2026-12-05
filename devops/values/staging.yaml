@@ -43,7 +43,7 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
 # v0.0.87: 360dialog connect form, partner webhook tokens, media_handle.provider
 #   (VIR-124). REQUIRES MIGRATION 38 and the provider-webhook secret.
-versionDashboard: &vdashboard v0.0.87
+versionDashboard: &vdashboard v0.0.88
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
@@ -72,7 +72,7 @@ versionHermes: &vhermes v0.0.9
 #   participant gets the stale-tap message and the current question again
 #   (VIR-113, PR #211). Also carries the VIR-46 payment fixes. Pairs with
 #   message-worker v0.1.31.
-versionReplybot: &vreplybot v0.0.231
+versionReplybot: &vreplybot v0.0.232
 versionLinksniffer: &vlinksniffer v0.0.9
 # v0.0.48: FollowUps measures from states.last_inbound and only nudges
 #   someone who has answered (PR #180). REQUIRES MIGRATION 33 -- the query
