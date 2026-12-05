@@ -81,7 +81,7 @@ versionBotserver: &vbotserver v0.0.12
 # v0.0.7: Kafka producer linger 1000ms -> 5ms.
 # v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
 #   (VIR-124). REQUIRES the provider-webhook secret.
-versionHermes: &vhermes v0.0.8
+versionHermes: &vhermes v0.0.9
 # ############################################################################
 # MUST be >= v0.0.221 -- this file no longer sets CHATBASE_BACKEND.
 #
@@ -1154,9 +1154,17 @@ hermes:
     # every connected number's webhook URL changing. PROVIDER_WEBHOOK_BASE_URL
     # (dashboard) names this host.
     hosts:
+      # Only the routes outside callers use. /synthetic is for in-cluster
+      # posters and must not be listed here.
       - host: fly-botserver.vlab.digital
         paths:
-          - path: '/'
+          - path: '/webhooks'
+            pathType: Prefix
+          - path: '/whatsapp'
+            pathType: Prefix
+          - path: '/video-events'
+            pathType: Prefix
+          - path: '/health'
             pathType: Prefix
       - host: fly-providers.vlab.digital
         paths:
