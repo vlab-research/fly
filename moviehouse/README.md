@@ -123,7 +123,7 @@ and why the design choices below are stricter than linksniffer's.
 ## Conversation identity
 
 moviehouse is a **producer of `chat-events`** — the seventh service that POSTs to
-hermes' `/synthetic` endpoint — and it is bound by the same contract as the other
+hermes' `/video-events` endpoint — and it is bound by the same contract as the other
 six: every event must carry the conversation triple `(platform, account_id,
 user_id)`. See `../documentation/event-envelope.md`.
 
@@ -391,7 +391,7 @@ Replybot owns the URL end to end, so moviehouse's production address is declared
 replybot's config, not in this directory:
 
 - **Cluster side** — `devops/values/production.yaml`: `replybot.env.MOVIEHOUSE_URL = "https://virtuallab-videos.netlify.app"` (and staging equivalent)
-- **Netlify side** — `moviehouse/netlify.toml`: `SERVER_URL` (mustache-substituted into `src/script.js`), which posts to hermes at `https://fly-botserver.vlab.digital/synthetic`
+- **Netlify side** — `moviehouse/netlify.toml`: `SERVER_URL` (mustache-substituted into `src/script.js`), which posts to hermes at `https://fly-botserver.vlab.digital/video-events`
 
 Moviehouse's own `SERVER_URL` and replybot's `MOVIEHOUSE_URL` are independent config
 values in independent files in independent systems. Both have to be correct for the
@@ -412,7 +412,7 @@ account id, or an unrecognised platform value, loses its events (hermes 400s the
 
 ## See also
 
-- `../documentation/event-envelope.md` — the `/synthetic` contract and the producer set
+- `../documentation/event-envelope.md` — the `chat-events` envelope contract and the producer set
 - `../documentation/questions.md` § "Videos (Moviehouse)" — how a researcher authors one
 - `../linksniffer/README.md` — the other first-party page replybot stamps, and where its choices differ
 - `../planning/moviehouse-conversation-identity.md` — why the platform is omitted rather than assumed

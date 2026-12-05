@@ -19,7 +19,7 @@ const userId = MoviehouseIdentity.resolveUser(params);
 const useExtensions = params['useExtensions'] === 'true';
 
 // The conversation this page's events belong to, resolved once from the query
-// string. Every /synthetic POST must carry the triple
+// string. Every /video-events POST must carry the triple
 // (platform, account_id, user_id) -- see ../documentation/event-envelope.md.
 // A `moviehouse` field gets all three for free: replybot builds the URL.
 const conversation = MoviehouseIdentity.resolveConversation(params);

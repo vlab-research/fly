@@ -24,6 +24,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `/turn/{account_id}[/{token}]` | POST | Turn.io WhatsApp webhook ingestion (derived webhook token required) |
 | `/360dialog/{account_id}[/{token}]` | POST | 360dialog WhatsApp webhook ingestion (derived webhook token required) |
 | `/synthetic` | POST | Pre-normalized UniversalEvent injection (internal, no signature check) |
+| `/video-events` | POST | moviehouse player events from participants' browsers; strict allowlist, 4 KiB body limit |
 | `/health` | GET | Readiness probe — 200 when Kafka producer ready, 503 otherwise |
 
 ## Environment Variables
@@ -220,6 +221,51 @@ Headers: X-Vlab-Poster: <service name>      // for attributing rejections
    `platform` when derivable.
 3. **Publish:** Kafka message keyed by `user`, body is the stamped JSON.
 
+### Video Events (`/video-events`)
+
+The route browser clients post to. Its only client is moviehouse, the video page
+participants open from a survey; `/synthetic` is for in-cluster posters and accepts
+any event, so the two are separate routes.
+
+```jsonc
+POST /video-events
+Content-Type: application/json
+{
+  "user":       "<user_id>",                // required, 1-64 chars, no control chars
+  "account_id": "<account_id>",             // optional, same rules; `page` is the fallback
+  "page":       "<account_id>",
+  "platform":   "messenger" | "whatsapp",   // optional; any other value is 400
+  "data":       { ... },                    // Vimeo player payload, sanitized
+  "event": { "type": "external",
+             "value": { "type": "moviehouse:<x>", "id": "<video_id>" } }  // id 1-64 chars
+}
+```
+
+- **Allowlist.** `event.type` must be `external` and `event.value.type` one of
+  `moviehouse:play`, `:pause`, `:ended`, `:seeked`, `:volumechange`,
+  `:playbackratechange`, `:error`, `:heartbeat`. Anything else is **400**, nothing
+  produced.
+- **Rebuild, don't forward.** The body is deserialized into a typed struct and a new
+  record is built from the validated fields only; unknown fields at any level are
+  dropped, not rejected. The record is the one `/synthetic` would produce for the same
+  moviehouse body, key order included — `user, account_id, page, platform, data, event,
+  source: "synthetic", timestamp` — keyed by `user` on `EVENT_TOPIC`, so replybot
+  cannot tell the routes apart. `account_id` and `page` are both emitted with the
+  resolved account.
+- **`data` is sanitized, never a 400** (a 400 would lose a real video event): a
+  non-object becomes `{}`; at most 16 entries are kept whose key is at most 32 chars
+  and whose value is a number, bool, null, or a string of at most 256 chars.
+- **Body limit 4 KiB** on this route (413), inside the global 5 MiB limit.
+- **The conversation gate applies.** `SYNTHETIC_REQUIRE_CONVERSATION` governs this route
+  exactly as it governs `/synthetic`: gate on, a missing `account_id` or `platform` is
+  400; gate off, it is accepted and logged `[INCOMPLETE_CONVERSATION]`.
+- **Rejections** are logged at warn as `[VIDEO_EVENT_REJECTED] <reason>` with the
+  `event.value.type` if any; the body is not logged.
+
+The pure core is `src/video_event.rs` `build_video_event`; `handle_video_event` in
+`src/handlers.rs` only logs, produces and answers. CORS is the global permissive layer
+from `main.rs`, so the browser's `application/json` preflight succeeds.
+
 ## Source Schema & Account ID Stamping
 
 Every event hermes publishes — all three shapes — carries two normalized top-level fields
@@ -303,7 +349,8 @@ with "hermes could not derive it":
 |---|---|
 | `[NO_USER]` | `/synthetic` with no `user`. Always 400. |
 | `[NO_CONVERSATION]` | `/synthetic` missing `account_id`/`platform`, gate **on**. 400. |
-| `[INCOMPLETE_CONVERSATION]` | same, gate **off**. Accepted — this is the rollout counter. |
+| `[INCOMPLETE_CONVERSATION]` | same, gate **off**. Accepted — this is the rollout counter. Also logged by `/video-events`. |
+| `[VIDEO_EVENT_REJECTED]` | `/video-events` body failed validation (including gate **on** with `account_id`/`platform` missing). 400. |
 | `[NO_CONVERSATION_MESSENGER]` | `account_id` not derivable from a Messenger webhook |
 | `[NO_CONVERSATION_WHATSAPP]` | `phone_number_id` empty on a WhatsApp webhook |
 
