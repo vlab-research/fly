@@ -17,10 +17,8 @@ certificate; an unauthenticated connection as root is refused (verified in both)
 - vstag restarted 23:43 UTC 12-04 (~40 s outage). vprod restarted 00:17:45 to
   00:23:21 UTC (~5.5 min; the old pods took ~5 min to terminate, and the new
   secure nodes could not serve until they had).
-- Before the vprod restart, for the 2026-12-04 incident: GCE snapshots
-  `crdb-pre-secure-20261205-n0..n3` (READY), node log directories copied, and
-  the in-memory statement data exported. See
-  `accounting/hack-inputs/PRESERVATION.md`.
+- Before the vprod restart: GCE snapshots of all four data disks
+  (`crdb-pre-secure-20261205-n0..n3`) and a copy of each node's log directory.
 - Every service connects as its own user (migration 39). The vlab platform
   moved from root to `vlab` (prod migration 17, `vlab/devops/.env-toixo`). The
   exporter moved from root to `exporter` (values override). tarot is scaled to
