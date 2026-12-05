@@ -1,6 +1,6 @@
 # CockroachDB client TLS: plan and runbook
 
-Status: **approved by the owner 2026-12-05, not started.** Phases C of
+Status: **approved by the owner 2026-12-05, not started.** Phase C of
 `planning/cockroach-secure-mode.md`. Read that file's STATUS section and
 `documentation/secrets.md` § Database logins first.
 
@@ -29,7 +29,7 @@ clients.
 | message-worker | values | pgx v5 | `?sslmode=` in `DATABASE_URL` value | `sslmode=disable` -> `require` |
 | exporter | values | psycopg 3 | `?sslmode=` in `DATABASE_URL` value (overrides the secret's) | `disable` -> `require` |
 | replybot | values | node-postgres 8.21.0, `new Pool({user,host,database,password,port})`, no `ssl` key | env `PGSSLMODE` | add `PGSSLMODE=no-verify` |
-| dashboard + media-reconciler CronJob (same env block) | values | node-postgres 8.6.0 (own pool, no `ssl` key) and Cube `@cubejs-backend/postgres-driver` 0.10 (`ssl: process.env.CUBEJS_DB_SSL ? {} : undefined`) | env `PGSSLMODE` | add `PGSSLMODE=no-verify`; do **not** set `CUBEJS_DB_SSL` |
+| dashboard + media-reconciler CronJob (same env block) | values | node-postgres 8.6.0 (own pool, no `ssl` key) | env `PGSSLMODE` | add `PGSSLMODE=no-verify`. Cube is being removed from dashboard-server; ignore it and its `CUBEJS_DB_*` env. If it is still deployed, `PGSSLMODE` covers it too (its driver leaves `ssl` unset unless `CUBEJS_DB_SSL` is set, so don't set that) |
 | sql-exporter (prod only, namespace monitoring) | `devops/sql-exporter/values.yaml` `database.dataSourceName` | Go (pgx) | `?sslmode=` in the DSN | `disable` -> `require` |
 | vlab-bailer-* CronJobs (prod only, 7 files) | `bailer-job/kube/` (`embedpamena-country-missing-bail/embedpamena-{ksa-ar,ksa-en,uae-ar,uae-en}.yaml`, `girleffect-baseline-endline.yaml`, `hpvincentive-endline.yaml`, `sigap-endline.yaml`); not a git repo; applied with `kubectl apply -n vprod -f` | psycopg | `DB_CONF` URL has no sslmode (libpq default `prefer`, so probably already TLS) | append `?sslmode=require` |
 | vlab platform: vlab-dashboard, vlab-conf-dashboard, 9 vlab-* CronJobs (prod only) | `vlab/devops/.env-toixo` (gitignored) -> Secret `vlab-db-envs` key `PG_URL` | pgx v4 | `?sslmode=` in `PG_URL` | `disable` -> `require`, apply with `devops/secrets.sh vprod vlab-db-envs <path>`, restart the two Deployments |
