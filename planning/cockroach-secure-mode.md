@@ -8,6 +8,41 @@ connection, applications not running as `root`, and humans using named users.
 Review date: 2026-12-05. Live state was read with read-only `kubectl` and SQL
 `SHOW` queries.
 
+## STATUS (2026-12-05 00:25 UTC)
+
+**Phase A is done in vstag and vprod.** Both clusters run secure mode
+(`--certs-dir`, `--accept-sql-without-tls`). Root and admin need the client
+certificate; an unauthenticated connection as root is refused (verified in both).
+
+- vstag restarted 23:43 UTC 12-04 (~40 s outage). vprod restarted 00:17:45 to
+  00:23:21 UTC (~5.5 min; the old pods took ~5 min to terminate, and the new
+  secure nodes could not serve until they had).
+- Before the vprod restart, for the 2026-12-04 incident: GCE snapshots
+  `crdb-pre-secure-20261205-n0..n3` (READY), node log directories copied, and
+  the in-memory statement data exported. See
+  `accounting/hack-inputs/PRESERVATION.md`.
+- Every service connects as its own user (migration 39). The vlab platform
+  moved from root to `vlab` (prod migration 17, `vlab/devops/.env-toixo`). The
+  exporter moved from root to `exporter` (values override). tarot is scaled to
+  0. The stale NodePort `db-cockroachdb-external` is deleted.
+- **Not yet done: passwords (Phase B).** Application users are still on the
+  `trust` line of migration 40. Anything in the cluster can still connect as
+  `chatroach` or a service user, without a password, and read and write the
+  chatroach tables. Root is closed; the data is not, yet.
+- The Go DSN fixes (dean, dinersclub, formcentral, scribble, exodus) are on
+  this branch, not yet released.
+- Ops: `devops/cockroach-sql.sh <ns>` is root SQL via the client cert; the
+  migration runners use it. Other scripts that hard-code `--insecure` are
+  broken until switched over.
+
+Surprises recorded for next time:
+- Both namespaces had ~80-90 Jobs from `gbv-cockroachdb-rotate-self-signer-client`,
+  stuck for years because their ServiceAccount only exists with TLS on. They
+  launched once it did; they are idempotent and skipped.
+- The chart's post-upgrade `cockroach init` hook blocks until the nodes restart
+  secure, so the first TLS upgrade holds helm until the manual restart.
+- `trust` must list users by name. A blanket rule would admit `admin`.
+
 ---
 
 ## 1. What we have now
