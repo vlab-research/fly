@@ -44,8 +44,8 @@ from the dashboard, but builds from the same `fly` repo.
 - **Production branch**: `main` → `virtuallab-videos.netlify.app`
 - **Staging branch**: `staging` → `staging--virtuallab-videos.netlify.app`
 - **Per-context config**: `moviehouse/netlify.toml` sets `SERVER_URL` and `APP_ID` per context.
-  Staging → `https://staging.fly-botserver.vlab.digital/synthetic` + Facebook test app
-  `790352681363186`. Production → `https://fly-botserver.vlab.digital/synthetic` + app
+  Staging → `https://staging.fly-botserver.vlab.digital/video-events` + Facebook test app
+  `790352681363186`. Production → `https://fly-botserver.vlab.digital/video-events` + app
   `699455733740842`.
 
 **Enabling staging (gotcha):** the `[context.staging.environment]` block in `netlify.toml`

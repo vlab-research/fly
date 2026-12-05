@@ -272,7 +272,8 @@ which is the point of choosing it.
 fixed.** `moviehouse` is a **browser page**, deployed from **Netlify**, not a cluster
 service. It has no `BOTSERVER_URL`, no Deployment, and no entry in any values file: its
 endpoint is `SERVER_URL` in `moviehouse/netlify.toml`
-(`https://fly-botserver.vlab.digital/synthetic` — hermes' reused hostname),
+(`https://fly-botserver.vlab.digital/video-events` — hermes' browser route; see
+`hermes/README.md` "Video Events"),
 mustache-substituted into `moviehouse/src/script.js` at build time. Enumerating producers
 from cluster config is therefore structurally incomplete, and any future audit of the
 producer set must include `moviehouse/` explicitly.

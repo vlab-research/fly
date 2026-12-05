@@ -198,6 +198,11 @@ follow-ups, dinersclub's payment results, replybot's and message-worker's
 `machine_report`s, linksniffer's click events, exodus' bails. Also the entry point for
 staging tests and admin tooling, since it needs no Meta webhook setup.
 
+It is reachable only inside the cluster (`http://gbv-hermes/synthetic`); the public
+Ingress lists `/webhooks`, `/whatsapp`, `/video-events` and `/health` only. From a
+laptop: `kubectl -n <ns> port-forward svc/gbv-hermes 8080:80`, then POST to
+`http://localhost:8080/synthetic`. Browser clients use `/video-events`.
+
 **The body is NOT a UniversalEvent.** Normalization happens downstream in replybot's
 `event-normalizer.js`. Hermes takes a flat envelope, stamps `source`, `timestamp` and the
 conversation fields onto it, and publishes it as-is. Unknown fields pass through
