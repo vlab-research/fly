@@ -54,20 +54,23 @@ client, and it is undone by re-running migration 42.
 
 ### Before anything: coordinate
 
-Other sessions deploy gbv too. Session "fly-f0" planned a gbv upgrade
-(dashboard v0.0.88 + a replybot fix) after vstag rev 142 / vprod rev 711 and
-was told to build on this branch's values. Before step 0: check
-`helm history gbv -n vstag --max 3` and `-n vprod`. If there are revisions
-newer than 142 / 711, find out where their values came from (ask fly-f0 via
-SendMessage) and merge those changes into this branch's values first, so this
-rollout does not revert them. Message fly-f0 before the first `helm upgrade`.
+State when this runbook was last updated (2026-12-05 ~01:50 UTC): main is
+`31ccb4a4` and matches live in both namespaces (gbv vstag rev 143, vprod rev
+712, deployed by session "fly-f0": replybot v0.0.232, dashboard v0.0.88, Cube
+removed). Work happens on branch `feature/crdb-client-tls` (from main) in the
+worktree `/home/nandan/Documents/vlab-research/fly-crdb-secure`.
+
+Before step 0: `git fetch` and `helm history gbv -n vstag --max 3` / `-n vprod`.
+If main moved or there are revisions newer than 143 / 712, rebase onto main and
+check that live values match main (`helm get values gbv -n <ns>` against the
+values file) before deploying, so this rollout reverts nothing. Message fly-f0
+before the first `helm upgrade`, and again when finished: its kubelet
+read-only-port change (PR #276, merged, not applied) waits for this work,
+because the node-pool update may recreate nodes.
 
 ### 0. Prepare (repo only)
 
-In the worktree `/home/nandan/Documents/vlab-research/fly-crdb-secure`, branch
-`feature/crdb-secure-mode` (PR #272; check `git fetch && git log HEAD..origin/main`
-first and rebase if main moved — main carries hermes v0.0.9 and the narrowed
-hermes ingress, which a stale branch would revert):
+In the worktree, on `feature/crdb-client-tls`:
 
 1. `devops/values/production.yaml` and `staging.yaml`: the changes in the
    table (CHATBASE_SSLMODE on dean, scribble, formcentral, dinersclub, exodus;
