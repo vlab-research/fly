@@ -91,7 +91,7 @@ When using subagents, pick the right type:
 
 **Read this before starting anything in `planning/`.** That directory holds 200+
 documents, most of them finished work; `ls` is not a useful index. This section
-names the one live thread so you do not have to find it by luck.
+names the live threads so you do not have to find them by luck.
 
 ### Multi-platform / conversation identity migration — IN PROGRESS
 
@@ -128,6 +128,17 @@ Do not delete anything in this cluster before Phase 3 lands;
 `multi-platform-plan.md` § "Doc hygiene" says what already went and why.
 
 When this migration finishes, delete this section.
+
+### Credentials & API keys migration — Phase 0 done, Phase 1 next
+
+`planning/credentials-and-api-keys.md` is AUTHORITATIVE for phases, status and
+the security invariants. Phase 0 (registry-allowlist redaction, generic-writer
+guard, one error shape) shipped on `feature/credentials-phase0` — §3 Phase 0
+records the deltas. Phase 1 — the `api_keys` table, `fly_`-prefixed v2 keys,
+the clean break that deletes every legacy `api_token` row, and the Access page
+(UI decided: `planning/api-key-ui-designs.md`, Option C) — is next, and §4's
+open questions 1–3 want a human decision before it starts. The loose `secrets`
+credential entity is a feature, not debt — read §1.2 before "fixing" it.
 
 ## Documentation Locations
 
