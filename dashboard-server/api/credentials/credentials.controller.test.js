@@ -33,20 +33,23 @@ describe('generic /credentials writer', () => {
   beforeEach(() => authMiddleware.clearCredentialCache());
 
   afterEach(async () => {
-    await pool.query(
-      `DELETE FROM credentials WHERE userid = (SELECT id FROM users WHERE email = $1)`,
-      [email],
-    );
+    const ids = '(SELECT id FROM users WHERE email = $1)';
+    await pool.query(`DELETE FROM credential_events WHERE userid IN ${ids}`, [email]);
+    await pool.query(`DELETE FROM api_keys WHERE userid IN ${ids}`, [email]);
+    await pool.query(`DELETE FROM credentials WHERE userid IN ${ids}`, [email]);
   });
 
   /*
-   * THE C1 PIN. A key scoped to credentials:write must not be able to
-   * rewrite api_token rows — its own least of all, or it could unscope
-   * itself. The write is refused and the key's scopes are untouched.
+   * THE C1 PIN. A key scoped to credentials:write must not be able to grow
+   * its own power. The extinct api_token entity is still refused by the
+   * generic writer (nothing may ever write one again), and key management —
+   * the only writer of api_keys rows — is out of reach entirely without
+   * auth:write, which no preset or Custom selection grants. The key's
+   * scopes are untouched by every refusal.
    */
-  it('refuses a credentials:write key rewriting its own api_token row, and leaves its scopes alone', async () => {
+  it('keeps a credentials:write key away from key rows, and leaves its scopes alone', async () => {
     const created = await request(app)
-      .post('/api/v1/auth/api-token')
+      .post('/api/v1/auth/api-keys')
       .set(bearer(unscoped))
       .send({ name: 'self-escalator', scopes: ['credentials:write'] })
       .expect(201);
@@ -64,6 +67,14 @@ describe('generic /credentials writer', () => {
       .set(bearer(token))
       .send({ entity: 'api_token', key: 'brand-new', details: { scopes: ['*'] } })
       .expect(400);
+
+    // Key management needs auth:write, which this key does not hold.
+    await request(app).get('/api/v1/auth/api-keys').set(bearer(token)).expect(403);
+    await request(app)
+      .patch(`/api/v1/auth/api-keys/${created.body.public_id}`)
+      .set(bearer(token))
+      .send({ scopes: ['*'] })
+      .expect(403);
 
     // Unchanged scopes: still refused everywhere except credentials.
     await request(app).get('/api/v1/surveys').set(bearer(token)).expect(403);
