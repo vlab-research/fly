@@ -1008,12 +1008,18 @@ go test -cover ./...
 
 ### Test Database
 
-Tests that access the database require it to be running:
+Tests that access the database require fly's test cluster on host port 5433,
+with the migrations applied:
 
 ```bash
-docker-compose -f test.yaml up -d cockroachdb
+make -C ../devops test-db   # recreates the vlab-cockroach container
 go test ./...
 ```
+
+`vlab/devops`'s `make test-db` also binds 5433, as `vlab-recruitment-test`,
+which has no `chatroach` database. If the tests fail with `database "chatroach"
+does not exist`, that container holds the port: remove it and re-run the target
+above.
 
 ### Test configuration comes from `init()`, not your shell
 
@@ -1025,11 +1031,9 @@ consequences that have bitten us:
 1. **It clobbers your shell.** `os.Setenv` is unconditional, so exporting a
    variable before `go test` has no effect. To point the tests somewhere else
    you must edit that `init()`.
-2. **`CHATBASE_PORT` is `26257`, not `5433`.** The tests talk to whichever
-   cluster is on host port 26257 — a *different* container from the one on
-   5433 that other modules (e.g. `dean`) use. Resetting the database on 5433
-   does nothing for these tests. DB-touching tests self-clean via
-   `before(t, pool)`, which deletes from `users` and `credentials`.
+2. **`CHATBASE_PORT` is `5433`**, the same cluster other modules (e.g. `dean`)
+   test against. DB-touching tests self-clean via `before(t, pool)`, which
+   deletes from `users` and `credentials`.
 
 The processing knobs in that `init()` must mirror `./test-env`, **not** the
 production values in `./.env`:
