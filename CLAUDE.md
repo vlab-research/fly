@@ -136,8 +136,9 @@ the security invariants. Phase 0 (registry-allowlist redaction, generic-writer
 guard, one error shape) shipped on `feature/credentials-phase0` — §3 Phase 0
 records the deltas. Phase 1 — the `api_keys` table, `fly_`-prefixed v2 keys,
 the clean break that deletes every legacy `api_token` row, and the Access page
-(UI decided: `planning/api-key-ui-designs.md`, Option C) — is next, and §4's
-open questions 1–3 want a human decision before it starts. The loose `secrets`
+(UI decided: `planning/api-key-ui-designs.md`, Option C) — is next, unblocked:
+§4's questions were decided 2026-12-06 (one fixed 365-day key lifetime, no
+disconnect dependency check, no `auth:*` MCP tools). The loose `secrets`
 credential entity is a feature, not debt — read §1.2 before "fixing" it.
 
 ## Documentation Locations

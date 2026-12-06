@@ -3,8 +3,9 @@
 Status: **IN PROGRESS — Phase 0 shipped.** Phase 0 lives on branch
 `feature/credentials-phase0` (worktree `../fly-credentials-phase0`, cut from
 `origin/main` @ `5dbb0e7e`); §3 Phase 0 records what landed and the deltas a
-continuing agent needs. **Phase 1 is next** — open questions 1–3 (§4) want a
-human decision before it starts, and the Phase 1 UI is already decided
+continuing agent needs. **Phase 1 is next** — unblocked: §4's questions 1–3 were decided 2026-12-06
+(one 365-day lifetime, no disconnect dependency check, no `auth:*` MCP tools),
+and the Phase 1 UI is already decided
 (`planning/api-key-ui-designs.md`, Option C, 2026-12-06). This document
 replaces the earlier draft of this plan wholesale — same verified audit facts,
 a different architecture arrived at by designing the destination first.
@@ -120,7 +121,10 @@ would mean instrumenting the usage plane, which this plan forbids.
   HS256 secret stops being a researcher-key concern the day this ships.
 - **Scopes required at mint.** "Full access" is an explicit, badged choice,
   not the absence of one. Attenuation (`canGrantScopes`) unchanged.
-- **Expiry required**: 30 / 90 (default) / 180 / 365 days. No "never".
+- **Expiry is fixed at 365 days** — one lifetime for every key, no select at
+  mint, no "never" (§4, decided 2026-12-06). Long enough that a year-long
+  study never rotates mid-flight; short enough that a leaked key is dead
+  within a year by construction.
 - **Rotate**: a new secret on the same row — name, scopes, and `public_id`
   unchanged. No grace period; anyone needing overlap mints a second key and
   revokes the first once its users have moved.
@@ -129,8 +133,11 @@ would mean instrumenting the usage plane, which this plan forbids.
 - **Soft revoke** (`revoked_at`) keeps history and frees the name for reuse.
 - **`last_used_at`** written at most once per hour per key, fire-and-forget,
   on the verifier's cache miss — not a write per request.
-- **Key management is human-only.** Agents *use* keys; they never mint,
-  list, or revoke them (no new MCP tools).
+- **No `auth:*` MCP tools.** Agents *use* keys; they never mint, list, or
+  revoke them. This is least surface, **not** a security boundary — against
+  an agent driving a browser it is unenforceable, and the real boundary is
+  that minting needs a key holding `auth:write`, which only a human grants
+  in the Phase 1 UI (§4.3).
 
 ### 1.5 The Access page
 
@@ -147,7 +154,8 @@ born, when did it last act, when does it die.*
 - Sorted with problems first: full-access, expiring < 14 d, unused > 30 d.
   Badges for each.
 - **Create** modal: name, scope presets ("Agent — surveys", "Read-only",
-  "Custom…", "Full access — not recommended"), expiry select.
+  "Custom…", "Full access — not recommended"). Expiry is not a choice: the
+  modal states "expires in 365 days".
 - **Reveal** modal: monospace key, Copy button, "This is the only time
   you'll see it". No `alert()`s. No acknowledgement checkbox — a lost key is
   cheap to recover (rotate or revoke-and-recreate), so gating Done adds
@@ -295,6 +303,15 @@ and decisions a continuing agent needs:
 - Local test DB for `npm test`: `make -C devops test-db` (`vlab-cockroach`
   on :5433). The compose MinIO images were unpullable from quay.io at the
   time (401) — irrelevant for the unit suite.
+- Environment notes: `npm` is under nvm (`~/.nvm/versions/node/v22.23.3/bin`)
+  — export that PATH before `npm test` and before `git commit` (the husky
+  pre-commit hook shells out to npm). Worktree installs churn both
+  `package-lock.json`s (newer npm than the locks' author) — restore them
+  rather than committing the churn.
+- **Phase 1 continues on this branch/worktree** (`feature/credentials-phase0`,
+  `../fly-credentials-phase0`) — it deletes the `/auth/api-token` routes this
+  branch keeps working and builds the Access page on top of Phase 0's error
+  shape. Branch Phase 1 off main only after Phase 0 merges.
 - Still open, by design: **H1** (`ApiKeys.js` still mints unscoped,
   name-only keys — Phase 1 replaces the whole container), **M5**'s full fix
   (the Facebook user token still passes through the browser — Phase 4),
@@ -356,7 +373,7 @@ release):
 | Method & path | Purpose | Returns the secret? |
 |---|---|---|
 | `GET /auth/api-keys` | list own keys | no |
-| `POST /auth/api-keys` `{name, scopes, expires_in_days}` | mint | **once**, in the 201 body |
+| `POST /auth/api-keys` `{name, scopes}` | mint (expiry fixed at 365 d, §4) | **once**, in the 201 body |
 | `PATCH /auth/api-keys/:public_id` `{name?, scopes?}` | rename / **narrow only** | no |
 | `POST /auth/api-keys/:public_id/rotate` | rotate (new secret, same row) | **once** |
 | `DELETE /auth/api-keys/:public_id` | revoke | no |
@@ -406,14 +423,13 @@ change.
 | `POST /credentials/:type` | create, validated against the registry; `secrets` accepts any name + value |
 | `PATCH /credentials/:id` | non-secret fields only |
 | `PUT /credentials/:id/secret` | replace the secret (never echoed) |
-| `DELETE /credentials/:id` | disconnect — first call `409`s with dependents, confirmed call deletes |
+| `DELETE /credentials/:id` | disconnect — deletes, no dependency check (§4, decided 2026-12-06) |
 
-**Disconnect dependency check**: for a messaging account, the `409` lists
-surveys with live participants on that account and pending bails referencing
-its pageid. For a `secrets` row, warn if a survey's `payment.key` names it.
-Media handles keyed to the account degrade to URL sends by design — named in
-the `409` body, not blocking. The UI requires typing the account name to
-confirm (M2).
+**Disconnect has no dependency check, deliberately**: whether a messaging
+account still has live participants or a `secrets` row is named by a survey's
+`payment.key` is the owner's problem to know, not the server's to enforce.
+The UI asks a plain confirm; no typed account name, no `409`. Media handles
+keyed to a disconnected account degrade to URL sends by design, as always.
 
 **Verification on save** where the provider allows it (Reloadly auth call,
 360dialog health — already implemented) so a typo fails at save time, not at
@@ -447,14 +463,22 @@ sunset. What remains:
 
 ---
 
-## 4. Open questions
+## 4. Decisions (2026-12-06; was "Open questions")
 
-1. **Expiry policy**: 90 d default / 365 d max — right for agents that run
-   unattended for a whole study?
-2. **Disconnecting a messaging account with live participants**: block
-   (409 stands) or allow after the warning?
-3. **MCP**: confirmed human-only key management (no `auth:*` tools)?
-4. **Phase 4 encryption**: is a DB/backup leak in the threat model?
+1. **Expiry policy — one lifetime: 365 days, fixed.** No 30/90/180 menu, no
+   default-vs-max distinction, no "never". A year covers an unattended study;
+   every leaked key is finite-lived by construction.
+2. **Disconnect with live participants — no dependency check.** The `409`
+   listing dependents is dropped; `DELETE` deletes and the UI asks a plain
+   confirm. Knowing what depends on an account is the owner's job.
+3. **MCP and keys — no `auth:*` tools, as least surface rather than as a
+   safety claim.** Against an agent driving a browser, "human-only" is
+   unenforceable, so the rule is not a security boundary. The boundary is
+   that minting needs a key holding `auth:write`, which only a human grants
+   in the Phase 1 UI. Keeping key management out of the tool list costs
+   zero and removes a one-call path from every agent's context.
+4. **Phase 4 encryption**: is a DB/backup leak in the threat model? — still
+   open; decides nothing before Phase 4.
 
 ## 5. Doc corrections owed (from the audit — land with Phase 0)
 

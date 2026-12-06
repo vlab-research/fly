@@ -11,7 +11,8 @@ Decisions folded in since drafting: no reveal-modal acknowledgement checkbox
 (copy + one-time warning only); roll renamed **rotate** with no grace period;
 **no legacy key support** — every `api_token` row is deleted at the Phase 1
 cutover, so there are no legacy rows, no Replace flow, and no `kind` field
-anywhere below.
+anywhere below; expiry fixed at **365 days** with no select (plan §4,
+2026-12-06).
 
 Audited against the client as of 2026-12-06: `src/root.js` (routing),
 `src/components/Navbar/Navbar.js` (nav), `src/containers/ApiKeys/ApiKeys.js`
@@ -28,7 +29,7 @@ From the plan §3 Phase 1:
 | Call | Behaviour |
 |---|---|
 | `GET /auth/api-keys` | Own keys (v2 only — the cutover deletes every legacy `api_token` row). Never returns the secret. |
-| `POST /auth/api-keys` `{name, scopes, expires_in_days}` | Mint. Secret appears **once** in the 201 body. |
+| `POST /auth/api-keys` `{name, scopes}` | Mint. Expiry is fixed at 365 days (plan §4, decided 2026-12-06). Secret appears **once** in the 201 body. |
 | `PATCH /auth/api-keys/:public_id` `{name?, scopes?}` | Rename / **narrow-only** scope edit. |
 | `POST /auth/api-keys/:public_id/rotate` | New secret on the same row — name, scopes, `public_id` unchanged. Secret once. |
 | `DELETE /auth/api-keys/:public_id` | Soft revoke (`revoked_at`). |
@@ -144,8 +145,7 @@ Wireframe:
 │  │ other keys. Prefer a scoped key.               │  │
 │  └───────────────────────────────────────────────┘  │
 │                                                     │
-│  Expires in  [ 90 days (recommended) ▾ ]            │
-│              (30 / 90 / 180 / 365 — no "never")     │
+│  Expires in 365 days (fixed — no select)              │
 │                                                     │
 │                         [ Cancel ]  [ Create key ]  │
 └─────────────────────────────────────────────────────┘
@@ -159,12 +159,14 @@ Wireframe:
     templates:read, users:read, platform:read`.
   - **Custom…** → grouped `Select mode="multiple"` over resource ×
     read/write. `auth:*` is excluded from every preset and from Custom
-    (§1.4 "key management is human-only"); `*` is only reachable via the
+    (§1.4: no `auth:*` MCP tools / least surface — the boundary is that
+    `auth:write` is only ever human-granted); `*` is only reachable via the
     Full access preset, so it is always a deliberate, badged choice.
   - **Full access — not recommended** → `["*"]` + the warning Alert. The radio
     label itself carries the warning so it is read *before* selecting.
-- Expiry is a `Select`: `30 / 90 (default, "recommended") / 180 / 365` days.
-  No "never" option (§1.4).
+- Expiry is not a control: every key lives **365 days, fixed** (plan §4,
+  decided 2026-12-06). The modal states it as text so nobody wonders what
+  to pick.
 - **Name collision** (400 from the server): the modal shows a persistent
   `error` Alert above the form — "A key named `hpv-agent` already exists.
   Revoke it first or choose another name." — staying on screen while the user
@@ -195,7 +197,7 @@ email in the token to leak.
 │    pattern; Copy → message.success "Key copied")    │
 │                                                     │
 │  Scope: surveys:read, surveys:write                 │
-│  Expires: 2027-03-06 (in 90 days)                   │
+│  Expires: 2027-12-06 (in 365 days)                   │
 │                                                     │
 │  (Done is always enabled — losing a key is cheap:   │
 │   rotate or recreate mints a new one)               │
@@ -541,9 +543,9 @@ Phase 1/2 review cycles. The decision accepts both tradeoffs knowingly:
 4. **`/connect/api-keys` backwards compat** — old deep links and the agent
    docs page: is a redirect to `/#api-keys` enough, or do external docs
    need updating in the same phase?
-5. **Expiry-policy echo** — plan open question 1 (90 d default / 365 d max
-   for unattended agents) surfaces in the UI as the "90 days (recommended)"
-   default; if the policy changes, does the UI copy change with it?
+5. **Expiry-policy echo — resolved** (plan §4, 2026-12-06): one fixed
+   365-day lifetime, shown as text, so there is no UI copy to keep in step
+   with a policy.
 
 ## 8. Gaps between docs and code noticed (for a follow-up doc pass; not edited)
 
