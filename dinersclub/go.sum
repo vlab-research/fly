@@ -1642,6 +1642,8 @@ github.com/vlab-research/go-dingconnect v0.3.1 h1:RqtUdAilo/5DrYrceFk69ZBiX9ziMf
 github.com/vlab-research/go-dingconnect v0.3.1/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
 github.com/vlab-research/go-dingconnect v0.3.2 h1:g6ZWK5UAOveK7pnj76Mzm11fXrReBXfBxnLsYO+pe3A=
 github.com/vlab-research/go-dingconnect v0.3.2/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
+github.com/vlab-research/go-dingconnect v0.4.0 h1:nHJjaP/Td55CF+0mKq2r4CrzWEYgGZS+n3aub9efY5I=
+github.com/vlab-research/go-dingconnect v0.4.0/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
 github.com/vlab-research/go-reloadly v0.0.23 h1:faK9AIQUW+u6b/T2JF42rsn8XnPTz6ouKqqmxM0YSlU=
 github.com/vlab-research/go-reloadly v0.0.23/go.mod h1:bJHsKM3lTjw1tahB6mK0JXJgYtC0zrUmJ7LS1GSaepA=
 github.com/vlab-research/gotils v0.0.2 h1:o/LceCxyu7x9xogMDBBc37xAOhzGZoSxyDYkatq8NR0=
