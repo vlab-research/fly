@@ -6,7 +6,17 @@ Status: **IN PROGRESS — Phase 0 shipped.** Phase 0 lives on branch
 continuing agent needs. **Phase 1 is next** — unblocked: §4's questions 1–3 were decided 2026-12-06
 (one 365-day lifetime, no disconnect dependency check, no `auth:*` MCP tools),
 and the Phase 1 UI is already decided
-(`planning/api-key-ui-designs.md`, Option C, 2026-12-06). This document
+(`planning/api-key-ui-designs.md`, Option C, 2026-12-06).
+
+**Phase 1 kickoff, in order:** this status header → §1.4 (API keys v2
+contract) and §1.5 (the Access page) → §3 Phase 1 (the build, including the
+migration SQL, verifier change and legacy cutover) →
+`planning/api-key-ui-designs.md` (Option C — the decided UI for the
+API-keys half; its §0 is the endpoint contract the UI is designed against).
+Continue in the Phase 0 worktree/branch; migration `46` is the next free
+number.
+
+This document
 replaces the earlier draft of this plan wholesale — same verified audit facts,
 a different architecture arrived at by designing the destination first.
 Audited against `origin/main` @ `9fc6a9a9` (2026-12-06). Covers the
