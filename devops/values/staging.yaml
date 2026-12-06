@@ -91,7 +91,9 @@ versionScribble: &vscribble v0.0.36
 # so Tigo Honduras numbers are reached (VIR-54); see production.yaml.
 # v0.0.54: only failures another number could fix reach the form; the rest are
 # withheld and re-driven; see production.yaml.
-versionDinersclub: &vdinersclub v0.0.55
+# v0.0.56: go-dingconnect v0.4.0 -- a failed operator lookup keeps its own code
+# instead of becoming COULD_NOT_AUTO_DETECT_OPERATOR; see production.yaml.
+versionDinersclub: &vdinersclub v0.0.56
 versionFormcentral: &vformcentral v0.0.15
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
 # v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
