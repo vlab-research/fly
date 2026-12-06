@@ -72,7 +72,10 @@ Current versions (as of 2026-02-08):
   to the container, and test that module. `StatesExplorer/healthNav.test.js` and
   `Media/format.test.js` both follow it
 - Test files: `containers/App/App.test.js` (smoke),
-  `containers/StatesExplorer/healthNav.test.js`, `containers/Media/format.test.js`
+  `containers/StatesExplorer/healthNav.test.js`, `containers/Media/format.test.js`,
+  `containers/WhatsAppEmbedded/embeddedSignup.test.js`,
+  `containers/WhatsApp360dialog/d360Connect.test.js`
+- Run one area without watch mode: `CI=true npx react-scripts test --watchAll=false src/containers/WhatsApp360dialog`
 - Coverage is otherwise low; containers themselves are untested
 
 ## Authentication
@@ -105,7 +108,6 @@ src/
   services/
     api/            # API client — standard fetcher with Auth0 Bearer token
     auth/           # Auth0 integration and session management
-    cube/           # Cube.js client for analytics queries
 ```
 
 **Container pattern**: Feature components live in `src/containers/` and compose reusable pieces from `src/components/`. Containers typically handle data fetching, state management, and business logic, while components handle presentation.
@@ -118,6 +120,29 @@ src/
 - **TopQuestionsReport** — question-level analytics
 - **DurationReport** — survey duration/timing analytics
 - **BailSystems** — bail-out monitoring (participants who abandon surveys)
+- **WhatsAppEmbedded** / **WhatsApp360dialog** — connecting a WhatsApp number:
+  Meta's Embedded Signup, or pasting a 360dialog API key
+  (`documentation/360dialog-dashboard.md`). Connected Accounts lists the two
+  kinds of `whatsapp_business` row under separate entries by `details.provider`
+- **Access** — the page at `/` (Navbar's first item): everything that grants
+  access, in two cards. The **API-keys card** (`containers/ApiKeys/`) is the v2
+  key surface — problem-first table, role presets at mint (Full study
+  management / Read-only / Custom / Full access), one-time reveal, rotate,
+  soft revoke, Show-revoked toggle; `ApiKeys/format.js` is the pure logic and
+  `format.test.js` pins it. The **connected-services card**
+  (`containers/Access/ServicesCard.js`) renders today's Connected Accounts
+  rows at today's fidelity (Typeform included) and links each row to its
+  existing connect flow; per-provider management (replace-secret,
+  disconnect, last-updated) is Phase 2 of
+  `planning/credentials-and-api-keys.md`. `/connect/api-keys` redirects to
+  `/#api-keys`
+- **Reloadly / Secrets / FacebookPages / WhatsAppEmbedded / WhatsApp360dialog**
+  — the connect flows the services card links into, routed under `/connect/*`
+  in `root.js`. Every credential read is redacted server-side to the
+  `CREDENTIAL_REGISTRY` allowlist (dashboard-server
+  `api/credentials/credentials.core.js`), so the Reloadly and Secrets edit
+  forms are **replace-style**: a secret input left blank keeps the stored value
+  on save
 - **Media** — the media library: upload a file, get a permanent URL to paste into a survey. See "Media library" below
 - **MessageTemplates** — creates/manages utility message templates per `(account_id, name, language)` for out-of-window sends, on **both** Messenger pages and WhatsApp numbers (`accounts.js` merges the two). Listed name-first, since a survey field names a template but not a platform, so one name is normally registered once per account with independent statuses. **Duplicate** (`/message-templates/new?duplicate=<id>`) pre-fills body and buttons from an existing registration so placeholder and button shape stays in agreement across accounts. See `documentation/utility-messages.md` (Messenger) and `documentation/whatsapp-templates.md` (WhatsApp, and the cross-platform model)
 - **Tickets** — support inbox UI (split list/detail layout with open/closed tabs, Markdown-rendered conversations via the shared `src/components/Markdown` component) backed entirely by Linear (no local storage); see `documentation/tickets.md`
@@ -219,6 +244,21 @@ mounted at SurveyScreen level so the badge works without entering the tab;
 `findings` stays `null` until first load, and failed polls keep the last
 known state) and `StatesExplorer/healthNav.js` (pure helpers: badge logic +
 `action.dest` → URL mapping; unknown dests render without a link).
+
+### Polling Behavior
+
+The dashboard polls several endpoints at fixed intervals while in active use:
+
+| Feature | Endpoint | Interval | Trigger | Code |
+|---------|----------|----------|---------|------|
+| Survey health | `GET /surveys/:surveyName/health` | 60 seconds | Continuous while Monitor tab is mounted | `SurveyScreen/useSurveyHealth.js` `POLL_INTERVAL_MS = 60000` |
+| Message templates | `GET /message-templates` | 4 seconds | While any template status is `PENDING` | `MessageTemplates.js` `POLL_INTERVAL_MS = 4000` |
+| Export progress | `GET /exports/status/survey?survey=` | 4 seconds | While any export status is in-progress or non-stale (< 4h old) | `SurveyScreen.js` line 296 `fetchExports` called via `setInterval(…, 4000)` |
+
+### Dead Code and Unrouted Containers
+
+- **`services/api/getCSV.js`** — has no call sites; the endpoint `GET /responses/csv` is dead. Response CSV export is handled through `POST /exports?survey=` with `export_type: "responses"`.
+- **`containers/Settings/`** and **`containers/FormConfig/`** — not routed to any URL path; may be remnants from an earlier design.
 
 ### API Client
 

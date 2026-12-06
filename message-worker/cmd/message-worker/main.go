@@ -77,17 +77,19 @@ func main() {
 		"group.id":           config.KafkaGroupID,
 		"auto.offset.reset":  config.KafkaAutoOffsetReset,
 		"enable.auto.commit": false, // Burrow handles commits
+
+		// Explicit rather than inherited, so the eviction budget is a number
+		// someone chose. This is librdkafka's own default; it is the clock
+		// that decides whether a slow send becomes a rebalance.
+		"max.poll.interval.ms": 300000,
 	})
 	if err != nil {
 		logger.Fatal("failed to create kafka consumer", zap.Error(err))
 	}
 	defer consumer.Close()
 
-	// Subscribe to command topic
-	err = consumer.SubscribeTopics([]string{config.KafkaCommandTopic}, nil)
-	if err != nil {
-		logger.Fatal("failed to subscribe to topics", zap.Error(err))
-	}
+	// NOTE: the topic subscription happens through the burrow pool further
+	// down, not here. See the pool.Subscribe call below.
 
 	// Create Kafka producer for events
 	eventProducer, err := messageworker.NewKafkaProducer(
@@ -107,14 +109,22 @@ func main() {
 	clients := make(map[types.PlatformType]messageworker.MessageSender)
 
 	// Create Messenger client with proper Facebook Graph API integration
-	messengerClient := messageworker.NewMessengerClient(config.FacebookGraphURL, tokenStore)
+	messengerClient := messageworker.NewMessengerClient(config.FacebookGraphURL, tokenStore).
+		WithRetryCodes(config.MessengerRetryCodes)
 	clients[types.PlatformMessenger] = messengerClient
-	logger.Info("registered Messenger client", zap.String("url", config.FacebookGraphURL))
+	logger.Info("registered Messenger client",
+		zap.String("url", config.FacebookGraphURL),
+		zap.Ints("retry_codes", config.MessengerRetryCodes))
 
 	// Create WhatsApp client (real Cloud API HTTP client)
-	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore)
+	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore).
+		WithRetryCodes(config.WhatsAppRetryCodes).
+		WithProviders(config.Providers)
 	clients[types.PlatformWhatsApp] = whatsappClient
-	logger.Info("registered WhatsApp client", zap.String("url", config.WhatsAppGraphURL))
+	logger.Info("registered WhatsApp client",
+		zap.String("url", config.WhatsAppGraphURL),
+		zap.Ints("retry_codes", config.WhatsAppRetryCodes),
+		zap.Any("providers", config.Providers))
 
 	// Create stub clients for platforms not yet implemented
 	clients[types.PlatformInstagram] = messageworker.NewInstagramClient()
@@ -126,45 +136,75 @@ func main() {
 	logger.Info("platform clients initialized", zap.Int("platforms", len(clients)))
 
 	// Create worker with business logic
-	worker := messageworker.NewWorker(clients, eventProducer, config.BotserverURL, logger)
-	logger.Info("worker initialized with botserver", zap.String("botserver_url", config.BotserverURL))
+	// Retry behaviour comes from configuration. Until now Config read
+	// MAX_RETRY_ATTEMPTS, INITIAL_BACKOFF_MS and MAX_BACKOFF_MS and then
+	// dropped them: NewWorker took DefaultRetryConfig unconditionally, so
+	// setting those variables did nothing.
+	retryConfig := messageworker.RetryConfig{
+		MaxAttempts:    config.MaxRetryAttempts,
+		InitialBackoff: time.Duration(config.InitialBackoffMS) * time.Millisecond,
+		MaxBackoff:     time.Duration(config.MaxBackoffMS) * time.Millisecond,
+		MaxElapsed:     config.MaxRetryElapsed,
+	}
 
-	// Media handle layer (planning/media-abstraction.md). A lookup failure here
-	// must not stop the worker from starting -- the handle layer is an
-	// optimisation, never a requirement, so a store that failed to initialize
-	// degrades to URL-only sends the same way a nil store does.
+	worker := messageworker.NewWorker(clients, eventProducer, config.BotserverURL, logger).
+		WithRetryConfig(retryConfig)
+	logger.Info("worker initialized with botserver",
+		zap.String("botserver_url", config.BotserverURL),
+		zap.Int("retry_max_attempts", retryConfig.MaxAttempts),
+		zap.Duration("retry_initial_backoff", retryConfig.InitialBackoff),
+		zap.Duration("retry_max_backoff", retryConfig.MaxBackoff),
+		zap.Duration("retry_max_elapsed", retryConfig.MaxElapsed))
+
+	// Without a media store every media send goes by link, which fails on a
+	// handle-only provider; that degrades those sends to ERROR rather than
+	// stopping the worker for every other message.
 	mediaStore, err := messageworker.NewPostgresMediaStore(ctx, config.DatabaseURL)
 	if err != nil {
-		logger.Warn("failed to create media store, media will send by URL only", zap.Error(err))
+		logger.Error("failed to create media store, media will send by link only", zap.Error(err))
 	} else {
 		defer mediaStore.Close()
-		worker = worker.WithMediaStore(mediaStore, config.MediaHandleUse, config.MediaHandleMargin)
+		worker = worker.WithMedia(mediaStore, tokenStore, config.MediaProviders, config.MediaHandleMargin)
 	}
-	logger.Info("media handle layer configured",
-		zap.Bool("media_handle_use", config.MediaHandleUse),
+	logger.Info("media configured",
+		zap.String("media_providers", config.MediaProviders.String()),
 		zap.Duration("media_handle_margin", config.MediaHandleMargin))
 
 	// Create Burrow pool for concurrent processing.
+	//
+	// Ordering is inherent as of burrow v0.2.0. Commands are keyed by user_id
+	// (replybot/lib/index.js), and burrow processes a key on at most one worker
+	// at a time -- so a user's messages reach the platform in the order the
+	// state machine produced them, and a question cannot overtake the statement
+	// that sets it up. There is no flag to forget to set.
+	//
+	// NUM_WORKERS is pool-wide and is pure concurrency: workers are bound to
+	// nothing, so its value cannot change which worker sees which key.
 	burrowConfig := burrow.DefaultConfig(logger)
 	burrowConfig.NumWorkers = config.NumWorkers
 	burrowConfig.CommitInterval = 5 * time.Second
 	burrowConfig.CommitBatchSize = 1000
 
-	// REQUIRED whenever NumWorkers > 1. Commands are keyed by user_id
-	// (replybot/lib/index.js), and a user's messages must reach the platform in
-	// the order the state machine produced them — a question must not overtake
-	// the statement that sets it up. Without this, burrow hands consecutive
-	// messages to whichever worker is free and the pair can invert.
-	//
-	// Enabled unconditionally rather than only for NumWorkers > 1: it is a
-	// no-op at 1 worker, and making it conditional would mean a later bump of
-	// NUM_WORKERS silently reintroduces the reordering bug.
-	burrowConfig.KeyAffinity = true
+	// Buffered work is uncommitted, and redelivery here means re-sending to
+	// real people, so keep the bound small. 10 x NUM_WORKERS jobs may wait;
+	// beyond that the poll loop waits, which means every worker is busy and
+	// the buffer behind them is full.
+	burrowConfig.QueueSizePerWorker = 10
 
 	pool, err := burrow.NewPool(consumer, burrowConfig)
 	if err != nil {
 		logger.Fatal("failed to create burrow pool", zap.Error(err))
 	}
+
+	// Subscribe THROUGH THE POOL. burrow's rebalance callback is private and
+	// cannot be supplied from outside, so consumer.SubscribeTopics(topic, nil)
+	// leaves the pool blind to rebalances: it would not commit what it had
+	// finished before losing a partition, and every rolling deploy would
+	// replay the uncommitted window as duplicate sends to real people.
+	if err := pool.Subscribe([]string{config.KafkaCommandTopic}); err != nil {
+		logger.Fatal("failed to subscribe to topics", zap.Error(err))
+	}
+	logger.Info("subscribed to command topic", zap.String("topic", config.KafkaCommandTopic))
 
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -193,7 +233,14 @@ func main() {
 		// still commits — log the failure rather than claiming success.
 		var handledErr *messageworker.HandledError
 		if errors.As(err, &handledErr) {
-			logger.Warn("command send failed but handled/reported",
+			// An account-level failure stops every send on that number until a
+			// person acts, so it is raised above a warning.
+			log := logger.Warn
+			var accountErr *messageworker.AccountError
+			if errors.As(err, &accountErr) {
+				log = logger.Error
+			}
+			log("command send failed but handled/reported",
 				zap.Error(handledErr.Unwrap()),
 				zap.ByteString("value", msg.Value))
 			return nil

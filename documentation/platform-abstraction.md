@@ -240,7 +240,7 @@ WHERE key = $1 AND entity IN ('facebook_page', 'whatsapp_business')
 
 | Consumer | Notes |
 |----------|-------|
-| `message-worker/tokenstore.go` `GetToken(ctx, accountID)` | platform selects the API client (Messenger vs WhatsApp), never the credential |
+| `message-worker/tokenstore.go` `GetToken(ctx, platform, platformAccountID)` | ⚠️ Corrected 2026-09-04: platform selects the API client **and** the credential `entity` via `platformToEntity` (`tokenstore.go:29-32`). A wrong platform therefore misses a credential that exists. See `platform-resolution.md`. |
 | `formcentral/db.go` `getSurveyByParams` | pageid on `/surveys` is the account id |
 | `dinersclub/provider.go` `GenericGetUser` | `PaymentEvent.Pageid` is the account id |
 | `dean/queries.go` `FollowUps` | join `ON pageid = c.key AND c.entity IN (...)` — NOTE: a 9th consumer missed by the original 8-consumer inventory |
@@ -282,6 +282,15 @@ pairs threaded through every key, join, and event schema. Basis:
 | Messenger | `facebook_page` | `page_id` (e.g., `'935593143497601'`) | `{ "id": "935593143497601", "name": "My Page", "access_token": "EAAB..." }` |
 | WhatsApp | `whatsapp_business` | `phone_number_id` (e.g., `'1023456789'`) | `{ "id": "1023456789", "waba_id": "<waba_id>", "access_token": "EAAB...", "display_phone_number": "+1-234-567-8900" }` |
 
+A WhatsApp account's id is its Meta `phone_number_id` whichever provider
+(`details.provider`: Meta, Turn, 360dialog) it is reached through, so a number
+keeps its conversations when it moves provider. Messenger has only Meta;
+message-worker refuses a `facebook_page` row naming another provider. Providers
+translate into their platform's own shape (a neutral envelope around the
+platform's message inbound; neutral commands outbound); Meta error codes are the
+shared error language only until a provider-neutral error class replaces them
+(`planning/provider-scaling.md`).
+
 ### How Account ID Flows Through the System
 
 1. **Hermes (ingestion):** Tags inbound events with `source: { type: "messenger" | "whatsapp", account_id: ... }` before publishing to Kafka.
@@ -301,6 +310,18 @@ Platform ('messenger' | 'whatsapp') flows end-to-end as a **conversation attribu
 - Survives form stitches and state transitions in Redis and states table
 - `states.platform` is a STORED computed column derived from `state_json->'md'->>'platform'` (NULL for legacy rows pre-WhatsApp)
 - Consumers default to `COALESCE(platform, 'messenger')` for backward compatibility
+
+  ⚠️ **Correction, 2026-09-04 — that default is a guess, and it broke production.**
+  `states.platform` is NULL for **95.7%** of rows (1,066,578 of 1,114,066, vprod
+  2026-09-04), so on most rows the `COALESCE` *is* the answer rather than a
+  fallback. When the account is a `whatsapp_business` one, it asserts `messenger`
+  on a WhatsApp conversation and the send then looks for a `facebook_page`
+  credential that cannot exist. **Dean no longer guesses**: all seven sites in
+  `dean/queries.go` resolve the platform from `credentials.entity` instead —
+  `planning/platform-guess-expiry.md` Task B. Other consumers still carry the
+  default (exodus among them; see `documentation/event-envelope.md`).
+  **The full mechanism, the blast radius and why it cannot self-heal are in
+  `documentation/platform-resolution.md` — read that, not this bullet.**
 
 **Synthetic Re-Entry Logic (transition.js:32-34):**
 - Non-synthetic events: platform = `event.source.type` (direct from normalizer: 'messenger' or 'whatsapp')
@@ -378,6 +399,7 @@ WhatsApp event parsing implemented alongside Messenger:
 | `statuses[].status: "delivered"` | `bot_message_delivered` | `{ type: "bot_message_delivered", watermark, delivered_at }` |
 | `statuses[].status: "read"` | `bot_message_read` | `{ type: "bot_message_read", watermark, read_at }` |
 | `statuses[].status: "sent"` | `bot_message_sent` | `{ type: "bot_message_sent", ... }` (for echo tracking) |
+| `statuses[].status: "failed"` | `bot_message_failed` | `{ type: "bot_message_failed", error: { tag: "FB", code, message }, errors, watermark }` — the Cloud API's asynchronous send rejection (131047 re-engagement window, 131026 undeliverable, 131031 account locked, ...). The machine's `SEND_FAILED` case moves the participant to `BLOCKED` under that code, exactly as a synchronous Graph error does via `MACHINE_REPORT`; only codes in dean's `DEAN_FB_CODES` are retried. |
 
 **Key differences from Messenger:**
 - No `quick_reply` — WhatsApp uses `interactive.button_reply` and `interactive.list_reply` instead
@@ -463,6 +485,36 @@ translators therefore branch on `GetTypeFromMetadata()` before the base-type
 switch — `translateMessengerText` handles `webview`, `notify` and
 `notification_messages`; the WhatsApp side handles `webview` (the other two are
 Messenger-only concepts, see *One-Time Notifications* below).
+
+#### Choice questions → list row descriptions
+
+A labelled question stores bare codes as its choice labels (`A`, `B`) and the
+full option text in the title, appended by upload-typeform as
+`question\n\nA. Full text`. On Messenger that is sufficient: the quick-reply
+button is the code and the question body is on screen beside it. On WhatsApp the
+choice list opens *over* the conversation, so the body is no longer visible and a
+row reading only `A` gives the respondent nothing to choose on.
+
+`translateWhatsAppList` therefore fills each row's `description` with that
+option's text, recovered from the question body via `trans.ExtractLabels` — the
+same parser upload-typeform builds with and scribble translates with, rather than
+a fourth copy of the regex. An explicit `Option.Description` wins when set;
+a description equal to the row title is suppressed, so an unlabelled question
+(`Male`/`Female`) does not render the same string twice.
+
+Descriptions are clipped to `WhatsAppRowDescriptionMaxChars` (72) at a word
+boundary, with the ellipsis budgeted inside the cap. Unlike `display_text` below,
+an over-long description does **not** fail the send: it is supporting text and
+the full wording remains readable in the message body, so stranding the
+respondent over it would cost more than it saves.
+
+Verified against the live Cloud API on 2026-09-03 — until then nothing had ever
+populated `WhatsAppRow.Description`, and the interactive caps were undocumented
+here. Confirmed in that pass: row `description` renders; `sections[].title` and a
+non-English `action.button` are both accepted (fly hardcodes `"Choose"`, so a
+non-English survey shows an English button); and **message body text renders
+WhatsApp markup (`*bold*`, `_italic_`) while row titles and descriptions do not**
+— emphasis in a label shows literal asterisks.
 
 #### webview → `cta_url`
 
@@ -578,10 +630,33 @@ Inbound text without a referral object that does NOT match the form-ref pattern 
 
 **File:** `message-worker/tokenstore.go`
 
-The token store's `GetToken(ctx, accountID)` signature unchanged; dispatcher logic selects platform-specific credentials:
+The token store's `GetToken(ctx, platform, platformAccountID)` takes the platform (⚠️ corrected 2026-09-04 — an earlier draft said the signature was unchanged and that platform never selected the credential; both were wrong); dispatcher logic selects platform-specific credentials:
 - `messenger` + `account_id` → look up `facebook_page` entity
 - `whatsapp` + `account_id` → look up `whatsapp_business` entity
 - No platform hint → fall back to uniform `WHERE key = $1 AND entity IN (...)` query (safe due to unique_messaging_account index)
+
+⚠️ **Correction, 2026-09-04 — that third bullet is structurally unreachable from a
+real send, and should not be relied on as a safety net.** `GetToken` is never
+called with a platform that came off the wire. `worker.go:163` selects the client
+by `cmd.Platform`, and each client then calls `GetToken` with **its own hardcoded
+constant** — `messenger_client.go:80` passes `types.PlatformMessenger`,
+`whatsapp_client.go:73` passes `types.PlatformWhatsApp`. Both are keys of
+`platformToEntity` (`tokenstore.go:29-32`), so the `if entity, ok := ...` branch
+always wins and the key-only `else` at `tokenstore.go:103` cannot be reached.
+Client selection has already narrowed the platform to one of the two mapped
+values before the credential is ever looked up.
+
+**This matters because it changes what a `token not found for platform account`
+error means.** It is not the fallback failing to cover a missing hint; it is the
+asserted `(entity, key)` pair genuinely not existing — a producer claiming a
+platform the account does not have. **That is the correct, fail-loud behaviour and
+must not be "fixed" by making the fallback reachable**: by the time the token
+lookup runs, the wrong platform has already branched message translation
+(`worker.go:130-157`) and selected the API client, so a successful key-only lookup
+would hand a WhatsApp token to the Messenger client and POST a Messenger-shaped
+payload to the Graph API. See `planning/platform-guess-expiry.md` § Task C
+(dropped, with the rejected fallback spelled out) and
+`documentation/platform-resolution.md`.
 
 ---
 

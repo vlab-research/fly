@@ -36,6 +36,10 @@ Three consequences worth knowing, because they are not obvious:
 
 Interpolation (`{{hidden:id}}`, `{{field:some_ref}}`) is applied to the
 Description *before* it is parsed, so you can build values out of hidden fields.
+A ref may carry a transform after a pipe — `{{field:pay_1_phone|e164}}` — which
+rewrites the value before it is substituted. `e164` is the only one today; see
+**Phone Number** below. An unknown transform name is an error, not a silent
+pass-through.
 
 Fly supports the following question types:
 
@@ -68,12 +72,64 @@ Which region do you live in?
 
 The `-` and the `.` before and after the letters are optional, but recommended for legibility.
 
+3. Every button carries the ref of the question it was sent with. Buttons stay tappable after their question is answered (always, on WhatsApp), so a participant can tap an earlier question's button. That tap is not recorded. The bot replies with the stale-tap message and asks the current question again. Set the message's text, or translate it, in Typeform's Messages under `block.multipleChoice.hint` (see "Messages keys" below).
+
+## Messages keys
+
+Fly reads some of the participant-facing messages from the form's Typeform **Messages** settings, falling back to an English default. Typeform accepts only its own fixed set of keys and rejects the whole Messages payload if it contains any other key. So a message Typeform has no key for borrows an allowed key that fly does not otherwise use.
+
+| Key | What fly sends with it | Max chars |
+|---|---|---|
+| `label.error.mustEnter` | an answer is not valid | 255 |
+| `label.error.mustSelect` | a choice answer is not one of the buttons | 386 |
+| `label.error.phoneNumber` | a phone number is not valid | 200 |
+| `label.error.emailAddress` | an email is not valid | 216 |
+| `label.error.range` | a number is out of range | 64 |
+| `label.error.mustAccept` | the survey is closed | 250 |
+| `label.buttonHint.default` | the follow-up reminder | 200 |
+| `block.shortText.placeholder` | a statement does not take a reply | 100 |
+| `block.dropdown.hint` | *borrowed:* the button that opens a WhatsApp choice list | 64 |
+| `block.multipleChoice.hint` | *borrowed:* a tap on an earlier question's button | 165 |
+
+Allowed keys fly does not use, measured against the Typeform API, for the next borrow: `label.error.url` (163), `label.error.minValue` (147), `label.error.server` (128), `label.warning.connection` (128), `label.warning.formUnavailable` (128), `label.error.sizeLimit` (255), `block.legal.accept` / `block.legal.reject` (255), `label.yes.default` / `label.no.default` (255), `label.button.ok` / `label.button.review` / `label.button.submit` (100), `block.dropdown.placeholder` (100), `label.error.required` (64), `label.error.maxValue` (64). Typeform rejects `label.warning.correction`, `label.error.minLength`, `label.error.maxLength`, `label.hint.default` and `block.longtext.hint`.
+
 ## Number
 
 Number type validates that the user has sent us a number and only a number. To change the error message when a user enters something other than a number, do: ....
 
 In Typeform, pick "Number".
 
+## Phone Number
+
+Validates that the user has sent a number that can actually be dialed.
+
+In Typeform, pick "Phone Number", and **set the question's country to the country
+you are recruiting in** — the setting is stored as `default_country_code` and it
+is what lets a respondent answer with a local number instead of the full
+international form. Either case works (`AR` or `ar`). You can also set it in
+the Description with `validate: {country: AR}`; if both are set, the Description
+wins.
+
+With a country declared, all of these are accepted and mean the same handset:
+`+5491164018373`, `+54 9 11 6401-8373`, `5491164018373`, `1164018373`. Without
+one, only an international number is accepted (the `+` is optional) and a local
+number is refused — so if you leave the country unset, the question text must
+ask for the country code.
+
+To pay the number, interpolate it with the `e164` transform, which turns
+whatever the respondent typed into the form the payment provider dials:
+
+```json
+{"account_number": "{{field:pay_1_phone|e164}}"}
+```
+
+**Quote it.** Unquoted, YAML reads `+541164018373` as a number and the `+`
+disappears.
+
+The country comes from the *phone question being referenced*, not from the
+payment question doing the interpolating, so the two can sit anywhere in the
+form. Full behavior, including what is sent for Argentina:
+`documentation/phone-numbers.md`.
 
 ## Statement
 
@@ -81,7 +137,46 @@ A statement is a simple message that you send. The bot will move on to the next 
 
 In Typeform, pick "Statement"
 
+## Ending (thank-you screen)
+
+A conversation ends when the bot sends a field of type `thankyou_screen` and
+sees its echo; the state becomes `END` and nothing further is asked. Fly appends
+a form's Typeform thank-you screens *after* its fields
+(`replybot/lib/typewheels/typeform.js`), so you reach one with a logic jump or by
+running off the last field.
+
+Two things are not obvious:
+
+1. **Only the first line of the title is sent.** The rest is dropped
+   (`generic-translator.js` `translateStatement`), because Typeform's own
+   default ending carries its "create your own" boilerplate on line two. An
+   ending that needs more than one paragraph loses everything after the first
+   `\n` on the live channel, with no error; write it as a single line.
+2. **Any field can be an ending.** `{"type": "thankyou_screen"}` in a
+   Statement's Description promotes it (see the top of this page). A form whose
+   only job is to close a conversation, such as a bail destination, is
+   best written this way: its first field is the ending, so a respondent
+   switched into it gets that one message and the conversation ends. A form
+   with no real fields and only a thank-you screen depends on Typeform
+   returning an empty `fields` array, and a missing key breaks the form load.
+
+A respondent who writes after the end gets a reply, then the ending is sent
+again. The reply is the ending's `responseMessage` if its Description sets one,
+else the form's `block.shortText.placeholder` custom message, else the English
+default "Sorry, I can't accept any responses now." For a non-English form,
+set `responseMessage`:
+
+```json
+{"type": "thankyou_screen",
+ "responseMessage": "Ya está todo listo, no hace falta que respondas nada más."}
+```
+
 ## Image
+
+Upload the file in the dashboard's media tab and use the URL it gives you.
+Only those URLs work on every number: a number connected through Turn sends
+media only from the media library, so any other URL fails there
+(`documentation/media.md`).
 
 JSON:
 ```json
@@ -89,7 +184,7 @@ JSON:
  "keepMoving": true,
  "attachment": {
     "type": "image",
-    "url": "https://i.imgur.com/ZSHauqq.png"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```
@@ -102,10 +197,16 @@ JSON:
  "keepMoving": true,
  "attachment": {
     "type": "video",
-    "url": "https://url-to-your-video.mp4"
+    "url": "https://media.vlab.digital/a/<asset id>/<filename>"
  }
 }
 ```
+
+**On a Turn number, do not use `keepMoving: true` on an image or video.** If
+Turn has not received the file yet, a `keepMoving` media message is skipped
+(the participant never sees it) instead of retried; without `keepMoving` it
+waits and is sent once the upload lands. Before a media survey goes live on a
+Turn number, run the one-account reconcile (`documentation/media.md` §6).
 
 ## Tracked links
 
@@ -324,6 +425,12 @@ JSON:
 ```
 
 `value` written as "1 minute" or "2 hours" or "2 days".
+
+A wait's start lasts until that wait is fulfilled; participant messages never
+change it. If the participant writes during the wait (any text, media, quick
+reply or button), the bot replies with `responseMessage` and sends the wait
+message again, and the timeout still falls at the original start plus `value`.
+See `replybot/README.md`, "A wait's start lasts until the wait is fulfilled".
 
 
 ### Absolute timeout:

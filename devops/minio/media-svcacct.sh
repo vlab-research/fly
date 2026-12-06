@@ -14,7 +14,7 @@ set -euo pipefail
 #
 #   <bucket>-writer  dashboard-server  Get/Put/Delete on <bucket>/*  (minio-media-policy.json)
 #   <bucket>-reader  media-proxy       Get           on <bucket>/*   (minio-media-readonly-policy.json)
-#   <bucket>-backup  mc mirror CronJob Get + List    on <bucket>     (minio-media-backup-policy.json)
+#   <bucket>-backup  mirror CronJob    Get + List    on <bucket>     (minio-media-backup-policy.json)
 #                                      -- production only
 #
 # None can reach the exports bucket (`fly` / `staging`), which holds respondent
@@ -176,7 +176,7 @@ OVERRIDES=$(SCRIPT="$SCRIPT" python3 - <<'PY'
 import json, os
 print(json.dumps({"spec": {"restartPolicy": "Never", "containers": [{
     "name": "mc",
-    "image": "minio/mc:latest",
+    "image": "quay.io/minio/mc:latest",
     "command": ["sh", "-c", os.environ["SCRIPT"]],
     "env": [
         {"name": "MINIO_ROOT_USER", "valueFrom": {"secretKeyRef": {"name": "minio-auth", "key": "root-user"}}},
@@ -187,7 +187,7 @@ PY
 )
 
 kubectl delete pod "$POD" -n minio --ignore-not-found >/dev/null 2>&1
-kubectl run "$POD" -n minio --restart=Never --image=minio/mc:latest \
+kubectl run "$POD" -n minio --restart=Never --image=quay.io/minio/mc:latest \
     --overrides="$OVERRIDES" >/dev/null
 
 for _ in $(seq 45); do
@@ -242,9 +242,8 @@ Next:
   kubectl rollout restart deployment/gbv-dashboard   -n $NAMESPACE
   kubectl rollout restart deployment/gbv-media-proxy -n $NAMESPACE
 
-  # production only, and only once BACKUP_S3_ENDPOINT / BACKUP_S3_BUCKET and the
-  # target's credentials are filled in -- devops/secrets.sh refuses the file
-  # while it still contains __FILL_...__ placeholders:
+  # production only: the mirror CronJob holds the backup key, so re-apply its
+  # secret too (its GCS target needs no credential -- Workload Identity):
   bash devops/secrets.sh minio minio-media-mirror devops/backup/.env-media-mirror
   kubectl apply -f devops/backup/minio-media-mirror.yaml
 

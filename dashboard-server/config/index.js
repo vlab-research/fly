@@ -1,6 +1,7 @@
 'use strict';
 
 const joi = require('joi');
+const { parseMediaProviders } = require('../api/media/media.providers');
 const jwks = require('jwks-rsa');
 
 const envVarsSchema = joi
@@ -46,6 +47,12 @@ const envVarsSchema = joi
     MEDIA_RECONCILE_MAX_ACTIONS: joi.number().optional().empty(''),
     MEDIA_RECONCILE_MAX_BYTES: joi.number().optional().empty(''),
     MEDIA_RECONCILE_PRUNE: joi.string().allow(['on', 'off']).optional().empty(''),
+    MEDIA_ACCOUNT_SYNC: joi.string().allow(['on', 'off']).optional().empty(''),
+    D360_BASE_URL: joi.string().optional().empty(''),
+    TURN_BASE_URL: joi.string().optional().empty(''),
+    MEDIA_PROVIDERS: joi.string().optional().empty(''),
+    PROVIDER_WEBHOOK_BASE_URL: joi.string().optional().empty(''),
+    PROVIDER_WEBHOOK_TOKEN_KEY: joi.string().optional().empty(''),
   })
   .unknown()
   .required();
@@ -152,6 +159,29 @@ const config = {
     // 'off' keeps handles for accounts the owner no longer has. They are never
     // looked up, so this is a debugging affordance, not a correctness knob.
     prune: (envVars.MEDIA_RECONCILE_PRUNE || 'on') !== 'off',
+  },
+  // 360dialog's Messaging API, for whatsapp_business accounts whose
+  // details.provider is "360dialog". The key is per account, in credentials.
+  D360: {
+    url: envVars.D360_BASE_URL || 'https://waba-v2.360dialog.io',
+  },
+  // Turn's API, for whatsapp_business accounts whose details.provider is
+  // "turn". Only media pre-upload calls it from here.
+  TURN: {
+    url: envVars.TURN_BASE_URL || 'https://whatsapp.turn.io',
+  },
+  // Per-provider media modes and handle lifetimes, shared with message-worker
+  // (documentation/media.md, "Providers"). A bad value stops the server here.
+  MEDIA_PROVIDERS: parseMediaProviders(envVars.MEDIA_PROVIDERS),
+  // Reconcile an account's media handles when its credentials are written
+  // (api/media/media.account-sync.js). 'off' leaves it to the CronJob.
+  MEDIA_ACCOUNT_SYNC: (envVars.MEDIA_ACCOUNT_SYNC || 'on') !== 'off',
+  // What the dashboard tells a provider to call when it configures a number's
+  // webhook: hermes' public origin, and the key hermes derives each number's
+  // header token from. Both unset -> connecting a 360dialog number answers 503.
+  PROVIDER_WEBHOOKS: {
+    baseUrl: envVars.PROVIDER_WEBHOOK_BASE_URL || '',
+    tokenKey: envVars.PROVIDER_WEBHOOK_TOKEN_KEY || '',
   },
   ALERTMANAGER: {
     // Unset -> /platform/notices returns { notices: [] } (feature cleanly

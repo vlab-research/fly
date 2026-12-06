@@ -70,10 +70,14 @@ string, and `types.UniversalEvent`, whose `platform` is the object
 | absent or false (default) | log `CHAT_EVENTS_ENVELOPE_MISSING` at `Error`, publish anyway |
 | true | log, then refuse to publish |
 
-Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly as `"false"` in both
+Like `SYNTHETIC_REQUIRE_CONVERSATION`, it is declared explicitly in both
 `devops/values/production.yaml` and `devops/values/staging.yaml` rather than left to
-`config.go`'s default, so turning it on is a reviewable committed diff plus a rollout
-restart — never a `kubectl set env` against live state.
+`config.go`'s default, so changing it is a reviewable committed diff plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it
+`"true"`** (staging since 2026-08-22, production since 2026-12-03 —
+`planning/multi-platform-plan.md` Phase 2.1). In strict mode every
+`CHAT_EVENTS_ENVELOPE_MISSING` line (it carries `strict=true`) is a dropped echo, so a
+non-zero count is an incident, not a warning.
 
 **Reporting is the default on purpose, and the reason is not timidity.** A refusal cannot
 break message *delivery* — the message is sent before the echo is emitted, and the echo's
@@ -81,7 +85,8 @@ error is already swallowed at the call site — but it does drop the echo, and t
 only thing that advances a WhatsApp conversation. Refusing stalls every WhatsApp survey;
 publishing unstamped degrades replybot to an unscoped replay, which still advances the
 conversation. Degraded-but-moving beats stopped for a producer bug a human has to fix
-anyway. Strict mode is for staging, and for production once the tag reads zero.
+anyway. Strict mode is for staging, and for production once the tag reads zero — which
+it did, every week from 2026-10-01 to the production flip.
 
 The log line carries the Kafka key, the topic and which fields are missing — never the
 body, which holds participant message content.
@@ -140,7 +145,10 @@ identifies the user by a global address, so this is the general case, not a What
 special case.
 
 The **Kafka key is unchanged** — it remains the user id, so a participant's events still
-partition together and stay ordered. Only the message body changed.
+partition together and stay ordered. Only the message body changed. That holds only if
+every producer to `chat-events` hashes the key the same way: hermes and message-worker
+both set librdkafka's `partitioner: murmur2_random` (see `message-worker/README.md`,
+"It must partition exactly as hermes does").
 
 ### `source` is not `platform`
 
@@ -244,7 +252,7 @@ moviehouse below.
 | `replybot` | `machine_report` (on every report) | yes |
 | `linksniffer` | `external` (`linksniffer:click`) | yes — but `platform` is *assumed* when absent, see below |
 | `exodus` | `bailout` | yes — but conditions-based bails send an *assumed* platform, see below |
-| **`moviehouse`** | `external` (`moviehouse:play`, `:pause`, `:ended`, `:seeked`, `:volumechange`, `:playbackratechange`, `:error`, **`:heartbeat` every 30s**) | yes — and `platform` is **omitted rather than assumed** when absent, see below |
+| **`moviehouse`** | `external` (`moviehouse:play`, `:pause`, `:ended`, `:seeked`, `:volumechange`, `:playbackratechange`, `:error`, **`:heartbeat` every 30s**), posted to **`/video-events`**, which accepts only these types and rebuilds the same record `/synthetic` would produce (`hermes/README.md` § Video Events) | yes — and `platform` is **omitted rather than assumed** when absent, see below |
 
 `replybot` and `message-worker` are the highest-volume producers by a wide margin — one
 posts on every report, the other on every send failure. **`moviehouse` is the highest
@@ -264,7 +272,8 @@ which is the point of choosing it.
 fixed.** `moviehouse` is a **browser page**, deployed from **Netlify**, not a cluster
 service. It has no `BOTSERVER_URL`, no Deployment, and no entry in any values file: its
 endpoint is `SERVER_URL` in `moviehouse/netlify.toml`
-(`https://fly-botserver.vlab.digital/synthetic` — hermes' reused hostname),
+(`https://fly-botserver.vlab.digital/video-events` — hermes' browser route; see
+`hermes/README.md` "Video Events"),
 mustache-substituted into `moviehouse/src/script.js` at build time. Enumerating producers
 from cluster config is therefore structurally incomplete, and any future audit of the
 producer set must include `moviehouse/` explicitly.
@@ -394,8 +403,12 @@ Conditions-based bails read their targets from `states`, and `exodus/query/build
 selects `COALESCE(s.platform, 'messenger') AS platform`. So they are **compliant with the
 contract** — the field is always populated and they will not 400 once the gate is on — but the
 value is an **assumption** on most rows: `states.platform` is a computed column over
-`state_json->'md'->>'platform'` and is **NULL for 97.8% of rows**, so the default is
-load-bearing rather than cosmetic.
+`state_json->'md'->>'platform'` and is **NULL for 95.7% of rows** (1,066,578 of
+1,114,066, vprod 2026-09-04; it read 97.8% when first measured 2026-08-17), so the
+default is load-bearing rather than cosmetic. ⚠️ **And "assumption" understates it
+— see the correction under "What blocks step 4" below**: the account's true
+transport is a join away, and asserting `messenger` over a NULL on a WhatsApp
+account is what took Dean's sweeps down in production on 2026-09-02.
 
 Two details worth keeping:
 
@@ -431,9 +444,11 @@ A missing `account_id` or `platform` is 400 **only when the gate is on**:
 | absent, or anything but `true`/`1` (default) | accept, stamp what derives, log the gap |
 | `true` or `1` (case-insensitive) | 400, produce nothing |
 
-The variable is declared explicitly as `"false"` in both `devops/values/production.yaml`
-and `devops/values/staging.yaml`, so turning it on is an edit to a committed file plus a
-rollout restart — never a `kubectl set env` against live state.
+The variable is declared explicitly in both `devops/values/production.yaml` and
+`devops/values/staging.yaml`, so changing it is an edit to a committed file plus a rollout
+restart — never a `kubectl set env` against live state. **Both environments run it `"true"`**
+since 2026-12-03 (`planning/multi-platform-plan.md` Phase 2.2): every step below is done.
+It is a presence gate — a fully stamped event with the *wrong* platform still passes.
 
 ### Rollout order is not optional
 
@@ -472,12 +487,49 @@ conversation identity:
    `[INCOMPLETE_CONVERSATION]` would declare the rollout safe while WhatsApp webview links were
    still mis-attributed. Closing this is the `link_tracking` survey migration, not a code
    change.
-2. **exodus's `COALESCE` default applies to 97.8% of rows**, so the great majority of
-   conditions-based bails carry an assumed platform. Nothing counts that today.
+2. **exodus's `COALESCE` default applies to the great majority of rows** — 97.8%
+   as measured 2026-08-17, **95.7% as re-measured 2026-09-04** (1,066,578 NULL
+   `states.platform` of 1,114,066) — so most conditions-based bails carry an
+   assumed platform. Nothing counts that today.
 
-Neither is caught by a presence check, which is all we have: both send a platform, it is
-just the wrong one. Detecting a present-but-wrong platform would need something that knows
-which platform an account actually belongs to, and no such thing exists today.
+Neither is caught by a presence check: both send a platform, it is just the wrong one.
+
+> ⚠️ **Corrected 2026-09-04.** This paragraph used to end: *"Detecting a
+> present-but-wrong platform would need something that knows which platform an
+> account actually belongs to, and no such thing exists today."* **That is false,
+> and the sentence did real damage — it framed a one-join fix as a data-model
+> gap.**
+>
+> Such a thing does exist, and has: **`credentials.entity`**, guarded by the
+> **`unique_messaging_account`** partial unique index on `key`
+> (`SHOW CREATE TABLE credentials`, vprod 2026-09-05):
+>
+> ```
+> UNIQUE INDEX unique_messaging_account (key ASC) STORING (details, userid)
+>   WHERE entity IN ('facebook_page', 'whatsapp_business')
+> ```
+>
+> Unique on `key` across both messaging entities means **at most one row per
+> account id**, so the mapping account → transport is total, single-valued and
+> deterministic: `facebook_page → messenger`, `whatsapp_business → whatsapp`.
+> A claimed platform can be checked against it with a join. This is the same index
+> the TokenStore fallback already relies on, and the same one formcentral resolves
+> surveys through.
+>
+> It is not free — 64 messaging rows today (62 `facebook_page` + 2
+> `whatsapp_business`, vprod 2026-09-05), and the index STOREs `details`/`userid`
+> but **not `entity`**, so reading `entity` costs a second lookup into
+> `credentials@primary`. At this row count that is nothing.
+>
+> **This has since been done, in the one place that was actively lying.**
+> `dean/queries.go` had seven `COALESCE(platform, 'messenger')` sites; all seven
+> now resolve against `credentials.entity`
+> (`planning/platform-guess-expiry.md` Task B). exodus still carries the default.
+> The one real caveat is not detectability: `credentials` CASCADES on user delete,
+> so a resolution must `LEFT JOIN` (an inner join silently drops conversations
+> whose owning user was removed), and the durable answer is for the row to carry
+> its own correct platform rather than derive it at read time. Full picture:
+> `documentation/platform-resolution.md`.
 
 Because `linksniffer:click` is what `wait` conditions on webview fields resolve against, a
 wrong platform hangs the conversation just as surely as a rejected event does — it simply
@@ -568,12 +620,22 @@ whose account was never recorded cannot be attributed to a conversation afterwar
 Two properties of that consumer are worth stating, because they look like violations of the
 rules above and are not:
 
-**Absence is tolerated, not rejected.** Both columns are nullable and unvalidated. Scribble
-treats any write error as fatal, so a required identity would let a producer that stopped
-stamping the fields crash-loop the archival sink and archive nothing at all. Instead the row
-is stored and the unknown identity is recorded as `NULL` — which is *countable*, and is the
-gate the backfill drains against. Loud where something can act on it; not fatal where
-nothing can.
+**Absence is tolerated, not rejected.** Neither field is validated. Scribble treats any
+write error as fatal, so a required identity would let a producer that stopped stamping the
+fields crash-loop the archival sink and archive nothing at all. Instead the row is stored:
+
+- a missing `account_id` is written as `''`, the "account unknown" sentinel, and logs one
+  `ERROR MESSAGES_ACCOUNT_MISSING` line naming the event's Kafka coordinates. Not `NULL`,
+  because `messages.account_id` is headed for `NOT NULL` (Phase 3.2), where one NULL would
+  fail the whole batch and crash-loop the sink.
+- a missing `platform` is written as `NULL`. That column is not headed for `NOT NULL`.
+
+The expected `MESSAGES_ACCOUNT_MISSING` count is zero. A non-zero count is a producer bug,
+the archive-side counterpart of message-worker's `CHAT_EVENTS_ENVELOPE_MISSING`. Loud where
+something can act on it; not fatal where nothing can. A `''` row matches neither branch of
+replay's `account_id = $2 OR account_id IS NULL`, so it drops out of scoped replay instead of
+leaking into every conversation. The reasoning and the rejected alternatives are in
+`scribble/README.md`.
 
 **Per-shape extraction still exists, for history only.** Rows archived before hermes stamped
 the normalized fields carry the account only under its per-shape name, which is exactly why

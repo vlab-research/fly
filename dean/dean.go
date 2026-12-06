@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -44,9 +46,10 @@ func handle(err error) {
 type Config struct {
 	Db                 string        `env:"CHATBASE_DATABASE,required"`
 	User               string        `env:"CHATBASE_USER,required"`
-	Password           string        `env:"CHATBASE_PASSWORD,required"`
+	Password           string        `env:"CHATBASE_PASSWORD"`
 	Host               string        `env:"CHATBASE_HOST,required"`
 	Port               string        `env:"CHATBASE_PORT,required"`
+	SSLMode            string        `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 	Botserver          string        `env:"BOTSERVER_URL,required"`
 	Codes              []string      `env:"DEAN_FB_CODES,required" envSeparator:","`
 	ErrorTags          []string      `env:"DEAN_ERROR_TAGS,required" envSeparator:","`
@@ -60,12 +63,38 @@ type Config struct {
 	SendDelay          time.Duration `env:"DEAN_SEND_DELAY,required"`
 	FollowUpMin        string        `env:"DEAN_FOLLOWUP_MIN,required"`
 	FollowUpMax        string        `env:"DEAN_FOLLOWUP_MAX,required"`
+	FollowUpPlatforms  []string      `env:"DEAN_FOLLOWUP_PLATFORMS,required" envSeparator:","`
 	PaymentGrace             string        `env:"DEAN_PAYMENT_GRACE,required"`
 	PaymentInterval          string        `env:"DEAN_PAYMENT_INTERVAL,required"`
 	PaymentMaxAttempts       int           `env:"DEAN_PAYMENT_MAX_ATTEMPTS,required"`
 	TimeoutMaxPast           string        `env:"DEAN_TIMEOUT_MAX_PAST,required"`
 	TimeoutMaxAttempts       int           `env:"DEAN_TIMEOUT_MAX_ATTEMPTS,required"`
 	SpammerExternalEventsMax int           `env:"DEAN_SPAMMER_EXTERNAL_EVENTS_MAX,required"`
+}
+
+// Platforms dean knows how to address. Anything else in a platform list is a
+// typo, and must stop dean rather than silently match nothing.
+var knownPlatforms = map[string]bool{"messenger": true, "whatsapp": true}
+
+// An allowlist of platforms that receive follow-ups. An empty list is refused
+// rather than read as "none": it is indistinguishable from a mis-set variable.
+// To stop follow-ups everywhere, drop `followups` from the CronJob's queries.
+func parseFollowUpPlatforms(raw []string) ([]string, error) {
+	platforms := []string{}
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !knownPlatforms[p] {
+			return nil, fmt.Errorf("DEAN_FOLLOWUP_PLATFORMS: unknown platform %q (known: messenger, whatsapp)", p)
+		}
+		platforms = append(platforms, p)
+	}
+	if len(platforms) == 0 {
+		return nil, fmt.Errorf("DEAN_FOLLOWUP_PLATFORMS is empty: list at least one of messenger, whatsapp, or remove `followups` from DEAN_QUERIES")
+	}
+	return platforms, nil
 }
 
 func send(cfg *Config, client *http.Client, e *ExternalEvent) error {
@@ -116,8 +145,23 @@ func process(cfg *Config, ch <-chan *ExternalEvent) {
 	log.Printf("Dean successfully sent %v new events", counter)
 }
 
+func buildDSN(user, password, host, port, db, sslmode string) string {
+	u := &url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/" + db,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode)
+	return u.String()
+}
+
 func getConn(cfg *Config) *pgxpool.Pool {
-	conString := fmt.Sprintf("postgresql://%s@%s:%s/%s?sslmode=disable", cfg.User, cfg.Host, cfg.Port, cfg.Db)
+	conString := buildDSN(cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Db, cfg.SSLMode)
 	config, err := pgxpool.ParseConfig(conString)
 	handle(err)
 
@@ -149,6 +193,9 @@ func getQueries(cfg *Config, pool *pgxpool.Pool) []<-chan *ExternalEvent {
 func main() {
 	cfg := &Config{}
 	err := env.Parse(cfg)
+	handle(err)
+
+	cfg.FollowUpPlatforms, err = parseFollowUpPlatforms(cfg.FollowUpPlatforms)
 	handle(err)
 
 	pool := getConn(cfg)

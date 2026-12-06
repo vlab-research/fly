@@ -16,6 +16,7 @@ type MessengerClient struct {
 	baseURL    string
 	tokenStore TokenStore
 	httpClient *http.Client
+	retryCodes map[int]bool
 }
 
 func NewMessengerClient(baseURL string, tokenStore TokenStore) *MessengerClient {
@@ -24,6 +25,22 @@ func NewMessengerClient(baseURL string, tokenStore TokenStore) *MessengerClient 
 		tokenStore: tokenStore,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
+}
+
+// WithRetryCodes replaces the set of Graph API error codes treated as
+// retriable. An empty or nil set disables code-based retries; HTTP status
+// classification is unaffected.
+func (c *MessengerClient) WithRetryCodes(codes []int) *MessengerClient {
+	set := make(map[int]bool, len(codes))
+	for _, code := range codes {
+		set[code] = true
+	}
+	c.retryCodes = set
+	return c
+}
+
+func (c *MessengerClient) isRetriable(code int) bool {
+	return c.retryCodes[code]
 }
 
 type FacebookSendRequest struct {
@@ -57,10 +74,28 @@ type FacebookError struct {
 	FBTraceID    string `json:"fbtrace_id,omitempty"`
 }
 
+// metaToken is the page's token, refusing any account whose provider is not
+// Meta: Messenger has no partner provider, and a partner's credential must
+// never be sent to Graph.
+func (c *MessengerClient) metaToken(ctx context.Context, platformAccountID string) (string, error) {
+	account, err := c.tokenStore.GetAccount(ctx, string(types.PlatformMessenger), platformAccountID)
+	if err != nil {
+		return "", err
+	}
+	if account.Provider != ProviderMeta {
+		return "", &AccountError{
+			Provider: account.Provider,
+			Reason:   "provider_not_supported",
+			Message:  fmt.Sprintf("Messenger page %s is configured for provider %q; Messenger sends only through Meta", platformAccountID, account.Provider),
+		}
+	}
+	return account.Token, nil
+}
+
 func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, userID string, message interface{}, platformContext json.RawMessage) (*SendMessageResponse, error) {
 	fmt.Printf("[MESSENGER-CLIENT] SendMessage called for user %s, platform_account %s\n", userID, platformAccountID)
 
-	token, err := c.tokenStore.GetToken(ctx, string(types.PlatformMessenger), platformAccountID)
+	token, err := c.metaToken(ctx, platformAccountID)
 	if err != nil {
 		fmt.Printf("[MESSENGER-CLIENT] Failed to get token: %v\n", err)
 		// NOT a *PlatformError. A token lookup failure never reached the
@@ -180,7 +215,7 @@ func (c *MessengerClient) parseFacebookError(fbErr *FacebookError) *PlatformErro
 	return &PlatformError{
 		StatusCode: fbErr.Code,
 		Message:    fbErr.Message,
-		Retriable:  isRetriableFacebookError(fbErr.Code),
+		Retriable:  c.isRetriable(fbErr.Code),
 	}
 }
 
@@ -195,21 +230,10 @@ func isRetriableHTTPStatus(statusCode int) bool {
 	}
 }
 
-func isRetriableFacebookError(code int) bool {
-	switch code {
-	case 1200:
-		return true
-	case 551:
-		return true
-	default:
-		return false
-	}
-}
-
 func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platformAccountID, targetAppID, metadata string) error {
 	fmt.Printf("[MESSENGER-CLIENT] PassThreadControl called for user %s, target_app_id %s\n", userID, targetAppID)
 
-	token, err := c.tokenStore.GetToken(ctx, string(types.PlatformMessenger), platformAccountID)
+	token, err := c.metaToken(ctx, platformAccountID)
 	if err != nil {
 		fmt.Printf("[MESSENGER-CLIENT] Failed to get token: %v\n", err)
 		// NOT a *PlatformError. A token lookup failure never reached the

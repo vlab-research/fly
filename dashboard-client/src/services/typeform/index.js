@@ -16,7 +16,7 @@ class Typeform {
     )}`;
   };
 
-  handleAuthorization = code => ApiClient.fetcher({ path: `/typeform/auth/${code}` })
+  handleAuthorization = code => ApiClient.fetcher({ method: 'POST', path: '/typeform/auth', body: { code } })
     .catch((err) => {
       alert(err);
     })

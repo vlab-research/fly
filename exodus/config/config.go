@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"time"
 
 	"github.com/caarlos0/env/v6"
@@ -15,6 +17,7 @@ type Config struct {
 	DbPort     int    `env:"CHATBASE_PORT" envDefault:"5433"`
 	DbUser     string `env:"CHATBASE_USER" envDefault:"root"`
 	DbPassword string `env:"CHATBASE_PASSWORD" envDefault:""`
+	DbSSLMode  string `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 
 	// Botserver
 	BotserverURL string `env:"BOTSERVER_URL" envDefault:"http://localhost:8080/synthetic"`
@@ -39,14 +42,24 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+func buildDSN(user, password, host string, port int, db, sslmode string) string {
+	u := &url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(host, fmt.Sprintf("%d", port)),
+		Path:   "/" + db,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode)
+	return u.String()
+}
+
 // ConnectionString returns the database connection string
 func (c *Config) ConnectionString() string {
-	if c.DbPassword != "" {
-		return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable",
-			c.DbUser, c.DbPassword, c.DbHost, c.DbPort, c.DbName)
-	}
-	return fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
-		c.DbUser, c.DbHost, c.DbPort, c.DbName)
+	return buildDSN(c.DbUser, c.DbPassword, c.DbHost, c.DbPort, c.DbName, c.DbSSLMode)
 }
 
 // Validate checks if the configuration is valid for the given mode

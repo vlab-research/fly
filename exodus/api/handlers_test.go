@@ -11,26 +11,29 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v4"
 	"github.com/labstack/echo/v4"
 	"github.com/vlab-research/exodus/db"
+	"github.com/vlab-research/exodus/platform"
 	"github.com/vlab-research/exodus/types"
 )
 
 // mockDB implements the database interface for testing
 type mockDB struct {
-	bails                       []*db.Bail
-	events                      []*db.BailEvent
-	queryFunc                   func(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error)
-	createFunc                  func(ctx context.Context, bail *db.Bail) error
-	updateFunc                  func(ctx context.Context, bail *db.Bail) error
-	deleteFunc                  func(ctx context.Context, id uuid.UUID) error
-	latestEventsFunc            func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEvent, error)
-	latestEventsCallCount       int
-	latestEventsLastCalled      []uuid.UUID
-	latestSummariesFunc         func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error)
-	latestSummariesCallCount    int
-	latestSummariesLastCalled   []uuid.UUID
+	bails                     []*db.Bail
+	events                    []*db.BailEvent
+	queryFunc                 func(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error)
+	createFunc                func(ctx context.Context, bail *db.Bail) error
+	updateFunc                func(ctx context.Context, bail *db.Bail) error
+	deleteFunc                func(ctx context.Context, id uuid.UUID) error
+	latestEventsFunc          func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEvent, error)
+	latestEventsCallCount     int
+	latestEventsLastCalled    []uuid.UUID
+	latestSummariesFunc       func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error)
+	latestSummariesCallCount  int
+	latestSummariesLastCalled []uuid.UUID
+	credentials               map[string]platform.Credential
+	credentialsError          error
+	credentialsCallCount      int
 }
 
 func (m *mockDB) GetBailsByUser(ctx context.Context, userID uuid.UUID) ([]*db.Bail, error) {
@@ -49,7 +52,7 @@ func (m *mockDB) GetBailByID(ctx context.Context, id uuid.UUID) (*db.Bail, error
 			return bail, nil
 		}
 	}
-	return nil, pgx.ErrNoRows
+	return nil, fmt.Errorf("%w: %s", db.ErrBailNotFound, id)
 }
 
 func (m *mockDB) CreateBail(ctx context.Context, bail *db.Bail) error {
@@ -74,7 +77,7 @@ func (m *mockDB) UpdateBail(ctx context.Context, bail *db.Bail) error {
 			return nil
 		}
 	}
-	return pgx.ErrNoRows
+	return fmt.Errorf("%w: %s", db.ErrBailNotFound, bail.ID)
 }
 
 func (m *mockDB) DeleteBail(ctx context.Context, id uuid.UUID) error {
@@ -87,7 +90,7 @@ func (m *mockDB) DeleteBail(ctx context.Context, id uuid.UUID) error {
 			return nil
 		}
 	}
-	return pgx.ErrNoRows
+	return fmt.Errorf("%w: %s", db.ErrBailNotFound, id)
 }
 
 func (m *mockDB) GetEventsByBailID(ctx context.Context, bailID uuid.UUID) ([]*db.BailEvent, error) {
@@ -181,8 +184,55 @@ func (m *mockDB) Query(ctx context.Context, sql string, args ...interface{}) ([]
 	return []map[string]interface{}{}, nil
 }
 
+func (m *mockDB) GetMessagingCredentials(ctx context.Context, pageids []string) (map[string]platform.Credential, error) {
+	m.credentialsCallCount++
+	if m.credentialsError != nil {
+		return nil, m.credentialsError
+	}
+	found := make(map[string]platform.Credential, len(pageids))
+	for _, pageid := range pageids {
+		if cred, ok := m.credentials[pageid]; ok {
+			found[pageid] = cred
+		}
+	}
+	return found, nil
+}
+
 func (m *mockDB) Close() {
 	// no-op for mock
+}
+
+// ownedCredentials connects each pageid to owner as a Messenger account.
+func ownedCredentials(owner uuid.UUID, pageids ...string) map[string]platform.Credential {
+	creds := make(map[string]platform.Credential, len(pageids))
+	for _, pageid := range pageids {
+		creds[pageid] = platform.Credential{PageID: pageid, Entity: platform.EntityFacebookPage, OwnerID: owner}
+	}
+	return creds
+}
+
+// userListDefinition builds a user_list definition targeting the given pageids,
+// one entry per pageid.
+func userListDefinition(pageids ...string) types.BailDefinition {
+	users := make([]types.UserListEntry, len(pageids))
+	for i, pageid := range pageids {
+		users[i] = types.UserListEntry{
+			UserID:    fmt.Sprintf("user%d", i+1),
+			PageID:    pageid,
+			Shortcode: "exit-form",
+		}
+	}
+	return types.BailDefinition{
+		Type:      "user_list",
+		UserList:  &types.UserList{Users: users},
+		Execution: absoluteExecution(),
+	}
+}
+
+// absoluteExecution fires once, the timing a user_list without conditions must use.
+func absoluteExecution() types.Execution {
+	datetime, timezone := "2026-12-01T09:00:00", "UTC"
+	return types.Execution{Timing: "absolute", Datetime: &datetime, Timezone: &timezone}
 }
 
 // Helper to create a test bail definition
@@ -243,15 +293,15 @@ func TestListBails(t *testing.T) {
 	mock := &mockDB{
 		bails: []*db.Bail{
 			{
-				ID:               bailID,
-				UserID:           userID,
-				Name:             "Test Bail",
-				Description:      "Test description",
-				Enabled:          true,
-				Definition:       defJSON,
-				DestinationForm:  "exit-form",
-				CreatedAt:        time.Now(),
-				UpdatedAt:        time.Now(),
+				ID:              bailID,
+				UserID:          userID,
+				Name:            "Test Bail",
+				Description:     "Test description",
+				Enabled:         true,
+				Definition:      defJSON,
+				DestinationForm: "exit-form",
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
 			},
 		},
 		events: []*db.BailEvent{
@@ -540,15 +590,15 @@ func TestUpdateBail(t *testing.T) {
 	mock := &mockDB{
 		bails: []*db.Bail{
 			{
-				ID:               bailID,
-				UserID:           userID,
-				Name:             "Original Name",
-				Description:      "Original description",
-				Enabled:          true,
-				Definition:       defJSON,
-				DestinationForm:  "exit-form",
-				CreatedAt:        time.Now(),
-				UpdatedAt:        time.Now(),
+				ID:              bailID,
+				UserID:          userID,
+				Name:            "Original Name",
+				Description:     "Original description",
+				Enabled:         true,
+				Definition:      defJSON,
+				DestinationForm: "exit-form",
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
 			},
 		},
 	}
@@ -608,15 +658,15 @@ func TestDeleteBail(t *testing.T) {
 	mock := &mockDB{
 		bails: []*db.Bail{
 			{
-				ID:               bailID,
-				UserID:           userID,
-				Name:             "Test Bail",
-				Description:      "Test description",
-				Enabled:          true,
-				Definition:       defJSON,
-				DestinationForm:  "exit-form",
-				CreatedAt:        time.Now(),
-				UpdatedAt:        time.Now(),
+				ID:              bailID,
+				UserID:          userID,
+				Name:            "Test Bail",
+				Description:     "Test description",
+				Enabled:         true,
+				Definition:      defJSON,
+				DestinationForm: "exit-form",
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
 			},
 		},
 	}
@@ -654,15 +704,15 @@ func TestGetBailEvents(t *testing.T) {
 	mock := &mockDB{
 		bails: []*db.Bail{
 			{
-				ID:               bailID,
-				UserID:           userID,
-				Name:             "Test Bail",
-				Description:      "Test description",
-				Enabled:          true,
-				Definition:       defJSON,
-				DestinationForm:  "exit-form",
-				CreatedAt:        time.Now(),
-				UpdatedAt:        time.Now(),
+				ID:              bailID,
+				UserID:          userID,
+				Name:            "Test Bail",
+				Description:     "Test description",
+				Enabled:         true,
+				Definition:      defJSON,
+				DestinationForm: "exit-form",
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
 			},
 		},
 		events: []*db.BailEvent{
@@ -790,7 +840,8 @@ func TestPreviewBail(t *testing.T) {
 func TestCreateBail_UserListType(t *testing.T) {
 	userID := uuid.New()
 	mock := &mockDB{
-		bails: []*db.Bail{},
+		bails:       []*db.Bail{},
+		credentials: ownedCredentials(userID, "page1", "page2"),
 	}
 
 	server := New(mock)
@@ -812,9 +863,7 @@ func TestCreateBail_UserListType(t *testing.T) {
 				},
 			},
 		},
-		Execution: types.Execution{
-			Timing: "immediate",
-		},
+		Execution: absoluteExecution(),
 		Action: types.Action{
 			Metadata: map[string]interface{}{"reason": "test"},
 		},
@@ -881,6 +930,7 @@ func TestPreviewBail_UserListType(t *testing.T) {
 	userID := uuid.New()
 	mock := &mockDB{
 		// No queryFunc set - should not be called for user_list type
+		credentials: ownedCredentials(userID, "page1", "page2"),
 	}
 
 	server := New(mock)
@@ -970,5 +1020,421 @@ func TestPreviewBail_UserListType(t *testing.T) {
 
 	if response.Params != nil && len(response.Params) > 0 {
 		t.Errorf("Expected empty Params for user_list type, got %v", response.Params)
+	}
+}
+
+// A bail id that does not exist must answer 404 bail_not_found on every
+// handler that looks one up. This regressed once: db/bails.go turned
+// pgx.ErrNoRows into a plain fmt.Errorf, so the handlers' == pgx.ErrNoRows
+// check never matched and a missing bail came back as 500 database_error.
+// The mock above returns the same wrapped db.ErrBailNotFound the real db
+// layer returns, so this test fails if that mapping breaks again.
+func TestHandlers_UnknownBailIsNotFound(t *testing.T) {
+	userID := uuid.New()
+	missingID := uuid.New()
+
+	cases := []struct {
+		name    string
+		method  string
+		path    string
+		body    string
+		handler func(*Server, echo.Context) error
+	}{
+		{"GetBail", http.MethodGet, "/users/:userId/bails/:id", "",
+			func(s *Server, c echo.Context) error { return s.GetBail(c) }},
+		{"UpdateBail", http.MethodPut, "/users/:userId/bails/:id", `{"name":"renamed"}`,
+			func(s *Server, c echo.Context) error { return s.UpdateBail(c) }},
+		{"DeleteBail", http.MethodDelete, "/users/:userId/bails/:id", "",
+			func(s *Server, c echo.Context) error { return s.DeleteBail(c) }},
+		{"GetBailEvents", http.MethodGet, "/users/:userId/bails/:id/events", "",
+			func(s *Server, c echo.Context) error { return s.GetBailEvents(c) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := New(&mockDB{})
+
+			var req *http.Request
+			if tc.body == "" {
+				req = httptest.NewRequest(tc.method, "/", nil)
+			} else {
+				req = httptest.NewRequest(tc.method, "/", strings.NewReader(tc.body))
+				req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			}
+
+			rec := httptest.NewRecorder()
+			c := server.echo.NewContext(req, rec)
+			c.SetPath(tc.path)
+			c.SetParamNames("userId", "id")
+			c.SetParamValues(userID.String(), missingID.String())
+
+			if err := tc.handler(server, c); err != nil {
+				t.Fatalf("%s returned an error: %v", tc.name, err)
+			}
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("Expected status 404, got %d (body: %s)", rec.Code, rec.Body.String())
+			}
+
+			var response ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatalf("Failed to parse response: %v", err)
+			}
+			if response.Error != "bail_not_found" {
+				t.Errorf("Expected error bail_not_found, got %q", response.Error)
+			}
+		})
+	}
+}
+
+// Every pageid in a user_list must belong to a messaging account the caller has
+// connected. Rejecting the list here is the difference between a 400 the
+// researcher can act on and a bail that silently reaches fewer people.
+
+// postUserList runs one of the write handlers against a user_list definition and
+// returns the recorder.
+func postUserList(t *testing.T, server *Server, userID uuid.UUID, def types.BailDefinition, path string, handler func(echo.Context) error) *httptest.ResponseRecorder {
+	t.Helper()
+
+	reqJSON, err := json.Marshal(map[string]interface{}{"name": "User List Bail", "definition": def})
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(reqJSON)))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := server.echo.NewContext(req, rec)
+	c.SetPath(path)
+	c.SetParamNames("userId")
+	c.SetParamValues(userID.String())
+
+	if err := handler(c); err != nil {
+		t.Fatalf("handler returned an error: %v", err)
+	}
+	return rec
+}
+
+func assertInvalidPageIDs(t *testing.T, rec *httptest.ResponseRecorder, wantNamed ...string) {
+	t.Helper()
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Expected status 400, got %d (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	var response ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("Failed to parse response: %v", err)
+	}
+	if response.Error != "invalid_pageids" {
+		t.Errorf("Expected error 'invalid_pageids', got '%s'", response.Error)
+	}
+	for _, pageid := range wantNamed {
+		if !strings.Contains(response.Message, pageid) {
+			t.Errorf("Expected the message to name %q, got: %s", pageid, response.Message)
+		}
+	}
+}
+
+func TestCreateBail_UserList_RejectsPageIDWithNoCredential(t *testing.T) {
+	userID := uuid.New()
+	mock := &mockDB{credentials: ownedCredentials(userID, "page_good")}
+	server := New(mock)
+
+	rec := postUserList(t, server, userID, userListDefinition("page_good", "page_bad"),
+		"/users/:userId/bails", server.CreateBail)
+
+	assertInvalidPageIDs(t, rec, "page_bad")
+	if len(mock.bails) != 0 {
+		t.Errorf("Expected the bail not to be created, got %d", len(mock.bails))
+	}
+}
+
+func TestCreateBail_UserList_RejectsPageIDOwnedByAnotherUser(t *testing.T) {
+	userID := uuid.New()
+	stranger := uuid.New()
+	mock := &mockDB{credentials: ownedCredentials(stranger, "page_theirs")}
+	server := New(mock)
+
+	rec := postUserList(t, server, userID, userListDefinition("page_theirs"),
+		"/users/:userId/bails", server.CreateBail)
+
+	assertInvalidPageIDs(t, rec, "page_theirs")
+	if len(mock.bails) != 0 {
+		t.Errorf("Expected the bail not to be created, got %d", len(mock.bails))
+	}
+}
+
+func TestCreateBail_UserList_NamesEveryOffendingPageID(t *testing.T) {
+	userID := uuid.New()
+	stranger := uuid.New()
+	mock := &mockDB{credentials: ownedCredentials(userID, "page_good")}
+	mock.credentials["page_theirs"] = platform.Credential{
+		PageID: "page_theirs", Entity: platform.EntityFacebookPage, OwnerID: stranger,
+	}
+	server := New(mock)
+
+	def := userListDefinition("page_zzz", "page_good", "page_theirs", "page_aaa")
+	rec := postUserList(t, server, userID, def, "/users/:userId/bails", server.CreateBail)
+
+	assertInvalidPageIDs(t, rec, "page_aaa", "page_theirs", "page_zzz")
+
+	var response ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("Failed to parse response: %v", err)
+	}
+	if !strings.Contains(response.Message, "page_aaa, page_theirs, page_zzz") {
+		t.Errorf("Expected the offending pageids listed in sorted order, got: %s", response.Message)
+	}
+	if strings.Contains(response.Message, "page_good") {
+		t.Errorf("Expected a connected pageid not to be named, got: %s", response.Message)
+	}
+}
+
+func TestCreateBail_ConditionsBailSkipsAccountValidation(t *testing.T) {
+	userID := uuid.New()
+	mock := &mockDB{bails: []*db.Bail{}}
+	server := New(mock)
+
+	def := testBailDefinition()
+	def.Conditions = simpleFormCondition("test-form")
+
+	rec := postUserList(t, server, userID, def, "/users/:userId/bails", server.CreateBail)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("Expected status 201, got %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	if mock.credentialsCallCount != 0 {
+		t.Errorf("Conditions bails resolve accounts in the query, so create must not look them up, got %d calls",
+			mock.credentialsCallCount)
+	}
+}
+
+func TestUpdateBail_UserList_RejectsPageIDWithNoCredential(t *testing.T) {
+	userID := uuid.New()
+	bailID := uuid.New()
+
+	existing := userListDefinition("page_good")
+	existingJSON, _ := json.Marshal(existing)
+
+	mock := &mockDB{
+		bails: []*db.Bail{{
+			ID:         bailID,
+			UserID:     userID,
+			Name:       "User List Bail",
+			Enabled:    true,
+			Definition: existingJSON,
+		}},
+		credentials: ownedCredentials(userID, "page_good"),
+	}
+	server := New(mock)
+
+	def := userListDefinition("page_good", "page_bad")
+	reqJSON, _ := json.Marshal(map[string]interface{}{"definition": def})
+
+	req := httptest.NewRequest(http.MethodPut, "/users/"+userID.String()+"/bails/"+bailID.String(),
+		strings.NewReader(string(reqJSON)))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := server.echo.NewContext(req, rec)
+	c.SetPath("/users/:userId/bails/:id")
+	c.SetParamNames("userId", "id")
+	c.SetParamValues(userID.String(), bailID.String())
+
+	if err := server.UpdateBail(c); err != nil {
+		t.Fatalf("UpdateBail returned an error: %v", err)
+	}
+
+	assertInvalidPageIDs(t, rec, "page_bad")
+
+	var stored types.BailDefinition
+	if err := json.Unmarshal(mock.bails[0].Definition, &stored); err != nil {
+		t.Fatalf("stored definition is not valid JSON: %v", err)
+	}
+	if len(stored.UserList.Users) != 1 {
+		t.Errorf("Expected the stored definition to be untouched, got %d users", len(stored.UserList.Users))
+	}
+}
+
+func TestPreviewBail_UserList_RejectsPageIDWithNoCredential(t *testing.T) {
+	userID := uuid.New()
+	mock := &mockDB{credentials: ownedCredentials(userID, "page_good")}
+	server := New(mock)
+
+	rec := postUserList(t, server, userID, userListDefinition("page_good", "page_bad"),
+		"/users/:userId/bails/preview", server.PreviewBail)
+
+	assertInvalidPageIDs(t, rec, "page_bad")
+}
+
+func scheduledExecution() types.Execution {
+	timeOfDay, timezone := "09:00", "America/Los_Angeles"
+	return types.Execution{Timing: "scheduled", TimeOfDay: &timeOfDay, Timezone: &timezone}
+}
+
+func putDefinition(t *testing.T, server *Server, userID, bailID uuid.UUID, body map[string]interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	reqJSON, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPut, "/users/"+userID.String()+"/bails/"+bailID.String(),
+		strings.NewReader(string(reqJSON)))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := server.echo.NewContext(req, rec)
+	c.SetPath("/users/:userId/bails/:id")
+	c.SetParamNames("userId", "id")
+	c.SetParamValues(userID.String(), bailID.String())
+	if err := server.UpdateBail(c); err != nil {
+		t.Fatalf("UpdateBail returned an error: %v", err)
+	}
+	return rec
+}
+
+func TestCreateBail_UserList_RecurringWithoutConditionsIsRefused(t *testing.T) {
+	for _, exec := range []types.Execution{scheduledExecution(), {Timing: "immediate"}} {
+		userID := uuid.New()
+		created := false
+		mock := &mockDB{
+			credentials: ownedCredentials(userID, "page1"),
+			createFunc:  func(ctx context.Context, b *db.Bail) error { created = true; return nil },
+		}
+		def := userListDefinition("page1")
+		def.Execution = exec
+
+		rec := postUserList(t, New(mock), userID, def, "/users/"+userID.String()+"/bails", New(mock).CreateBail)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d (%s)", exec.Timing, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "needs conditions") {
+			t.Errorf("%s: expected the error to say why, got %s", exec.Timing, rec.Body.String())
+		}
+		if created {
+			t.Errorf("%s: bail was created despite the refusal", exec.Timing)
+		}
+	}
+}
+
+func TestCreateBail_UserList_ScheduledWithConditionsIsAccepted(t *testing.T) {
+	userID := uuid.New()
+	mock := &mockDB{credentials: ownedCredentials(userID, "page1")}
+	server := New(mock)
+	def := userListDefinition("page1")
+	def.Execution = scheduledExecution()
+	def.Conditions = simpleFormCondition("source")
+
+	rec := postUserList(t, server, userID, def, "/users/"+userID.String()+"/bails", server.CreateBail)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var stored types.BailDefinition
+	if err := json.Unmarshal(mock.bails[0].Definition, &stored); err != nil {
+		t.Fatalf("stored definition: %v", err)
+	}
+	if stored.Conditions == nil {
+		t.Error("conditions were not stored")
+	}
+}
+
+func TestCreateBail_UserList_InvalidConditionsAreRefused(t *testing.T) {
+	userID := uuid.New()
+	server := New(&mockDB{credentials: ownedCredentials(userID, "page1")})
+	def := userListDefinition("page1")
+	def.Conditions = &types.Condition{}
+	notElapsed := `{"op": "not", "vars": [{"type": "elapsed_time", "duration": "1 month",
+		"since": {"event": "response", "details": {"form": "f", "question_ref": "q"}}}]}`
+	if err := json.Unmarshal([]byte(notElapsed), def.Conditions); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := postUserList(t, server, userID, def, "/users/"+userID.String()+"/bails", server.CreateBail)
+
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid conditions") {
+		t.Fatalf("expected 400 invalid conditions, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUpdateBail_UserList_StrippingConditionsFromScheduledIsRefused(t *testing.T) {
+	userID, bailID := uuid.New(), uuid.New()
+	existing := userListDefinition("page1")
+	existing.Execution = scheduledExecution()
+	existing.Conditions = simpleFormCondition("source")
+	existingJSON, _ := json.Marshal(existing)
+	mock := &mockDB{
+		bails:       []*db.Bail{{ID: bailID, UserID: userID, Name: "list", Enabled: true, Definition: existingJSON}},
+		credentials: ownedCredentials(userID, "page1"),
+	}
+	server := New(mock)
+
+	stripped := existing
+	stripped.Conditions = nil
+	rec := putDefinition(t, server, userID, bailID, map[string]interface{}{"definition": stripped})
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if string(mock.bails[0].Definition) != string(existingJSON) {
+		t.Error("stored definition changed despite the refusal")
+	}
+}
+
+// The dashboard's enable toggle sends only {enabled}; it must keep working on
+// any stored bail, including one saved before the recurring guard existed.
+func TestUpdateBail_EnabledOnlyBypassesRecurringGuard(t *testing.T) {
+	userID, bailID := uuid.New(), uuid.New()
+	legacy := userListDefinition("page1")
+	legacy.Execution = types.Execution{Timing: "immediate"}
+	legacyJSON, _ := json.Marshal(legacy)
+	mock := &mockDB{
+		bails: []*db.Bail{{ID: bailID, UserID: userID, Name: "list", Enabled: true, Definition: legacyJSON}},
+	}
+
+	rec := putDefinition(t, New(mock), userID, bailID, map[string]interface{}{"enabled": false})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if mock.bails[0].Enabled {
+		t.Error("expected the bail to be disabled")
+	}
+}
+
+func TestPreviewBail_UserListWithConditions_ReturnsCurrentMatches(t *testing.T) {
+	userID := uuid.New()
+	var gotSQL string
+	var gotArgs []interface{}
+	mock := &mockDB{
+		credentials: ownedCredentials(userID, "page1", "page2"),
+		queryFunc: func(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error) {
+			gotSQL, gotArgs = sql, args
+			return []map[string]interface{}{{"userid": "user2", "pageid": "page2", "platform": "messenger"}}, nil
+		},
+	}
+	server := New(mock)
+	def := userListDefinition("page1", "page2")
+	def.Execution = scheduledExecution()
+	def.Conditions = simpleFormCondition("source")
+
+	rec := postUserList(t, server, userID, def, "/users/"+userID.String()+"/bails/preview", server.PreviewBail)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(gotSQL, "unnest(") {
+		t.Errorf("expected the preview query to be restricted to the list, got:\n%s", gotSQL)
+	}
+	if ids, ok := gotArgs[2].([]string); !ok || strings.Join(ids, ",") != "user1,user2" {
+		t.Errorf("expected listed userids as $3, got %v", gotArgs)
+	}
+
+	var response PreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if response.Count != 1 || len(response.Users) != 1 || response.Users[0].UserID != "user2" {
+		t.Errorf("expected only user2 to match, got %+v", response)
+	}
+	if response.SQL == "" || len(response.Params) == 0 {
+		t.Error("expected the preview to carry its SQL and params")
 	}
 }

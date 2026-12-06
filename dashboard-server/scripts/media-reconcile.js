@@ -5,7 +5,8 @@
  * Entry point for the media handle reconciler (planning/media-abstraction.md
  * §2, §7, §11.3).
  *
- *   node scripts/media-reconcile.js
+ *   node scripts/media-reconcile.js                # every owner
+ *   node scripts/media-reconcile.js --account <id> # one account (credentials.key)
  *
  * Run as a Kubernetes CronJob from the dashboard image, which already has these
  * modules, this database connection and these S3 credentials —
@@ -37,43 +38,23 @@
  */
 
 const { Media, Credential, pool } = require('../queries');
-const { STORAGE, MEDIA_RECONCILE } = require('../config');
+const { STORAGE, MEDIA_RECONCILE, MEDIA_PROVIDERS } = require('../config');
 const { makeStorage } = require('../api/media/storage');
 const { uploadToPlatform } = require('../api/media/media.platform-upload');
-const { DEFAULT_RECONCILE_POLICY } = require('../api/media/media.core');
-const { reconcile, parseDuration, DEFAULT_LIMITS } = require('../api/media/media.reconcile');
+const { reconcile, settingsFrom } = require('../api/media/media.reconcile');
 
-/**
- * Builds the policy and the bounds from config, refusing anything malformed.
- *
- * Fails loudly rather than falling back to a default. A refreshMargin that does
- * not parse is not a typo you want silently replaced by 72h: the operator wrote
- * it to change something, and quietly ignoring them is how a value in a file
- * stops describing the cluster.
- */
-function settingsFrom(cfg) {
-  const policy = Object.assign({}, DEFAULT_RECONCILE_POLICY, { prune: cfg.prune });
-
-  if (cfg.refreshMargin) {
-    const ms = parseDuration(cfg.refreshMargin);
-    if (ms === null) {
-      throw new Error(
-        `MEDIA_RECONCILE_REFRESH_MARGIN="${cfg.refreshMargin}" is not a duration ` +
-          '(expected something like "72h", "30m" or "7d")',
-      );
-    }
-    policy.refreshMarginMs = ms;
-  }
-
-  const limits = Object.assign({}, DEFAULT_LIMITS);
-  if (cfg.maxActions) limits.maxActions = Number(cfg.maxActions);
-  if (cfg.maxBytes) limits.maxBytes = Number(cfg.maxBytes);
-
-  return { policy, limits };
+/** `--account <credentials.key>` reconciles that one account. */
+function onlyFrom(argv) {
+  const i = argv.indexOf('--account');
+  if (i === -1) return null;
+  const accountId = argv[i + 1];
+  if (!accountId || accountId.startsWith('--')) throw new Error('--account needs a credentials key');
+  return { accountId };
 }
 
 async function main() {
   const { policy, limits } = settingsFrom(MEDIA_RECONCILE);
+  const only = onlyFrom(process.argv.slice(2));
   const storage = makeStorage(STORAGE);
 
   if (storage.backend !== 's3') {
@@ -91,20 +72,21 @@ async function main() {
         prune: policy.prune,
         maxActions: limits.maxActions,
         maxBytes: limits.maxBytes,
+        only,
       }),
   );
 
-  const summary = await reconcile({
+  return reconcile({
     mediaQuery: Media,
     credentialQuery: Credential,
     storage,
     platformUpload: uploadToPlatform,
+    mediaProviders: MEDIA_PROVIDERS,
+    only,
     policy,
     limits,
     now: new Date(),
   });
-
-  return summary;
 }
 
 main()

@@ -21,7 +21,7 @@ export default async function fetcher({
   const TOKEN = auth.getIdToken();
 
   const opts = { method, headers, body };
-  if (method === 'POST' || method === 'PUT') {
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
     if (body instanceof FormData) {
       // Let the browser set Content-Type with multipart boundary automatically
       opts.body = body;

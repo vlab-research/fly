@@ -1,3 +1,6 @@
+import csv
+import gzip
+import io
 import json
 import os
 from datetime import datetime, timezone
@@ -6,110 +9,221 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from exporter.exporter import (
-    classify_event,
+    parse_event,
     expand_groups,
     get_direction,
-    extract_content,
-    extract_event_detail,
     _iter_messages,
     export_full_messages,
+    messages_query,
+    write_message_rows,
+    FULL_MESSAGES_COLUMNS_WITH_RAW,
     EVENT_GROUPS,
     FULL_MESSAGES_COLUMNS,
 )
 from exporter.main import FullMessagesExportOptions
+from exporter.tests.conftest import SNAPSHOT
 
 
-# --- classify_event ---
+# --- parse_event ---
 
 
-class TestClassifyEvent:
+class TestParseEvent:
     def test_echo(self):
         msg = {"source": "messenger", "message": {"is_echo": True, "text": "hi"}}
-        assert classify_event(msg) == "echo"
+        assert parse_event(msg).type == "echo"
 
     def test_quick_reply(self):
         msg = {"source": "messenger", "message": {"quick_reply": {"payload": "yes"}, "text": "Yes"}}
-        assert classify_event(msg) == "quick_reply"
+        assert parse_event(msg).type == "quick_reply"
 
     def test_text(self):
         msg = {"source": "messenger", "message": {"text": "hello"}}
-        assert classify_event(msg) == "text"
+        assert parse_event(msg).type == "text"
 
     def test_media(self):
         msg = {"source": "messenger", "message": {"attachments": [{"type": "image"}]}}
-        assert classify_event(msg) == "media"
+        assert parse_event(msg).type == "media"
 
     def test_postback(self):
         msg = {"source": "messenger", "postback": {"title": "Get Started"}}
-        assert classify_event(msg) == "postback"
+        assert parse_event(msg).type == "postback"
 
     def test_referral(self):
         msg = {"source": "messenger", "referral": {"ref": "ad_123"}}
-        assert classify_event(msg) == "referral"
+        assert parse_event(msg).type == "referral"
 
     def test_watermark_read(self):
         msg = {"source": "messenger", "read": {"watermark": 123}}
-        assert classify_event(msg) == "watermark"
+        assert parse_event(msg).type == "watermark"
 
     def test_watermark_delivery(self):
         msg = {"source": "messenger", "delivery": {"watermark": 123}}
-        assert classify_event(msg) == "watermark"
+        assert parse_event(msg).type == "watermark"
 
     def test_reaction(self):
         msg = {"source": "messenger", "reaction": {"reaction": "love"}}
-        assert classify_event(msg) == "reaction"
+        assert parse_event(msg).type == "reaction"
 
     def test_optin(self):
         msg = {"source": "messenger", "optin": {"ref": "abc"}}
-        assert classify_event(msg) == "optin"
+        assert parse_event(msg).type == "optin"
 
     def test_handover(self):
         msg = {"source": "messenger", "pass_thread_control": {"new_owner_app_id": "123"}}
-        assert classify_event(msg) == "handover"
+        assert parse_event(msg).type == "handover"
 
     def test_unknown_messenger(self):
         msg = {"source": "messenger"}
-        assert classify_event(msg) == "unknown_messenger"
+        assert parse_event(msg).type == "unknown_messenger"
 
     def test_bailout(self):
         msg = {"source": "synthetic", "event": {"type": "bailout"}}
-        assert classify_event(msg) == "bailout"
+        assert parse_event(msg).type == "bailout"
 
     def test_redo(self):
         msg = {"source": "synthetic", "event": {"type": "redo"}}
-        assert classify_event(msg) == "redo"
+        assert parse_event(msg).type == "redo"
 
     def test_machine_report(self):
         msg = {"source": "synthetic", "event": {"type": "machine_report", "value": "error"}}
-        assert classify_event(msg) == "machine_report"
+        assert parse_event(msg).type == "machine_report"
 
     def test_moviehouse(self):
         msg = {"source": "synthetic", "event": {"type": "external", "value": {"type": "moviehouse:play"}}}
-        assert classify_event(msg) == "moviehouse"
+        assert parse_event(msg).type == "moviehouse"
 
     def test_linksniffer(self):
         msg = {"source": "synthetic", "event": {"type": "external", "value": {"type": "linksniffer:click"}}}
-        assert classify_event(msg) == "linksniffer"
+        assert parse_event(msg).type == "linksniffer"
 
     def test_payment_external(self):
         msg = {"source": "synthetic", "event": {"type": "external", "value": {"type": "payment:success"}}}
-        assert classify_event(msg) == "payment"
+        assert parse_event(msg).type == "payment"
 
     def test_external_other(self):
         msg = {"source": "synthetic", "event": {"type": "external", "value": {"type": "handoff_return"}}}
-        assert classify_event(msg) == "external_other"
+        assert parse_event(msg).type == "external_other"
 
     def test_unknown_synthetic(self):
         msg = {"source": "synthetic", "event": {"type": "some_new_thing"}}
-        assert classify_event(msg) == "unknown_synthetic"
+        assert parse_event(msg).type == "unknown_synthetic"
 
     def test_unknown_source(self):
         msg = {"source": "something_else"}
-        assert classify_event(msg) == "unknown"
+        assert parse_event(msg).type == "unknown"
 
     def test_no_source(self):
         msg = {}
-        assert classify_event(msg) == "unknown"
+        assert parse_event(msg).type == "unknown"
+
+
+# WhatsApp rows as Hermes publishes them: one Cloud API `messages[]` or
+# `statuses[]` item, with source, phone_number_id, the identity envelope and a
+# millisecond timestamp added.
+def _wa(**fields):
+    return {
+        "source": "whatsapp",
+        "platform": "whatsapp",
+        "account_id": "PHONE_ID_1",
+        "phone_number_id": "PHONE_ID_1",
+        "timestamp": 1640995200000,
+        **fields,
+    }
+
+
+def _wa_inbound(**fields):
+    return _wa(**{"from": "27123456789", "id": "wamid.abc", **fields})
+
+
+def _wa_status(status, **fields):
+    return _wa(**{"id": "wamid.abc", "status": status, "recipient_id": "27123456789", **fields})
+
+
+def _bot_echo(source="whatsapp", **fields):
+    return {
+        "source": source,
+        "account_id": "PHONE_ID_1",
+        "platform": source,
+        "phone_number_id": "PHONE_ID_1",
+        "from": "27123456789",
+        "type": "bot_echo",
+        "metadata": {"ref": "q1", "type": "multiple_choice"},
+        "timestamp": 1640995200000,
+        **fields,
+    }
+
+
+class TestParseWhatsApp:
+    @pytest.mark.parametrize("msg, expected", [
+        (_wa_inbound(type="text", text={"body": "Hello bot!"}), ("text", "Hello bot!")),
+        (_wa_inbound(type="interactive", interactive={
+            "type": "button_reply", "button_reply": {"id": "r0", "title": "Red"}}),
+         ("quick_reply", "Red")),
+        (_wa_inbound(type="interactive", interactive={
+            "type": "list_reply", "list_reply": {"id": "r3", "title": "Lagos", "description": "x"}}),
+         ("quick_reply", "Lagos")),
+        (_wa_inbound(type="button", button={"text": "Confirm", "payload": "p1"}),
+         ("quick_reply", "Confirm")),
+        (_wa_inbound(type="image", image={"id": "1234", "mime_type": "image/jpeg"}), ("media", "image")),
+        (_wa_inbound(type="video", video={"id": "1234"}), ("media", "video")),
+        (_wa_inbound(type="audio", audio={"id": "1234"}), ("media", "audio")),
+        (_wa_inbound(type="voice", voice={"id": "1234"}), ("media", "audio")),
+        (_wa_inbound(type="document", document={"id": "1234"}), ("media", "document")),
+        (_wa_inbound(type="sticker", sticker={"id": "1234"}), ("media", "sticker")),
+        (_wa_inbound(type="reaction", reaction={"message_id": "wamid.x", "emoji": "👍"}),
+         ("reaction", "👍")),
+        (_wa_status("sent"), ("watermark", "sent")),
+        (_wa_status("delivered"), ("watermark", "delivered")),
+        (_wa_status("read"), ("watermark", "read")),
+        (_wa_inbound(type="location", location={"latitude": 1, "longitude": 2}),
+         ("unknown_whatsapp", "")),
+    ])
+    def test_shapes(self, msg, expected):
+        event = parse_event(msg)
+        assert (event.type, event.content) == expected
+
+    def test_referral_with_ref(self):
+        msg = _wa_inbound(type="text", text={"body": "Hi"}, referral={"ref": "form.ABC", "ctwa_clid": "c1"})
+        assert parse_event(msg) == ("referral", "form.ABC", "")
+
+    def test_ctwa_referral_without_ref_reads_the_autofill_text(self):
+        msg = _wa_inbound(type="text", text={"body": "form.ABC.creative.x"},
+                          referral={"source_type": "ad", "ctwa_clid": "c1"})
+        assert parse_event(msg) == ("referral", "form.ABC.creative.x", "")
+
+    def test_bare_form_token_is_text(self):
+        msg = _wa_inbound(type="text", text={"body": "form.ABC"})
+        assert parse_event(msg) == ("text", "form.ABC", "")
+
+    def test_null_text_body(self):
+        assert parse_event(_wa_inbound(type="text", text=None)) == ("text", "", "")
+
+    def test_failed_status_is_a_send_failure_not_a_watermark(self):
+        msg = _wa_status("failed", errors=[{
+            "code": 131047, "title": "Re-engagement message",
+            "error_data": {"details": "more than 24 hours"}}])
+        assert parse_event(msg) == ("send_failed", "131047: Re-engagement message", "")
+
+    def test_failed_status_without_errors(self):
+        assert parse_event(_wa_status("failed")) == ("send_failed", "", "")
+
+    def test_send_failed_is_system(self):
+        assert get_direction("send_failed") == "system"
+        assert "send_failed" in EVENT_GROUPS["system"]
+
+
+class TestParseBotEcho:
+    def test_whatsapp_echo_is_bot_text(self):
+        assert parse_event(_bot_echo(text="What is your favourite colour?")) == (
+            "echo", "What is your favourite colour?", "")
+
+    def test_echo_without_text_is_still_a_bot_row(self):
+        # Echoes published before message-worker added `text`.
+        assert parse_event(_bot_echo()) == ("echo", "", "")
+
+    def test_matched_before_the_source_dispatch(self):
+        # A messenger-sourced bot_echo would otherwise be unknown_messenger.
+        assert parse_event(_bot_echo(source="messenger", text="hi")) == ("echo", "hi", "")
 
 
 # --- expand_groups ---
@@ -219,6 +333,23 @@ class TestIterMessages:
         result = list(_iter_messages(iter(rows), {"moviehouse"}, False))
         assert result[0]["event_detail"] == "moviehouse:play"
 
+    def test_mixed_platform_conversation_exports_both_sides_of_both(self):
+        rows = [
+            self._make_row({"source": "messenger", "message": {"is_echo": True, "text": "Q1?"}}, "fb"),
+            self._make_row({"source": "messenger", "message": {"quick_reply": {"payload": "y"}, "text": "Yes"}}, "fb"),
+            self._make_row(_bot_echo(text="Q1?"), "wa"),
+            self._make_row(_wa_inbound(type="interactive", interactive={
+                "type": "button_reply", "button_reply": {"id": "r0", "title": "Yes"}}), "wa"),
+            self._make_row(_wa_status("read"), "wa"),
+        ]
+        result = list(_iter_messages(iter(rows), expand_groups(["conversation"]), False))
+        assert [(r["userid"], r["source"], r["direction"], r["content"]) for r in result] == [
+            ("fb", "messenger", "bot", "Q1?"),
+            ("fb", "messenger", "user", "Yes"),
+            ("wa", "whatsapp", "bot", "Q1?"),
+            ("wa", "whatsapp", "user", "Yes"),
+        ]
+
     def test_preserves_userid_and_timestamp(self):
         rows = [self._make_row(
             {"source": "messenger", "message": {"text": "hi"}},
@@ -230,227 +361,214 @@ class TestIterMessages:
         assert result[0]["timestamp"] == "2025-06-15T12:00:00"
 
 
+# --- messages_query ---
+
+
+class TestMessagesQuery:
+    def test_scopes_to_users_and_accounts_including_null(self):
+        q = messages_query(2, 1, None, None)
+        assert "WHERE m.userid IN (%s,%s)" in q
+        assert "(m.account_id IN (%s) OR m.account_id IS NULL)" in q
+        assert "m.timestamp" not in q.split("ORDER BY")[0].split("FROM")[1]
+
+    def test_time_bounds_follow_the_accounts(self):
+        q = messages_query(1, 2, datetime(2025, 1, 1), datetime(2025, 2, 1))
+        assert q.index("account_id IN (%s,%s)") < q.index("m.timestamp >= %s") < q.index("m.timestamp < %s")
+
+    def test_start_only(self):
+        q = messages_query(1, 1, datetime(2025, 1, 1), None)
+        assert "m.timestamp >= %s" in q
+        assert "m.timestamp < %s" not in q
+
+    def test_ordered_by_user_then_time(self):
+        assert messages_query(1, 1, None, None).endswith("ORDER BY m.userid, m.timestamp ASC")
+
+
+# --- write_message_rows ---
+
+
+AWKWARD = [
+    'plain', 'with, comma', 'with "quotes"', 'line\nbreak', 'carriage\rreturn',
+    'crlf\r\nend', '', ' leading space', 'ünïcødé 🎉', '{"a": [1, 2], "b": "x,y"}',
+]
+
+
+class TestWriteMessageRows:
+    def _rows(self):
+        return [
+            {c: f"{c}-{v}" if c != "content" else v for c in FULL_MESSAGES_COLUMNS_WITH_RAW}
+            for v in AWKWARD
+        ]
+
+    def test_cells_read_back_as_the_csv_module_writes_them(self):
+        rows = self._rows()
+        buf = io.BytesIO()
+        assert write_message_rows(buf, iter(rows), FULL_MESSAGES_COLUMNS_WITH_RAW) == len(rows)
+
+        ours = list(csv.reader(io.StringIO(buf.getvalue().decode(), newline="")))
+        ref = io.StringIO(newline="")
+        csv.DictWriter(ref, fieldnames=FULL_MESSAGES_COLUMNS_WITH_RAW).writerows(rows)
+        theirs = list(csv.reader(io.StringIO(ref.getvalue(), newline="")))
+        assert ours == theirs
+
+    def test_writes_in_chunks(self, monkeypatch):
+        monkeypatch.setattr("exporter.exporter.FULL_MESSAGES_CHUNK_ROWS", 3)
+        rows = self._rows()
+        buf = io.BytesIO()
+        write_message_rows(buf, iter(rows), FULL_MESSAGES_COLUMNS_WITH_RAW)
+        assert len(list(csv.reader(io.StringIO(buf.getvalue().decode(), newline="")))) == len(rows)
+
+    def test_none_and_non_string_values(self):
+        rows = [{"userid": "u1", "timestamp": "t", "source": None, "event_type": "text",
+                 "direction": "user", "content": "hi", "event_detail": 7}]
+        buf = io.BytesIO()
+        write_message_rows(buf, iter(rows), FULL_MESSAGES_COLUMNS)
+        assert buf.getvalue().decode() == "u1,t,,text,user,hi,7\n"
+
+    def test_no_rows_writes_nothing(self):
+        buf = io.BytesIO()
+        assert write_message_rows(buf, iter([]), FULL_MESSAGES_COLUMNS) == 0
+        assert buf.getvalue() == b""
+
+
 # --- export_full_messages ---
 
 
-def _mock_query_two_step(userids, message_rows):
-    """Helper: mock query() for the two-step batched approach.
-
-    First call returns userids (as tuples), subsequent calls return message rows.
+class _Export:
     """
-    userid_results = [(uid,) for uid in userids]
-    calls = [iter(userid_results)] + [iter(rows) for rows in message_rows]
-    return calls
+    Runs export_full_messages with the database and storage mocked: query()
+    answers the userids then the accounts, stream() one batch of message
+    tuples per call. Keeps what was uploaded and every stream() call.
+    """
+
+    def __init__(self, userids, batches=(), accounts=("acct1",)):
+        self.userids, self.batches, self.accounts = userids, list(batches), accounts
+        self.uploaded = None
+
+    def run(self, opts=None, batch_size=None):
+        backend = MagicMock()
+        backend.generate_link.return_value = "http://link"
+
+        def save(path):
+            with gzip.open(path, "rt", newline="") as f:
+                self.uploaded = f.read()
+        backend.save_file.side_effect = save
+
+        answers = iter([[(u,) for u in self.userids], [(a,) for a in self.accounts]])
+        batches = iter(self.batches)
+        with patch("exporter.exporter.query", side_effect=lambda *a, **k: iter(next(answers))) as q, \
+                patch("exporter.exporter.stream", side_effect=lambda *a, **k: iter(next(batches, []))) as s, \
+                patch("exporter.exporter.storage.get_storage_backend", return_value=backend) as factory, \
+                patch("exporter.exporter.set_export_status") as status, \
+                patch("exporter.exporter.set_metadata") as metadata:
+            export_full_messages(
+                "db-url", "uuid-1", "user@test.com", "survey1",
+                opts or FullMessagesExportOptions(), batch_size=batch_size,
+            )
+        self.query, self.stream, self.factory, self.status, self.metadata = q, s, factory, status, metadata
+        return self
+
+    @property
+    def rows(self):
+        return list(csv.DictReader(io.StringIO(self.uploaded, newline="")))
+
+
+def _msg(text):
+    return json.dumps({"source": "messenger", "message": {"text": text}})
 
 
 class TestExportFullMessages:
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_success_flow(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://download-link"
-        mock_backend_factory.return_value = mock_backend
+    def test_success_flow(self):
+        e = _Export(["u1"], [[("u1", "2025-01-01", _msg("hello"))]]).run()
 
-        msg = {"source": "messenger", "message": {"text": "hello"}}
-        message_rows = [
-            {"userid": "u1", "timestamp": "2025-01-01", "content": json.dumps(msg)},
-        ]
-        mock_query.side_effect = _mock_query_two_step(["u1"], [message_rows])
-
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-1", "user@test.com", "survey1", opts)
-
-        mock_backend_factory.assert_called_once_with(
-            file_path="exports/survey1_full_messages.csv"
+        e.factory.assert_called_once_with(
+            file_path="exports/f02f61d33aac1c8d/survey1_full_messages.csv.gz"
         )
-        mock_status.assert_any_call("db-url", "uuid-1", status="Querying")
-        mock_status.assert_any_call("db-url", "uuid-1", status="Writing")
-        mock_status.assert_any_call("db-url", "uuid-1", status="Uploading")
-        mock_status.assert_any_call("db-url", "uuid-1", "http://download-link", status="Finished")
-        mock_backend.save_file.assert_called_once()
+        for s in ("Querying", "Writing", "Uploading"):
+            e.status.assert_any_call("db-url", "uuid-1", status=s)
+        e.status.assert_any_call("db-url", "uuid-1", "http://link", status="Finished")
+        assert [r["content"] for r in e.rows] == ["hello"]
+        assert {c.kwargs["as_of"] for c in e.query.call_args_list + e.stream.call_args_list} == {SNAPSHOT}
 
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_failure_sets_failed_status(self, mock_status, mock_backend_factory, mock_query):
-        mock_query.side_effect = RuntimeError("db error")
+    def test_header_and_lf_line_ends(self):
+        e = _Export(["u1"], [[("u1", "t1", _msg("a")), ("u1", "t2", _msg("b"))]]).run()
+        lines = e.uploaded.split("\n")
+        assert lines[0] == ",".join(FULL_MESSAGES_COLUMNS)
+        assert "\r" not in e.uploaded
+        assert len(e.rows) == 2
 
-        opts = FullMessagesExportOptions()
-        with pytest.raises(RuntimeError, match="db error"):
-            export_full_messages("db-url", "uuid-2", "user@test.com", "survey1", opts)
+    def test_raw_json_column(self):
+        raw = _msg("hi, \"there\"")
+        e = _Export(["u1"], [[("u1", "t", raw)]]).run(FullMessagesExportOptions(include_raw_json=True))
+        assert e.rows[0]["raw_json"] == raw
 
-        mock_status.assert_any_call("db-url", "uuid-2", status="Querying")
-        mock_status.assert_any_call("db-url", "uuid-2", status="Failed")
+    def test_failure_is_raised_for_the_worker(self):
+        with patch("exporter.exporter.query", side_effect=RuntimeError("db error")), \
+                patch("exporter.exporter.storage.get_storage_backend"), \
+                patch("exporter.exporter.set_export_status") as status:
+            with pytest.raises(RuntimeError, match="db error"):
+                export_full_messages("db-url", "uuid-2", "user@test.com", "survey1", FullMessagesExportOptions())
+        # main.run_job decides between a retry and Failed.
+        assert [c.kwargs["status"] for c in status.call_args_list] == ["Querying"]
 
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_empty_results_still_exports(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step([], [])
+    def test_empty_survey_is_a_header_only_file(self):
+        e = _Export([], accounts=()).run()
+        assert e.uploaded == ",".join(FULL_MESSAGES_COLUMNS) + "\n"
+        e.stream.assert_not_called()
+        e.status.assert_any_call("db-url", "uuid-1", "http://link", status="Finished")
 
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-3", "user@test.com", "survey1", opts)
-
-        mock_backend.save_file.assert_called_once()
-        mock_status.assert_any_call("db-url", "uuid-3", "http://link", status="Finished")
-
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_temp_file_cleaned_up(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step([], [])
-
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-4", "user@test.com", "survey1", opts)
-
-        # The temp file path was passed to save_file — verify it's been cleaned up
-        path = mock_backend.save_file.call_args[0][0]
+    def test_temp_file_cleaned_up(self):
+        e = _Export(["u1"], [[]]).run()
+        path = e.factory.return_value.save_file.call_args[0][0]
         assert not os.path.exists(path)
 
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_filters_by_event_groups(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-
-        text_msg = {"source": "messenger", "message": {"text": "hello"}}
-        report_msg = {"source": "synthetic", "event": {"type": "machine_report"}}
-        message_rows = [
-            {"userid": "u1", "timestamp": "t1", "content": json.dumps(text_msg)},
-            {"userid": "u1", "timestamp": "t2", "content": json.dumps(report_msg)},
-        ]
-        mock_query.side_effect = _mock_query_two_step(["u1"], [message_rows])
-
-        # Only request "conversation" group — should exclude machine_report
-        opts = FullMessagesExportOptions(event_groups=["conversation"])
-        export_full_messages("db-url", "uuid-5", "user@test.com", "survey1", opts)
-
-        mock_backend.save_file.assert_called_once()
-
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_two_step_query_structure(self, mock_status, mock_backend_factory, mock_query):
-        """Verify the batched two-step approach: first userids, then messages per batch."""
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step(["u1", "u2"], [[]])
-
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-6", "user@test.com", "survey1", opts)
-
-        # First call: userid query — joins through surveyid (not shortcode) so
-        # foreign owners' surveys sharing a shortcode aren't pulled in.
-        first_sql = mock_query.call_args_list[0][0][1]
-        assert "SELECT DISTINCT r.userid" in first_sql
-        assert "FROM responses r" in first_sql
-        assert "JOIN surveys s ON r.surveyid = s.id" in first_sql
-        assert "survey_name = %s" in first_sql
-        assert "email = %s" in first_sql
-
-        # Second call: messages query with IN clause
-        second_sql = mock_query.call_args_list[1][0][1]
-        assert "FROM messages m" in second_sql
-        assert "WHERE m.userid IN" in second_sql
-
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_batches_large_user_sets(self, mock_status, mock_backend_factory, mock_query):
-        """Verify that >500 users are split into multiple batches."""
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-
-        userids = [f"u{i}" for i in range(750)]
-        # First call returns userids, next two calls return empty message batches
-        mock_query.side_effect = _mock_query_two_step(userids, [[], []])
-
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-7", "user@test.com", "survey1", opts)
-
-        # Should be 3 calls: 1 userid query + 2 message batches (500 + 250)
-        assert mock_query.call_count == 3
-
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_no_time_bounds_omits_predicates(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step(["u1"], [[]])
-
-        opts = FullMessagesExportOptions()
-        export_full_messages("db-url", "uuid-8", "user@test.com", "survey1", opts)
-
-        # Unbounded run keeps the original filename
-        mock_backend_factory.assert_called_once_with(
-            file_path="exports/survey1_full_messages.csv"
+    def test_filters_by_event_groups(self):
+        report = json.dumps({"source": "synthetic", "event": {"type": "machine_report"}})
+        e = _Export(["u1"], [[("u1", "t1", _msg("hello")), ("u1", "t2", report)]]).run(
+            FullMessagesExportOptions(event_groups=["conversation"])
         )
+        assert [r["event_type"] for r in e.rows] == ["text"]
 
-        # Messages query should not mention timestamp filters
-        msg_sql = mock_query.call_args_list[1][0][1]
-        msg_vals = mock_query.call_args_list[1][1]["vals"]
-        assert "m.timestamp >=" not in msg_sql
-        assert "m.timestamp <" not in msg_sql
-        assert msg_vals == ("u1",)
+    def test_users_and_accounts_come_from_the_survey_responses(self):
+        e = _Export(["u1"], [[]]).run()
+        users_sql, accounts_sql = (c.args[1] for c in e.query.call_args_list)
+        # Through surveyid, not shortcode, so foreign owners' surveys sharing a
+        # shortcode aren't pulled in.
+        for sql in (users_sql, accounts_sql):
+            assert "JOIN surveys s ON r.surveyid = s.id" in sql
+            assert "survey_name = %s" in sql and "email = %s" in sql
+        assert "SELECT DISTINCT r.userid" in users_sql
+        assert "SELECT DISTINCT r.pageid" in accounts_sql
 
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_both_time_bounds_appended(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step(["u1"], [[]])
+    def test_batches_users_and_reports_progress(self):
+        userids = [f"u{i}" for i in range(5)]
+        e = _Export(userids, [[("u0", "t", _msg("a"))], [], [("u4", "t", _msg("b"))]]).run(batch_size=2)
 
+        assert [len(c.kwargs["vals"]) - 1 for c in e.stream.call_args_list] == [2, 2, 1]
+        e.metadata.assert_any_call("db-url", "uuid-1", users=5, rows=0, batches_done=0, batches=3)
+        assert [c.kwargs for c in e.metadata.call_args_list[1:]] == [
+            {"rows": 1, "batches_done": 1},
+            {"rows": 1, "batches_done": 2},
+            {"rows": 2, "batches_done": 3},
+        ]
+
+    def test_values_are_users_accounts_then_bounds(self):
         start = datetime(2025, 10, 1, tzinfo=timezone.utc)
         end = datetime(2025, 11, 1, tzinfo=timezone.utc)
-        opts = FullMessagesExportOptions(start_time=start, end_time=end)
-        export_full_messages("db-url", "uuid-9", "user@test.com", "survey1", opts)
-
-        # Filename suffix encodes the window
-        mock_backend_factory.assert_called_once_with(
-            file_path="exports/survey1_full_messages_20251001T000000Z_to_20251101T000000Z.csv"
+        e = _Export(["u1", "u2"], [[]], accounts=("a1", "a2")).run(
+            FullMessagesExportOptions(start_time=start, end_time=end)
         )
+        e.factory.assert_called_once_with(
+            file_path="exports/f02f61d33aac1c8d/survey1_full_messages_20251001T000000Z_to_20251101T000000Z.csv.gz"
+        )
+        sql, = e.stream.call_args.args[1:]
+        assert sql == messages_query(2, 2, start, end)
+        assert e.stream.call_args.kwargs["vals"] == ("u1", "u2", "a1", "a2", start, end)
 
-        msg_sql = mock_query.call_args_list[1][0][1]
-        msg_vals = mock_query.call_args_list[1][1]["vals"]
-        assert "m.timestamp >= %s" in msg_sql
-        assert "m.timestamp < %s" in msg_sql
-        # batch userid + start + end
-        assert msg_vals == ("u1", start, end)
-
-    @patch("exporter.exporter.query")
-    @patch("exporter.exporter.storage.get_storage_backend")
-    @patch("exporter.exporter.set_export_status")
-    def test_start_only_bound(self, mock_status, mock_backend_factory, mock_query):
-        mock_backend = MagicMock()
-        mock_backend.generate_link.return_value = "http://link"
-        mock_backend_factory.return_value = mock_backend
-        mock_query.side_effect = _mock_query_two_step(["u1"], [[]])
-
+    def test_start_only_bound(self):
         start = datetime(2025, 10, 1, tzinfo=timezone.utc)
-        opts = FullMessagesExportOptions(start_time=start)
-        export_full_messages("db-url", "uuid-10", "user@test.com", "survey1", opts)
-
-        mock_backend_factory.assert_called_once_with(
-            file_path="exports/survey1_full_messages_20251001T000000Z_to_open.csv"
+        e = _Export(["u1"], [[]]).run(FullMessagesExportOptions(start_time=start))
+        e.factory.assert_called_once_with(
+            file_path="exports/f02f61d33aac1c8d/survey1_full_messages_20251001T000000Z_to_open.csv.gz"
         )
-
-        msg_sql = mock_query.call_args_list[1][0][1]
-        msg_vals = mock_query.call_args_list[1][1]["vals"]
-        assert "m.timestamp >= %s" in msg_sql
-        assert "m.timestamp <" not in msg_sql
-        assert msg_vals == ("u1", start)
+        assert e.stream.call_args.kwargs["vals"] == ("u1", "acct1", start)

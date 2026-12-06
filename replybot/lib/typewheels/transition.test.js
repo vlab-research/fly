@@ -3,12 +3,47 @@ const chai = require('chai')
 const should = chai.should()
 const { Machine } = require('./transition')
 const { _initialState } = require('./machine')
+const { MachineIOError } = require('../errors')
 const { echo, tyEcho, statementEcho, repeatEcho, delivery, read, qr, text, sticker, multipleChoice, referral, USER_ID, PAGE_ID, reaction, syntheticBail, syntheticPR, optin, payloadReferral, syntheticRedo, synthetic, handover, whatsappReferral, WA_USER_ID, WA_PHONE_NUMBER_ID } = require('./events.test')
 
 process.env.FALLBACK_FORM = 'fallback'
 process.env.REPLYBOT_RESET_SHORTCODE = 'reset'
 
 describe('machine.run', () => {
+
+  // The capped state has no md, so every arrival must no-op before
+  // actionsResponses, which throws on a missing md.
+  describe('a USER_BLOCKED state with no md (the HISTORY_LIMIT capped state)', () => {
+    const capped = {
+      state: 'USER_BLOCKED', qa: [], forms: [],
+      error: { tag: 'HISTORY_LIMIT', message: 'history exceeds 10000 events', ts: 1 }
+    }
+
+    // The respondent's own events still stamp lastInbound; the rest change nothing.
+    const arrivals = {
+      text: { ...capped, lastInbound: 5000 },
+      multipleChoice: { ...capped, lastInbound: 5000 },
+      qr: { ...capped, lastInbound: 5000 },
+      read: capped, delivery: capped, echo: capped
+    }
+    const events = { text, multipleChoice, qr, read, delivery, echo }
+
+    for (const [name, expected] of Object.entries(arrivals)) {
+      it(`no-ops a ${name} event without touching getForm and keeps the capped state`, async () => {
+        const m = new Machine()
+        let getFormCalls = 0
+        m.getForm = async () => { getFormCalls++; return [{}, 'survey'] }
+
+        const report = await m.run(capped, USER_ID, JSON.stringify({ ...events[name], timestamp: 5000 }))
+
+        should.not.exist(report.error)
+        report.publish.should.be.false
+        report.newState.should.eql(expected)
+        getFormCalls.should.equal(0)
+      })
+    }
+  })
+
   it('returns STATE_TRANSITION error if transition throws', async () => {
 
     const m = new Machine()
@@ -38,6 +73,39 @@ describe('machine.run', () => {
     report.publish.should.be.true
   })
 
+  it('returns specific tag error if run throws MachineIOError', async () => {
+
+    const m = new Machine()
+
+    m.transition = () => ({ newState: {}, output: {} })
+    m.actionsResponses = () => ({})
+    m.act = () => { throw new MachineIOError('BAZ', 'foo', { code: 'FB' }) }
+    const timestamp = Date.now()
+    const report = await m.run({ state: 'QOUT' }, 'bar', { event: 'hello', timestamp })
+    report.user.should.equal('bar')
+    report.timestamp.should.equal(timestamp)
+    report.error.message.should.equal('foo')
+    report.error.tag.should.equal('BAZ')
+    report.error.code.should.equal('FB')
+    report.publish.should.be.true
+  })
+
+  it('returns specific tag error if actionsResponses throws MachineIOError', async () => {
+
+    const m = new Machine()
+    m.transition = () => ({ newState: {}, output: {} })
+    m.actionsResponses = () => Promise.reject(new MachineIOError('BAZ', 'foo', { code: 'FB' }))
+    m.act = () => ({})
+    const timestamp = Date.now()
+    const report = await m.run({ state: 'QOUT' }, 'bar', { event: 'hello', timestamp })
+    report.user.should.equal('bar')
+    report.timestamp.should.equal(timestamp)
+    report.error.message.should.equal('foo')
+    report.error.tag.should.equal('BAZ')
+    report.error.code.should.equal('FB')
+    report.publish.should.be.true
+  })
+
   it('returns STATE_ACTIONS error if actionsResponses throws an error', async () => {
 
     const m = new Machine()
@@ -52,6 +120,49 @@ describe('machine.run', () => {
     report.publish.should.be.true
   })
 
+
+  // RESTORE_STATE must never reach actionsResponses (lost by 675c31bd).
+  describe('RESTORE_STATE short-circuits run()', () => {
+
+    const P = { state: 'QOUT', question: 'q2', qa: [['q1', 'yes']], forms: ['FOO'], md: { startTime: 100 }, pointer: 500 }
+    const restoreEvent = synthetic({ type: 'restore_state', value: { state: P } }, { timestamp: 9999 })
+    const blocked = { state: 'USER_BLOCKED', qa: [], forms: ['FOO'], md: { startTime: 100 } }
+
+    it('publishes newState with no commands, no responses and no IO', async () => {
+      const m = new Machine()
+      m.actionsResponses = () => { throw new Error('actionsResponses must not run for RESTORE_STATE') }
+
+      const report = await m.run(blocked, USER_ID, restoreEvent)
+
+      report.publish.should.be.true
+      report.newState.state.should.equal('QOUT')
+      report.newState.qa.should.eql([['q1', 'yes']])
+      report.newState.pointer.should.equal(9999)
+      should.not.exist(report.commands)
+      should.not.exist(report.responses)
+      should.not.exist(report.error)
+    })
+
+    it('never calls getForm', async () => {
+      const m = new Machine()
+      let called = false
+      m.getForm = async () => { called = true; throw new Error('getForm must not be called') }
+
+      const report = await m.run(blocked, USER_ID, restoreEvent)
+
+      called.should.be.false
+      should.not.exist(report.error)
+      report.newState.state.should.equal('QOUT')
+    })
+
+    it('sends nothing to the participant', async () => {
+      const m = new Machine()
+      const report = await m.run(blocked, USER_ID, restoreEvent)
+      should.not.exist(report.commands)
+      should.not.exist(report.payment)
+      should.not.exist(report.error)
+    })
+  })
 
   it('returns a report with commands if all goes well', async () => {
     const m = new Machine()
@@ -457,7 +568,7 @@ describe('Machine integrated', () => {
     should.not.exist(report.error)
     report.timestamp.should.equal(text.timestamp)
     report.publish.should.be.false
-    report.newState.should.eql(state)
+    report.newState.should.eql({ ...state, lastInbound: text.timestamp })
     should.not.exist(report.commands)
   })
 
@@ -623,10 +734,10 @@ describe('Machine integrated', () => {
       return m.run(live, USER_ID, rawGetStarted)
     }
 
-    it('leaves the live conversation exactly as it was', async () => {
+    it('leaves the live conversation as it was, but for lastInbound', async () => {
       const report = await refused()
 
-      report.newState.should.eql(live)
+      report.newState.should.eql({ ...live, lastInbound: rawGetStarted.timestamp })
     })
 
     it('does not switch the participant onto FALLBACK_FORM', async () => {
@@ -730,5 +841,71 @@ describe('Machine integrated', () => {
       report.publish.should.be.true
       report.commands.should.eql([])
     })
+  })
+})
+
+
+// The full replybot loop for one WhatsApp conversation: each event runs through
+// Machine.run on the state the previous run produced, and every send_message
+// command is fed back as its echo, the way message-worker reports it.
+describe('machine.run: a participant writing during a timeout wait', () => {
+  const DAY = 1000 * 60 * 60 * 24
+  const T0 = 1000
+  const source = { type: 'whatsapp', account_id: WA_PHONE_NUMBER_ID }
+  const form = {
+    logic: [],
+    fields: [
+      { type: 'short_text', title: 'q1', ref: 'q1' },
+      { type: 'statement', title: 'Thank you, we will be in touch', ref: 'thanks', properties: { description: 'type: wait\nresponseMessage: Stay tuned!\nwait:\n  type: timeout\n  value: 2 months' } },
+      { type: 'short_text', title: 'q2', ref: 'q2' }
+    ]
+  }
+  const waText = (body, timestamp) => ({ ...text, user_id: WA_USER_ID, source, timestamp, payload: { ...text.payload, text: body } })
+  const echoOf = (command, timestamp) => ({
+    event_id: `evt_test_echo_${timestamp}`,
+    user_id: WA_USER_ID,
+    timestamp,
+    source,
+    event_type: 'bot_message_sent',
+    payload: { type: 'bot_message_sent', is_echo: true, text: command.message.text, metadata: command.message.metadata }
+  })
+
+  const machine = () => {
+    const m = new Machine()
+    m.getForm = () => Promise.resolve([form, 'survey'])
+    return m
+  }
+
+  // Runs `event`, then the echo of each command it produced (from `echoAt`, 1ms apart).
+  const step = async (m, state, event, echoAt) => {
+    const report = await m.run(state, WA_USER_ID, event)
+    should.not.exist(report.error)
+    let s = report.newState
+    for (const [i, c] of (report.commands || []).filter(c => c.type === 'send_message').entries()) {
+      const r = await m.run(s, WA_USER_ID, echoOf(c, echoAt + i))
+      should.not.exist(r.error)
+      s = r.newState
+    }
+    return { report, state: s }
+  }
+
+  it('keeps the original waitStart, so the timeout dean fires for it still releases the participant', async () => {
+    const m = machine()
+    let { state } = await step(m, _initialState(), { ...whatsappReferral, timestamp: 1 }, 2)
+    ;({ state } = await step(m, state, waText('first answer', 3), T0))
+    state.state.should.equal('WAIT_EXTERNAL_EVENT')
+    state.waitStart.should.equal(T0)
+
+    const during = await step(m, state, waText('hello?', 10 * DAY), 10 * DAY + 1)
+    during.report.commands.map(c => c.message.text).should.eql(['Stay tuned!', 'Thank you, we will be in touch'])
+    during.report.commands.forEach(c => c.platform.should.equal('whatsapp'))
+    during.state.state.should.equal('WAIT_EXTERNAL_EVENT')
+    during.state.waitStart.should.equal(T0)
+
+    const timeout = { event_id: 'evt_test_timeout', user_id: WA_USER_ID, timestamp: T0 + 61 * DAY, source: { type: 'synthetic', account_id: WA_PHONE_NUMBER_ID, platform: 'whatsapp' }, event_type: 'synthetic_timeout', payload: T0 }
+    const released = await m.run(during.state, WA_USER_ID, timeout)
+    should.not.exist(released.error)
+    released.newState.state.should.equal('RESPONDING')
+    released.commands.map(c => c.message.metadata.ref).should.eql(['q2'])
   })
 })

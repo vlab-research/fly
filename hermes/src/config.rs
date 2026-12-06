@@ -13,6 +13,10 @@ pub struct Config {
     /// When true, /synthetic rejects requests missing user, account_id, or platform with 400.
     /// When false (default), missing account_id/platform are accepted with warning log.
     pub synthetic_require_conversation: bool,
+    /// The one Virtual Lab key every partner-provider webhook token is derived
+    /// from (PROVIDER_WEBHOOK_TOKEN_KEY). Unset or blank means no partner webhook
+    /// can be accepted.
+    pub provider_webhook_token_key: Option<String>,
 }
 
 impl Config {
@@ -28,10 +32,8 @@ impl Config {
         Ok(Config {
             event_topic: std::env::var("BOTSERVER_EVENT_TOPIC")
                 .map_err(|_| "BOTSERVER_EVENT_TOPIC not set")?,
-            verify_token: std::env::var("VERIFY_TOKEN")
-                .map_err(|_| "VERIFY_TOKEN not set")?,
-            kafka_brokers: std::env::var("KAFKA_BROKERS")
-                .map_err(|_| "KAFKA_BROKERS not set")?,
+            verify_token: std::env::var("VERIFY_TOKEN").map_err(|_| "VERIFY_TOKEN not set")?,
+            kafka_brokers: std::env::var("KAFKA_BROKERS").map_err(|_| "KAFKA_BROKERS not set")?,
             kafka_connection_timeout_ms: std::env::var("KAFKA_CONNECTION_TIMEOUT")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -45,6 +47,9 @@ impl Config {
             fb_app_secret: std::env::var("FB_APP_SECRET").ok(),
             whatsapp_verify_token: std::env::var("WHATSAPP_VERIFY_TOKEN").ok(),
             synthetic_require_conversation,
+            provider_webhook_token_key: std::env::var("PROVIDER_WEBHOOK_TOKEN_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty()),
         })
     }
 }

@@ -10,45 +10,196 @@ Backend service to serve data to dashboard client.
 
 ### Authentication
 
-JWT-based authentication with two modes, implemented in `middleware/auth.js`:
+Everything under `/api/v1` goes through `middleware/auth.js`, which accepts
+three token shapes and stops at the first that accepts the bearer token:
 
-- **Client (dashboard) auth**: JWT tokens issued by Auth0. The React SPA obtains a Bearer token from Auth0 and sends it with every request.
-- **Server-to-server auth**: HS256-signed JWTs for internal service communication (e.g., export callbacks).
+1. **`fly_` opaque API keys** — the researcher API-key path. A
+   `fly_<public_id>_<secret>` token is verified against the `api_keys` row its
+   public id names: constant-time SHA-256 compare of the secret, then expiry
+   and revocation checked against the clock on every request. Scopes come from
+   the row and nowhere else.
+2. **Auth0 RS256** (`config.JWT`) — the dashboard SPA's token, verified against
+   Auth0's JWKS. Unscoped: always full access for the account it names.
+3. **HS256 against `AUTH0_DASHBOARD_SECRET`** (`config.SERVER_JWT`) — internal
+   service JWTs only (replybot signs `{}`, hermes `{iat, exp}`). No lookup,
+   unrestricted. A JWT carrying a `jti`, the token-name claim or the scopes
+   claim is a retired researcher key — every `api_token` row is gone
+   (migration 46) — and is refused with a message pointing at the Access page
+   rather than falling through to the internal branch.
+
+The functional core of the API-key half is `api/auth/auth.core.js` — pure,
+clock-injected, no IO. `middleware/auth.js` is the verification shell and
+`api/auth/auth.routes.js` the management shell. Schema:
+`devops/migrations/46-api-keys.sql`.
+
+#### The API-key model
+
+A key is an opaque token plus an `api_keys` row; the token itself is never
+stored. Validity is POSITIVE — a key is live iff its row exists, is unrevoked
+and unexpired — so revocation is a row update, not a denylist.
+
+- **Format**: `fly_` + an 8-char base62 public id + `_` + a 43-char base62
+  secret (~256 bits). The prefix makes leaked keys greppable; the public id is
+  the handle the UI shows and every management route addresses, and it is not
+  secret.
+- **Storage**: `SHA-256(secret)`. The secret is 256-bit random, so there is
+  no offline brute-force to slow down and no slow hash is needed.
+- **Lifetime**: 365 days, fixed, at mint and re-armed on rotate. No "never",
+  no menu.
+- **Scopes**: required at mint — "full access" is the explicit `["*"]`, never
+  the absence of a list. They narrow in place via PATCH and never widen;
+  there is no generic writer that can touch key rows, which is what closes
+  the C1 escalation class.
+- **Soft revoke** (`revoked_at`): history survives, and the partial unique
+  index frees the name for reuse the moment a key is revoked.
+- **Rotate**: a new secret on the same row — public id, name and scopes
+  unchanged. No grace period on the old secret.
+- **`last_used_at`**: written by the verifier at most once per key per hour,
+  fire-and-forget, bounded entirely in SQL.
+- **Audit**: every management mutation inserts a `credential_events` row
+  (actor: `dashboard` when a browser did it, `api:<public_id>` when a key did).
+
+**Management** — all under `/auth/api-keys`, scoped to the caller's email in
+SQL:
+
+| Route | Purpose |
+|---|---|
+| `GET /auth/api-keys` | list own keys (revoked ones included; the UI filters) |
+| `POST /auth/api-keys` `{name, scopes}` | mint; the secret appears once, in the 201 body |
+| `PATCH /auth/api-keys/:public_id` `{name?, scopes?}` | rename and/or **narrow only** |
+| `POST /auth/api-keys/:public_id/rotate` | new secret, fresh 365 days; the secret appears once |
+| `DELETE /auth/api-keys/:public_id` | soft revoke; idempotent |
+
+**Attenuation** — a key may only mint a key no more powerful than itself
+(`canGrantScopes`), and minting at all needs `auth:write`, which no preset or
+Custom selection in the Access page offers: only a human in the browser or a
+deliberate Full-access key can mint.
+
+> **The HS256 signing secret is still shared with replybot and hermes.**
+> `AUTH0_DASHBOARD_SECRET` is deployed to all three, so anything holding it can
+> mint a token this server treats as an unscoped internal service call.
+> Researcher keys left that space with v2; splitting the secret itself is
+> Phase 3 of `planning/credentials-and-api-keys.md` — a cross-service
+> deploy-coordination problem, not a code change.
+
+#### The 30-second key cache
+
+`middleware/auth.js` holds a process-local TTL cache (`API_KEY_CACHE_TTL_MS`,
+30s) of public id → row snapshot, caching **misses as well as hits** so that
+replaying random public ids is not one database read per request.
+
+The cache saves the database round trip, never the compare: the secret's hash
+is checked on every request, so a rotated or wrong secret is refused the
+moment the route that changed it evicts the entry — and within the TTL on
+other replicas. Revocation and narrowing evict the same way. Consequences:
+
+- A revoked, rotated or narrowed key takes effect **immediately on the replica
+  that served the change** and **within 30 seconds everywhere else**.
+- A database error during lookup **fails closed** with `503`, not `401`.
+
+#### Scopes
+
+A scope is `<resource>:<action>`. Actions are `read`, `write` and `*`; `write`
+implies `read` on the same resource. The bare scope `*` means everything. The
+action a request needs is derived from its method — `GET`/`HEAD`/`OPTIONS` are
+`read`, everything else is `write`.
+
+The resource is derived from the **first path segment under `/api/v1`**
+(`ROUTE_RESOURCES` in `auth.core.js`):
+
+| Path segment | Resource | Covers |
+|---|---|---|
+| `/surveys` | `surveys` | survey CRUD/settings, plus `/surveys/:surveyName/states` and `/surveys/:surveyName/health` |
+| `/responses` | `responses` | respondent answers — deliberately **not** folded into `surveys`, so a key can read study structure without reading people's answers |
+| `/exports` | `exports` | |
+| `/media` | `media` | |
+| `/credentials`, `/facebook`, `/whatsapp` | `credentials` | all three write the same table |
+| `/message-templates` | `templates` | |
+| `/tickets` | `tickets` | |
+| `/users` | `users` | including `/users/:userId/bails` and `/bail-events` |
+| `/platform` | `platform` | |
+| `/auth` | `auth` | key management. Never implicitly granted by any other scope |
+
+`/typeform` maps to `surveys` rather than to `credentials`: Typeform is where
+survey content is authored, so a survey key must be able to `GET /typeform/form`
+to check a `formid` before registering it — the step that catches a bad id before
+it becomes a silently broken survey. It reads and spends only the caller's own
+`typeform_token`, which stays unreadable through `/credentials`.
+
+A segment absent from `ROUTE_RESOURCES` fails closed, so a *scoped* key gets
+`403` on it. Unscoped keys, legacy keys, internal JWTs and Auth0 tokens are
+unaffected. **Any new top-level route must be added to `ROUTE_RESOURCES` to be
+reachable by a scoped key.** The one exception is `/mcp`, which is delegated —
+see below.
+
+Unknown scopes are rejected at mint time rather than ignored (`validateScopes`),
+because a typo like `surveys:reed` that silently denied everything would be
+indistinguishable from a broken key. A `403` response names the required scope
+and the scopes the key actually holds.
+
+Scopes live on the `api_keys` row and nowhere else, so narrowing a key
+(`PATCH /auth/api-keys/:public_id`) takes effect without reissuing it —
+immediately on the serving replica, within the cache TTL elsewhere. The PATCH
+refuses any widening, so a key can never grow its own power.
+
+#### `/mcp` and delegated authorization
+
+`/mcp` is a JSON-RPC tunnel: one `POST` reaches every tool and the tool name is
+in the **body**, invisible to a path-based map. Giving it an `mcp:*` resource
+would have been worse than useless — a `surveys:read` key could not call
+`list_surveys` while an `mcp:write` key could call every tool there is.
+
+So `/mcp` is listed in `DELEGATED_RESOURCES` instead. The middleware lets any
+authenticated key through, leaves the caller's scopes on **`req.apiScopes`**, and
+`TOOL_SCOPES` in `api/mcp/mcp.tools.js` enforces the real scope per tool. That
+table is the only scope check an MCP call gets, and a tool with no entry in it is
+denied rather than allowed.
+
+Consequences worth knowing:
+
+- A `surveys:read` key can call `list_surveys` and nothing else; the four write
+  tools need `surveys:write`.
+- **`mcp:write` is not a mintable scope** — `mcp` is not a resource, so
+  `validateScopes` rejects it.
+- A scope refusal comes back as an MCP *tool error* (a normal result with
+  `isError`), not a transport `403`, so the model can read why and stop retrying.
 
 ### User Scoping and Authorization
 
-All queries filter by `req.user.email` so that users only see their own surveys and data. This is the primary access-control mechanism.
+All queries filter by `req.user.email` so that users only see their own surveys
+and data. This is the primary access-control mechanism, and for survey writes it
+is now the *only* one — ownership is enforced inside the SQL statement rather
+than by a middleware, so there is no window between the check and the write.
 
-For survey-specific endpoints, there are two authorization middleware patterns:
+`PUT /surveys/:surveyid/settings` is the worked example. `Survey.update`
+(`queries/surveys/survey.queries.js`) turns the settings upsert into an
+`INSERT … SELECT` gated on `surveys JOIN users WHERE users.email = $4`: when the
+survey is not the caller's, the SELECT yields no row, nothing is written, no
+`ON CONFLICT` fires and `undefined` comes back. The controller answers **`404`,
+not `403`** — a survey that is not yours and a survey that does not exist give
+the same answer, so the response never confirms someone else's survey id. A
+`surveyid` that is not a UUID is answered `404` too, ahead of the `::UUID` cast
+that would otherwise 500.
 
-**1. `validateSurveyAccess`** - Validates access to a single survey by shortcode or ID:
+> Before VIR-37 this endpoint had no ownership check at all: any authenticated
+> caller who knew a survey's UUID could overwrite its timeouts and `off_time`.
 
-```javascript
-const validateSurveyAccess = async (req, res, next) => {
-  const { email } = req.user;
-  const surveys = await Survey.retrieve({ email });
-  const survey = surveys.find(s => s.shortcode === surveyId || s.id === surveyId);
-  if (!survey) return res.status(403);
-  req.survey = survey;
-  next();
-};
-```
+Two request-scoped guards remain, both for **path-parameter** routes where the
+handler needs the resolved object:
 
-**2. `validateSurveyNameAccess`** - Validates access to all forms under a survey_name:
+**`validateSurveyNameAccess`** (`api/states/states.controller.js`, exported and
+mounted by `api/states/states.routes.js` and `api/health/health.routes.js`) —
+loads the caller's surveys, keeps those matching `req.params.surveyName`, and
+`403`s if none do. It sets `req.surveyEmail`, `req.surveyName` and
+`req.surveyShortcodes` (deduped), which the states and health queries take as a
+pre-filter so the lateral version-resolution join does not scan the whole
+`states` table.
 
-```javascript
-const validateSurveyNameAccess = async (req, res, next) => {
-  const { email } = req.user;
-  const { surveyName } = req.params;
-  const surveys = await Survey.retrieve({ email });
-  const matchingSurveys = surveys.filter(s => s.survey_name === surveyName);
-  if (matchingSurveys.length === 0) return res.status(403);
-  req.surveyShortcodes = matchingSurveys.map(s => s.shortcode); // All shortcodes for this survey_name
-  next();
-};
-```
+**`validateUserAccess`** (`api/bails/bails.controller.js`) — the same shape for
+`/users/:userId/bails` and `/users/:userId/bail-events`.
 
-This pattern is used when a "survey" (identified by `survey_name`) can contain multiple forms (shortcodes), and the endpoint needs access to data across all forms.
+> There is no `validateSurveyAccess`. Earlier revisions of this README described
+> one; it does not exist anywhere in the code and never did under that name.
 
 ### Route Structure
 
@@ -57,18 +208,19 @@ This pattern is used when a "survey" (identified by `survey_name`) can contain m
 | `/responses` | Survey response data |
 | `/surveys` | Survey CRUD and settings |
 | `/users` | Account operations |
-| `/exports` | Async data export (via Kafka) |
+| `/exports` | Async data export: inserts an `export_status` row the exporter polls (no Kafka) |
 | `/typeform` | Typeform integration |
 | `/credentials` | Credential management. **Messaging entities dual-write the account registry — see "Credentials and the messaging account registry"** |
 | `/facebook` | Facebook integration |
-| `/auth` | Authentication endpoints |
-| `/users/:userId/bails` | User-scoped bail-out system management (list, create, get, update, delete, preview); access controlled via `validateUserAccess` middleware |
-| `/users/:userId/bail-events` | All bail events for a user |
+| `/auth` | API key management (`GET/POST /auth/api-keys`, `PATCH /auth/api-keys/:public_id`, `POST .../rotate`, `DELETE .../:public_id`); see "Authentication" |
+| `/mcp` | MCP server — `POST` only, Streamable HTTP, thirty tools (five survey, five monitoring, three data, four template, two media, seven bail, four account). Authorization is **delegated** to `TOOL_SCOPES`; see "MCP server" below |
+| `/users/:userId/bails` | User-scoped bail-out system management (list, create, get, update, delete, preview); access controlled via `validateUserAccess` middleware. Bail definitions are JSON objects with `type` (default `"conditions"`), a condition tree or user list, execution timing, action, and optional destination form. See `documentation/bail-systems.md` §4–5 for the complete grammar: condition types (form, state, error_code, current_question, elapsed_time, question_response, surveyid), logical operators (and, or, not), and user list structure. |
+| `/users/:userId/bail-events` | All bail events for a user. Both bail routes are also the seven bail MCP tools, which resolve the user id from the caller's email instead of taking it in the path. See "Bail systems" below for what this server does and does not decide about a bail |
 | `/surveys/:surveyName/states` | Participant state monitoring (summary, list, detail) |
 | `/surveys/:surveyName/health` | Survey health findings for the Monitor tab (24h aggregates + declarative ruleset); see `documentation/dashboard-study-health.md` |
 | `/platform/notices` | Platform-wide notices proxied from AlertManager (whitelisted alertnames, fail-soft) |
 | `/media` | Researcher media library — upload bytes, get back a permanent public URL. Platform-independent: no page selector, no connected-page requirement. See "Media endpoints" below |
-| `/message-templates` | Facebook Utility Message templates (CRUD per `(page, name, language)`); see `documentation/utility-messages.md` |
+| `/message-templates` | Facebook Utility Message templates (CRUD per `(page, name, language)`); see `documentation/utility-messages.md`. Also the four `*_message_template` MCP tools |
 | `/tickets` | Support tickets — thin UI proxy over Linear (no local storage); see `documentation/tickets.md` |
 
 ### Credentials
@@ -77,12 +229,195 @@ This pattern is used when a "survey" (identified by `survey_name`) can contain m
 connect flows go through it — `dashboard-client` `FacebookPages.js` and
 `WhatsAppEmbedded.js` each POST `entity` themselves — so there is no separate
 "connect" endpoint distinct from a generic one, which is worth knowing before adding
-entity-specific behaviour here.
+entity-specific behaviour here. The generic `POST`/`PUT` reject `api_token` and
+`whatsapp_registration_pin` (`400 forbidden_entity`): both are written by their
+own dedicated routes (`/auth/api-keys`, `/whatsapp/register`), and a generic
+writer that could write key-shaped rows would let a key unscope itself.
+
+**Secret redaction is an allowlist** (`CREDENTIAL_REGISTRY` in
+`api/credentials/credentials.core.js`): the name — entity and key — is public,
+and a `details` field is returned only when the entity's registry entry declares
+it public. `secrets` rows, `typeform_token` rows, `api_token` rows and any
+entity not registered return no `details` at all, so a new entity type is
+invisible to the API surface until it is registered. This holds for every
+response, create and update included: secret material crosses the API exactly
+once, on the write that stores it. The Reloadly and Secrets edit forms are
+replace-style as a consequence — a secret input left blank on `PUT` keeps the
+stored value (`mergeSecrets`). Errors are one shape, `{error: {message, code}}`,
+and never echo the request body or a driver error. Internal callers (MCP tools,
+media reconcile, message-templates service) read the rows directly through the
+queries layer, which is not redacted.
+
+Embedded Signup verifies a WhatsApp number but does not register it with the Cloud
+API; `POST /whatsapp/register` (MCP `register_whatsapp_number`) does, storing the
+number's two-step PIN as a `whatsapp_registration_pin` credential that `GET
+/credentials` never returns. See `documentation/agent-api.md` §6.
+
+A `whatsapp_business` row may be reached through a provider instead of Meta
+(`details.provider`: `360dialog`, `turn`). `utils/providers` reads that field
+and holds `CAPABILITIES`, one entry per provider: which health reader and which
+template API it has (or none), whether Fly registers its numbers, and the
+operator advice shown when it cannot. Health, registration and template CRUD
+look the provider up there instead of branching on its name, so a new provider
+is one entry plus its API client; an unknown provider gets no capabilities and
+is refused with a clear error, so its key is never sent to Graph. `utils/d360`
+is 360dialog's Messaging API client (pure core plus a thin `node-fetch` shell,
+base URL from `D360_BASE_URL`); `utils/provider-webhook` is the webhook token
+hermes checks on every partner route; `utils/db` holds database error
+predicates (`isUniqueViolation`). Media
+pre-upload is provider-aware too (`TURN_BASE_URL`, `D360_BASE_URL`,
+`MEDIA_PROVIDERS`; see the media section).
+`POST /whatsapp/360dialog/connect` connects a number from its 360dialog API key
+and sets its webhook to hermes, using `PROVIDER_WEBHOOK_BASE_URL` and
+`PROVIDER_WEBHOOK_TOKEN_KEY` (unset → `503`). Behaviour per surface:
+`documentation/360dialog-dashboard.md`.
 
 A messaging credential's `key` **is** the platform account id (`facebook_page` →
 page id, `whatsapp_business` → phone_number_id), and those ids are globally unique
 across messaging entities, so a token can be resolved from an account id alone
 without knowing the platform. See `message-worker/tokenstore.go`.
+
+### Bail systems (`/users/:userId/bails`)
+
+**This server is a proxy, not a second opinion.** `utils/bails/bails.util.js`
+forwards the body to Exodus and relays what comes back; no bail definition is
+validated, rewritten or enriched here. The MCP path adds exactly two checks
+(`mcp.core#validateBailDefinition`) and only because they catch values Exodus
+stores happily and then silently never runs — a `time_of_day` that is not
+`HH:MM`, a timezone IANA does not know. Everything else is Exodus's to judge.
+
+**`enabled` is forwarded on create as well as update.** The create handler used
+to destructure it away, and `CreateBailRequest.Enabled` on the Exodus side is a
+plain Go `bool`, so an absent field means `false`: a bail asked for enabled
+arrived dormant and nothing in either service said so. An *omitted* `enabled` is
+still omitted from the JSON rather than sent as `false` — the default belongs to
+Exodus, and a client that never mentions the field should not be able to tell
+which of the two services chose it.
+
+**A `user_list` entry is `{userid, pageid, shortcode}` and nothing else.** The
+messaging platform is resolved by Exodus from the `credentials.entity` behind
+the account the `pageid` names, so there is no `platform` field to set anywhere:
+the MCP entry schema is `additionalProperties: false` over those three, and
+dashboard-client's CSV upload takes three columns. A platform carried alongside
+a pageid can only ever agree with the credential or contradict it, and the
+contradiction is invisible until a send fails.
+
+**Exodus owns the pageid check and dashboard-server relays it.** At create,
+update and preview, Exodus requires every `pageid` to be a `facebook_page` or
+`whatsapp_business` credential owned by the caller and otherwise answers
+`400 {"error": "invalid_pageids", "message": "no messaging account owned by this
+user for pageids: ..."}`. That check is deliberately **not** duplicated here: a
+second copy of the ownership rule would have to be kept in step with the
+credentials table Exodus already reads, and two copies disagreeing is worse than
+one round trip. The relay chain keeps the message intact end to end —
+`utils/bails` turns the response body's `message` into an `Error` carrying
+`status`, `bails.service` marks any 4xx `expected` (`BailFailure`), the REST
+controller answers it as `{error: {message}}` with the same status, and
+`runTool` turns an `expected` error into an MCP tool error whose text is that
+message and nothing else.
+
+`api/bails/bails.test.js` covers both directions by stubbing `r2` alone, so the
+controller, service and util all run against a recorded request: what Exodus
+would have received, and what a 400 from it does to each caller.
+
+### MCP server (`api/mcp/`)
+
+A Model Context Protocol server exposing survey creation and versioning to AI
+agents. Mounted at **`POST /api/v1/mcp`** — inside the same JWT middleware as
+every other route, so an MCP client authenticates with `Authorization: Bearer
+<api key>` exactly like a REST client and `req.user.email` is the identity every
+tool scopes on. **There is no MCP-specific authentication and there must never
+be one**: a second way to say who you are is a second way to get it wrong.
+Authorization is the delegated-scope arrangement described under
+"Authentication". The agent-facing contract — request shapes, arguments, failure
+modes — is `documentation/agent-api.md`.
+
+**Stateless Streamable HTTP.** `StreamableHTTPServerTransport` with
+`sessionIdGenerator: undefined` (which is what selects stateless mode) and
+`enableJsonResponse: true`, one transport and one `Server` per request. Sessions
+were rejected because a session id pins a client to the pod that issued it, which
+is wrong behind a load balancer with more than one replica; the JSON response
+was chosen over SSE because nothing here streams partial results and a
+long-lived event stream through a buffering ingress is a hang rather than an
+error. `GET` and `DELETE` answer `405` with `Allow: POST` — a stateless server
+has nothing to stream unprompted and no session to delete.
+
+The express body parser has already drained the request, so the parsed body is
+handed to `transport.handleRequest` explicitly; without that the transport waits
+forever on a stream that has already ended.
+
+**Body size.** `upload_media`'s `content_base64` is a string inside the JSON-RPC
+message, so the JSON parser's limit is the upload limit. `server.js` mounts
+`express.json({ limit: MCP_BODY_LIMIT_BYTES })` on `/api/v1/mcp` ahead of the
+global parser (default 100 KB); the constant is derived in `mcp.core.js` from
+the media cap (`MAX_UPLOAD_BYTES` × 4/3 plus 1 MB). The dashboard-api ingress
+annotation `proxy-body-size: 200m` in `devops/values/*.yaml` is what lets it
+through nginx.
+
+**Functional core, imperative shell:**
+
+| File | Role |
+|---|---|
+| `mcp.core.js` | Pure. The tool definitions (name, description, JSON Schema) as one array per area — `SURVEY_TOOLS`, `MONITORING_TOOLS`, … — concatenated into `TOOLS`; the server instructions; a small JSON Schema validator; and every decision function — `summariseSurveys`, `resolvePreviousVersion`, `buildVersionRequest`, `mergeSettings`, `clampLimit`, `redactCredential`, result shaping. No IO, no clock |
+| `mcp.tools.js` | Dispatch. `TOOL_SCOPES` (the per-tool scope check), one thin async handler per tool, and `runTool`, which turns every failure into a tool error rather than letting it escape as a transport error |
+| `mcp.service.js` | The shell: Typeform authoring and the `survey_settings` read-modify-write, plus re-exports of every other module's service functions (`api/states/states.service.js`, `api/health/health.service.js`, …) so the dispatcher has one import to stub. **Nothing else is implemented here** — see below |
+| `mcp.typeform.js` | `createForm` — the one Typeform call the dashboard has never needed, since `utils/typeform/` only ever read |
+| `mcp.server.js` | Builds one `Server` per request, bound to one email + scope set |
+| `mcp.routes.js` | Transport wiring |
+
+The **tool descriptions live in the pure core deliberately**: for an MCP server
+the descriptions are not documentation about the product, they *are* the product
+surface, so they are data that can be diffed and asserted on. That is also why
+the low-level `Server` is used rather than `McpServer` — the high-level helper
+would require the schemas as zod, which is code rather than a contract.
+
+**A tool error is a normal result with `isError` set**, never a thrown exception
+or an HTTP error: a model can read a tool error and correct itself, whereas a
+transport failure is just a dead turn. The service layer throws a failure marked `expected` for anything an agent can act on; everything else is logged
+and reported as a generic internal error, because unexpected messages leak
+internals.
+
+#### Creating a survey version is one shared function
+
+`api/surveys/survey.service.js#registerSurveyVersion` is the single
+implementation, called by both `POST /api/v1/surveys` and the
+`create_survey` / `create_survey_version` tools. It lives under `api/surveys/`
+rather than `api/mcp/` because it is a survey operation that MCP happens to
+call: the dependency runs `mcp -> surveys` and never back.
+
+It knows nothing about `req`/`res`. Callers map its outcome onto their own
+protocol — the controller onto status codes, the dispatcher onto tool errors —
+and the two kinds of failure are the whole contract: a `SurveyFailure` (marked
+`expected`) is the caller's own bad input and its message is safe to return
+verbatim; anything else is ours and must never be echoed, because unexpected
+messages leak internals.
+
+**That is the rule for every tool.** Each module the MCP reaches has a
+`<module>.service.js` of `req`-free functions taking `{email, ...}`, the
+controller calls it, and `mcp.service.js` re-exports it:
+
+| Module | Service | Shared with |
+|---|---|---|
+| `api/states/states.service.js` | `resolveSurvey` (the ownership lookup `validateSurveyNameAccess` now calls), `statesSummary`, `listStates`, `stateDetail` | states routes, `get_states_summary`, `list_states`, `get_participant_state` |
+| `api/health/health.service.js` | `healthFindings`, `platformNotices` (fail-soft, never throws) | health and platform routes, `get_survey_health`, `get_platform_notices` |
+| `api/exports/exports.service.js` | `startExport`, `listExports` (every link passes `exports.keys.js#withOwnedLink`, pure: a link is served only if its object key is under the caller's own owner prefix, see `documentation/exports-storage.md`) | exports routes, `start_export`, `list_exports` |
+| `api/responses/response.service.js` | `getResponses` (a survey with no responses is an empty page, not a `RequestError`) | `GET /responses`, `get_responses` |
+| `api/bails/bails.service.js` | `resolveVlabUser` (get-or-create from email, so an agent never sees a user id), `expected`-marked wrappers over `utils/bails` | bails routes, the seven `*_bail*` tools |
+| `api/credentials/credential.service.js` | `listMessagingAccounts` (IO only; redaction is `mcp.core#redactCredential`, pure, with a recursive no-secret test) | `list_messaging_accounts` |
+| `api/typeform/typeform.service.js` | `listForms` (the token lookup is `survey.service#typeformToken`; a missing credential is `{ok: false, missingCredential: true}`, not an error) | `GET /typeform/form`, `list_typeform_forms` |
+| `api/message-templates/message-templates.service.js` | `makeService(deps)` → `createTemplate`, `listTemplates`, `getTemplate`, `deleteTemplate`; failures are `TemplateFailure` with the HTTP status. `makeHandlers(deps)` is the HTTP shell over it; `message-templates.deps.js` builds the real deps once | templates routes, the four `*_message_template` tools |
+| `api/media/media.service.js` | `makeService(deps)` → `uploadAsset` (returns the asset and a `fanOut` thunk), `listAssets`, `fanOutHandles`; `fetchSource`, the bounded, SSRF-guarded URL fetch. `media.deps.js` builds the real deps once | media routes, `list_media`, `upload_media` |
+
+Survey-scoped tools take a resolved survey — `{email, surveyName, shortcodes}`
+from `resolveSurvey` — rather than a bare name, so the ownership check cannot
+be skipped by accident.
+
+Sharing it fixed two bugs that had been live in the REST path:
+`translation_conf` now defaults to `{}` (the old controller dereferenced it
+before checking it existed, so omitting it was a `TypeError` and a 500), and the
+Typeform response is checked for an actual form — a missing form comes back as a
+404 *body* rather than a throw, and used to be stored verbatim as the survey's
+content, surfacing only later as a broken participant conversation.
 
 ### Media
 
@@ -93,12 +428,18 @@ asset/handle model (`planning/media-abstraction.md`; migration
 | File | Role |
 |---|---|
 | `api/media/media.core.js` | Pure decision layer — validation, hashing, keys, URLs, reconcile planning. No IO |
-| `api/media/media.controller.js` | The imperative shell: sequences IO, maps outcomes onto HTTP |
+| `api/media/media.service.js` | The imperative shell: `makeService(deps)` sequences validate → hash → dedupe → put → insert and hands back a `fanOut` thunk; `fetchSource` fetches a public URL under `MAX_UPLOAD_BYTES` with the SSRF guard (`checkSourceUrl`, `isPublicAddress` in the core) |
+| `api/media/media.controller.js` | HTTP over the service: status codes, respond-then-fan-out |
+| `api/media/media.deps.js` | The real deps (queries, S3 storage, platform upload), built once for routes and MCP |
 | `api/media/storage/index.js` | S3 client (`minio`), `{put, get, delete, publicUrl}` |
-| `api/media/media.platform-upload.js` | Pre-upload of bytes to Messenger / WhatsApp, producing a handle |
-| `api/media/media.reconcile.js` | The reconciler shell around `planReconcile` — reads state, bounds the work, executes, reports |
-| `scripts/media-reconcile.js` | CronJob entry point (`node scripts/media-reconcile.js`) |
-| `api/media/media.routes.js` | Multer wiring and the three endpoints |
+| `api/media/media.providers.js` | Pure: `parseMediaProviders` (`MEDIA_PROVIDERS`, parsed in `config/index.js`) and `classifyAccount` (does this account get handles, and with which key) |
+| `api/media/media.upload-specs.js` | Pure: the upload request per `(platform, provider)` — endpoint, auth, form, id field — and error/token sanitising |
+| `api/media/media.platform-upload.js` | The IO: one multipart POST built from the spec, producing a handle |
+| `api/media/media.handles.js` | `uploadHandle`: upload then upsert, shared by fan-out and the reconciler so both write the same TTL |
+| `api/media/media.reconcile.js` | The reconciler shell around `planReconcile` — reads state, bounds the work, breaks failing accounts, executes, reports; `settingsFrom` builds its policy from `MEDIA_RECONCILE` |
+| `api/media/media.account-sync.js` | When a messaging credential is written, queues a one-account reconcile in process (serial, coalesced per account) |
+| `scripts/media-reconcile.js` | CronJob entry point (`node scripts/media-reconcile.js [--account <key>]`) |
+| `api/media/media.routes.js` | Multer wiring (cap = `MAX_UPLOAD_BYTES` from the core) and the two endpoints |
 | `queries/media/media.queries.js` | `media_asset` reads/writes and the `media_handle` upsert |
 | `queries/credentials` → `getMessagingAccounts` | The fan-out target set |
 
@@ -108,6 +449,11 @@ asset/handle model (`planning/media-abstraction.md`; migration
 |---|---|
 | `POST /media/upload` | multipart `file`. `201` with the new asset, or **`200` with the existing one** on a dedupe hit |
 | `GET /media` | The caller's assets, newest first |
+
+The same two operations are the MCP tools `list_media` and `upload_media`; the
+tool takes a `source_url` or `content_base64` instead of multipart and feeds the
+bytes into the same `uploadAsset`. See `documentation/agent-api.md` §9
+"Messaging asset tools".
 
 The response shape is `{id, filename, mediaType, mimeType, byteSize, created, url}`.
 **`url` is the whole product** — it is what a researcher pastes into a survey.
@@ -173,20 +519,38 @@ this against decoy fields planted in `details`.
 `platform` is written as the canonical spelling (`messenger`/`whatsapp`, not
 `facebook_page`/`whatsapp_business`) and is descriptive only — never a lookup key.
 
-#### Platform pre-upload (`media.platform-upload.js`)
+#### Platform pre-upload (`media.platform-upload.js`, `media.upload-specs.js`)
 
-Both platforms are one code path: the same multipart POST with a different
-endpoint, form shape and response field.
+Every `(platform, provider)` pair is one code path: a multipart POST whose
+endpoint, auth, form and response field come from `UPLOAD_SPECS`. The table,
+and which accounts get handles at all, are in `documentation/media.md` §3. A
+pair with no spec is refused; nothing falls back to Graph, which would send a
+partner's key to Meta. The key is `details.access_token ?? details.token`
+(`utils/providers` `accountKey`), and it is scrubbed from every error message.
 
-| Platform | Endpoint | Id field | Handle TTL |
-|---|---|---|---|
-| Messenger | `POST /me/message_attachments` | `attachment_id` | **90 days** |
-| WhatsApp | `POST /{phone_number_id}/media` | `id` | 30 days |
+The lifetime comes from `handleTtlFor` (`media.core.js`): the provider's
+`handle_ttl` from `MEDIA_PROVIDERS`, else `DEFAULT_RECONCILE_POLICY.ttlMs` for
+the platform (Messenger **90 days**, WhatsApp 30). `uploadHandle` computes it
+once for both the writer and the reconciler's plan, so they cannot drift. An
+unknown lifetime is refused; `none` writes a NULL `expires_at`.
 
-The TTLs are read from `DEFAULT_RECONCILE_POLICY.ttlMs` in the core rather than
-duplicated here, so the reconciler's notion of when a handle dies and the
-writer's notion of when it expires cannot drift. **Never write a handle with a
-null expiry** — see the warning in the reconciliation section below.
+A NULL `expires_at` on a pair that has a TTL (rows from before Messenger's TTL
+was recorded) is still refreshed by age: `endOfLife` uses `uploaded_at` plus
+the TTL. message-worker reads NULL as no expiry.
+
+**Reconcile on connect.** `credentials.controller.js` (create/update) and
+`whatsapp.deps.js` (`numberAccounts.create/update`, used by the 360dialog
+connect) call `syncAccountMedia` from `media.deps.js`. It skips accounts that
+keep no handles (`classifyAccount`), then queues a one-account `reconcile` in
+process: one run at a time across the server, coalesced per account key, with
+the same bounds as the CronJob (`MEDIA_RECONCILE_*`). Off when
+`STORAGE_BACKEND=none` or `MEDIA_ACCOUNT_SYNC=off`.
+
+**Local integration tests.** `npm run test:media` needs CockroachDB on 5433
+and an S3 endpoint on 9000. The MinIO images in `docker-compose.yml` now need a
+registry login to pull; SeaweedFS (`chrislusf/seaweedfs:4.56 server -s3
+-s3.port=9000`, then `PUT /media` to make the bucket) works in their place with
+`S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` set to anything.
 
 #### Object storage (`api/media/storage/index.js`)
 
@@ -540,6 +904,10 @@ Key aspects:
 - Type casting with `::int` for counts ensures proper integer types in results
 - Functions return raw query results or structured objects (e.g., `{ items, total }` for pagination)
 
+#### States Endpoints
+
+**`GET /surveys/:surveyName/states`** returns a paginated list of participants in any state, optionally filtered by state, error tag, form, or userid search. The `limit` parameter defaults to **50** and has **no maximum** — the caller can request any number of rows. The response includes a `total` count for pagination. API consumers should clamp the limit to a reasonable value and implement cursor/offset-based paging.
+
 #### States Query Module
 
 The `queries/states/` module provides three functions for querying participant state data: `summary`, `list`, and `detail`. All three are scoped to `(email, surveyName, shortcodes)` and apply the same scoping logic — see the docstring at the top of `queries/states/states.queries.js` for the full explanation.
@@ -576,8 +944,7 @@ off. All AlertManager failures are fail-soft (2s timeout, empty notices).
 
 ### External Integrations
 
-- **Cube.js**: Used for analytics aggregation on the dashboard
-- **Kafka**: Used for async export jobs; export requests are published to Kafka and results are delivered asynchronously
+- **Kafka**: not used by the dashboard for exports since migration 16; export requests are rows in `export_status` that the exporter polls
 - **Linear**: Support tickets (`/tickets`) are proxied to Linear's GraphQL API using a service-account API key (`LINEAR_API_KEY`) filing into a single team (`LINEAR_TEAM_ID`). Nothing is stored locally — "my tickets" is scoped by a `vlab-reporter:<email>` sentinel embedded in each issue description. See `documentation/tickets.md`.
 
 ## Testing
@@ -621,6 +988,14 @@ API integration tests follow a consistent pattern (see `api/bails/bails.test.js`
 3. Delete test user
 4. Close database pool with `vlabPool.end()`
 
+### CI/CD
+
+Tests run automatically in GitHub Actions via `.github/workflows/dashboard-test.yml`
+on every pull request and push to main (filtered to relevant paths). The workflow:
+- Uses Node version from `.nvmrc`
+- Starts the test database with `make -C devops test-db`
+- Runs lint, unit tests, and integration tests
+
 ### States API Tests
 
 The states API tests (`api/states/states.test.js`) verify:
@@ -646,7 +1021,19 @@ The states API tests (`api/states/states.test.js`) verify:
 
 ## Build
 
-The Dockerfile is pinned to `node:14-bullseye` and installs deps with `npm i`. Two things to know before touching it:
+The Dockerfile is pinned to **`node:22-bookworm`** and installs deps with
+**`npm ci`**. Node version is specified in `.nvmrc` and `package.json`'s
+`engines` field.
 
-- **Don't use `node:14-stretch`.** Debian stretch is EOL and Docker stopped updating it, so that tag is stuck at Node ≤14.17. The `require('util/types')` subpath needs Node ≥14.18 (it's pulled in by current `pg` transitives), and on stretch the container crashes at startup with `Cannot find module 'util/types'`. The `bullseye` tag tracks the latest 14.x (currently 14.21.x) and has the subpath.
-- **Don't switch to `npm ci` without also bumping Node.** Node 14 ships npm 6, and the committed `package-lock.json` is lockfile v2, which npm 6 can't parse (`Cannot read property '@cubejs-backend/postgres-driver' of undefined`). `npm i` is the workaround until someone upgrades Node — replybot's Node 12 → 22 LTS bump (`replybot-v0.0.192`) is the template for that work. The downside of `npm i` is that builds re-resolve dependencies, so a transitive bump can cause runtime surprises like the `util/types` one.
+**Node 22 requirement:** The MCP server (`api/mcp/`) uses
+`@modelcontextprotocol/sdk`, which calls `crypto.randomUUID()` via the
+Streamable HTTP transport. The global `crypto` object is only available from
+Node ≥19, which is why the runtime is pinned to 22. (This version matches
+replybot and provides stable LTS support.)
+
+**Build history:** The Dockerfile previously used `node:18-bullseye` before the
+MCP server was added (VIR-37). Earlier still, `node:14-stretch` was stuck at
+Node ≤14.17 because Debian stretch is EOL, and `require('util/types')` — pulled
+in by current `pg` transitives — needs ≥14.18. `npm ci` (as opposed to `npm i`)
+has been necessary since Node 14's npm 6 could not parse lockfile-v2; Node 22
+ships npm 10, keeping builds deterministic.

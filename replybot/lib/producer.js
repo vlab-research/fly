@@ -7,7 +7,9 @@ const producer = new Kafka.Producer({
   'request.required.acks': 1,
   'socket.keepalive.enable': true,
   'queue.buffering.max.messages': 100000,
-  'queue.buffering.max.ms': 1000,
+  // linger.ms. 1000 added ~1s to every command; 10 is headroom over the 5ms
+  // default. Retry-ordering caveat: VIR-36.
+  'queue.buffering.max.ms': 10,
   'batch.num.messages': 1000000
 }, {}, {});
 

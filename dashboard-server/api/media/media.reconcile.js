@@ -38,7 +38,9 @@
  * counted, and the run continues.
  */
 
-const { planReconcile, DEFAULT_RECONCILE_POLICY, canonicalPlatform } = require('./media.core');
+const { planReconcile, DEFAULT_RECONCILE_POLICY, parseDuration } = require('./media.core');
+const { classifyAccount } = require('./media.providers');
+const { uploadHandle } = require('./media.handles');
 
 // --------------------------------------------------------------------------
 // Bounds
@@ -69,22 +71,29 @@ const DEFAULT_LIMITS = {
   // rest. Naming SOME is the point (§10): a silent cap reads as "covered
   // everything" when it did not.
   logDeferred: 20,
+  // Consecutive upload failures after which one account gets no more uploads
+  // this run. A revoked key or a provider that refuses uploads would otherwise
+  // spend the whole action budget on one account; its unused share goes to the
+  // accounts after it.
+  accountFailures: 3,
 };
 
 // Urgency classes, most urgent first. This ordering is the whole anti-
 // starvation design, so it is worth being explicit about why it is this way:
 //
+//   'provider_changed' — the account moved provider (say Meta to Turn) and its
+//                handles belong to the old one. On a handle-only provider every
+//                send of this asset is failing NOW, so this goes first.
 //   'expiring' — a handle that WORKS TODAY and stops working soon. Refreshing
-//                it PREVENTS a degradation. This is the only class where
-//                deferring makes something worse.
+//                it PREVENTS a degradation.
 //   'dead'     — platform_media_id IS NULL. Already degrading.
 //   'missing'  — no handle at all. Already degrading, and has been since upload.
 //
-// Both degraded classes are already sending by URL, which is correct and
-// invisible to the respondent, so they wait behind the one that is not yet
-// degraded. Refreshes cannot starve creates over time because a refreshed
-// handle is not due again for a full TTL — the class is self-limiting.
-const REASON_RANK = { expiring: 0, dead: 1, missing: 2 };
+// On a provider that also sends by link, both degraded classes are already
+// sending by URL, which is correct and invisible to the respondent, so they
+// wait behind the one that is not yet degraded. Refreshes cannot starve creates
+// over time because a refreshed handle is not due again for a full TTL.
+const REASON_RANK = { provider_changed: 0, expiring: 1, dead: 2, missing: 3 };
 
 // A NUL separator, not a space or a dash: account ids are page ids and phone
 // number ids, and while none of them contains a NUL, guessing that none of
@@ -100,26 +109,6 @@ function toMs(value) {
   if (value === null || value === undefined) return null;
   const t = value instanceof Date ? value.getTime() : new Date(value).getTime();
   return Number.isNaN(t) ? null : t;
-}
-
-const DURATION_UNITS = { ms: 1, s: 1000, m: 60 * 1000, h: 3600 * 1000, d: 86400 * 1000 };
-
-/**
- * Parses a Go-style duration ("72h", "30m", "7d") to milliseconds. PURE.
- *
- * THE UNIT IS REQUIRED. `refreshMargin: "72h"` in devops/values/<env>.yaml is
- * the operator-facing spelling, and accepting a bare number there would be
- * ambiguous enough to be dangerous: read as milliseconds, "72" is a margin of
- * 72ms, which silently disables refresh-ahead and leaves every handle to die
- * between ticks with nothing erroring.
- *
- * @returns {number|null} null when the input is not a duration
- */
-function parseDuration(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)\s*$/.exec(String(value));
-  if (!m) return null;
-  return Number(m[1]) * DURATION_UNITS[m[2]];
 }
 
 /**
@@ -156,13 +145,14 @@ function prioritiseActions(actions, assets, handles, limits) {
 
   const sortKey = a => {
     const rank = REASON_RANK[a.reason] !== undefined ? REASON_RANK[a.reason] : 9;
+    const expiring = a.reason === 'expiring';
     // Within 'expiring', soonest death first — and it must be expires_at, not
     // uploaded_at: a WhatsApp handle (30 days) uploaded 28 days ago is more
     // urgent than a Messenger one (90 days) uploaded 60 days ago, and ordering
     // on upload time gets that backwards.
     const handle = handles.get(handleKey(a.assetId, a.accountId));
     const asset = assets.get(a.assetId);
-    const when = rank === 0
+    const when = expiring
       ? (handle && (toMs(handle.expiresAt) !== null ? toMs(handle.expiresAt) : toMs(handle.uploadedAt)))
       // Longest-waiting asset first, so an asset that has never had a handle
       // does not sit behind newer uploads on every tick.
@@ -179,25 +169,42 @@ function prioritiseActions(actions, assets, handles, limits) {
     return 0;
   });
 
+  const { todo, deferred } = takeBudget(keyed.map(k => k.a), assets, max, { actions: 0, bytes: 0 });
+  return { prunes, todo, deferred };
+}
+
+/**
+ * Splits ordered upload actions into what fits the remaining budget and the
+ * tail that does not. PURE. `used` is what earlier rounds of this run spent;
+ * the first action of a run always fits (see prioritiseActions).
+ *
+ * @param {Array} ordered - upload actions, most urgent first
+ * @param {Map<string,{byteSize:number}>} assets - by asset id
+ * @param {{maxActions:number, maxBytes:number}} limits
+ * @param {{actions:number, bytes:number}} used
+ * @returns {{todo:Array, deferred:Array}}
+ */
+function takeBudget(ordered, assets, limits, used) {
   const todo = [];
   const deferred = [];
-  let bytes = 0;
+  let count = used.actions;
+  let bytes = used.bytes;
   let full = false;
-  for (const { a } of keyed) {
+  for (const a of ordered) {
     const asset = assets.get(a.assetId);
     const size = asset && Number(asset.byteSize) ? Number(asset.byteSize) : 0;
-    const overCount = todo.length >= max.maxActions;
-    const overBytes = todo.length > 0 && bytes + size > max.maxBytes;
+    const overCount = count >= limits.maxActions;
+    const overBytes = count > 0 && bytes + size > limits.maxBytes;
     if (full || overCount || overBytes) {
       full = true;
       deferred.push(a);
       continue;
     }
+    count += 1;
     bytes += size;
     todo.push(a);
   }
-
-  return { prunes, todo, deferred };
+  return { todo, deferred };
 }
 
 // --------------------------------------------------------------------------
@@ -242,34 +249,50 @@ async function readOwner({ owner, mediaQuery, credentialQuery, log }) {
  * (asset_id, account_id), so even a duplicated action converges rather than
  * accumulating.
  *
- * SAFE TO RUN ALONGSIDE AN UPLOAD FANNING OUT. The one read-then-write window
- * that matters is the prune, and it is closed by matching on the `uploaded_at`
- * the snapshot read (see deleteHandleIfUnchanged). A refresh racing a fan-out
- * writes the same shape of row twice and the later write wins, so the only cost
- * of losing that race is a wasted upload.
+ * SAFE TO RUN ALONGSIDE AN UPLOAD FANNING OUT, OR ANOTHER PASS. The one
+ * read-then-write window that matters is the prune, and it is closed by
+ * matching on the `uploaded_at` the snapshot read (see deleteHandleIfUnchanged).
+ * A refresh racing another writer writes the same shape of row twice and the
+ * later write wins, so the only cost of losing that race is a wasted upload.
  *
  * @param {Object} deps
  * @param {Object} deps.mediaQuery       - listAssetOwners, listAssetsForOwner, listHandlesForOwner, upsertHandle, deleteHandleIfUnchanged
  * @param {Object} deps.credentialQuery  - getMessagingAccounts
  * @param {Object} deps.storage          - { get } — the bytes are re-uploaded, so they must be read back
  * @param {Function} deps.platformUpload - uploadToPlatform from ./media.platform-upload
+ * @param {Object} deps.mediaProviders   - parsed MEDIA_PROVIDERS (config)
+ * @param {Object} [deps.only]           - { accountId, email? }: reconcile this one account
  * @param {Date} [deps.now]              - injected clock
  * @param {Object} [deps.policy]         - defaults to DEFAULT_RECONCILE_POLICY
  * @param {Object} [deps.limits]         - defaults to DEFAULT_LIMITS
  * @param {Function} [deps.log]          - (level, message, fields)
  * @returns {Promise<Object>} the summary that gets logged
  */
-async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload, now, policy, limits, log }) {
+async function reconcile({
+  mediaQuery,
+  credentialQuery,
+  storage,
+  platformUpload,
+  mediaProviders,
+  only,
+  now,
+  policy,
+  limits,
+  log,
+}) {
   const clock = now instanceof Date ? now : new Date();
-  const pol = policy || DEFAULT_RECONCILE_POLICY;
+  const pol = Object.assign({}, policy || DEFAULT_RECONCILE_POLICY, { mediaProviders });
   const max = Object.assign({}, DEFAULT_LIMITS, limits || {});
   const say = log || defaultLog;
+  const onlyAccount = only && only.accountId ? String(only.accountId) : null;
 
   const summary = {
     owners: 0,
     ownersFailed: 0,
     assets: 0,
     accounts: 0,
+    accountsSkipped: 0,
+    accountsBroken: 0,
     handles: 0,
     planned: 0,
     created: 0,
@@ -280,6 +303,7 @@ async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload,
     deferredBytes: 0,
     bytesUploaded: 0,
   };
+  if (onlyAccount) summary.only = onlyAccount;
 
   // ---- 1. Read the world -------------------------------------------------
   //
@@ -288,18 +312,22 @@ async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload,
   // asset count ever grows past what one pass can hold in memory, the shape to
   // reach for is paging this loop by owner — the plan and the bounds below
   // already work per-owner.
-  const owners = await mediaQuery.listAssetOwners();
+  const allOwners = (await mediaQuery.listAssetOwners()) || [];
+  const owners = only && only.email ? allOwners.filter(o => o.email === only.email) : allOwners;
   const assetIndex = new Map();   // assetId -> {byteSize, created, filename, mimeType, mediaType}
   const handleIndex = new Map();  // handleKey -> {uploadedAt, expiresAt}
-  const accountIndex = new Map(); // accountId -> {platform, accessToken}
+  const accountIndex = new Map(); // accountId -> classifyAccount result
+  const skippedLogged = new Set();
   let actions = [];
 
-  for (const owner of owners || []) {
+  for (const owner of owners) {
     const state = await readOwner({ owner, mediaQuery, credentialQuery, log: say });
     if (!state) {
       summary.ownersFailed += 1;
       continue;
     }
+    if (onlyAccount && !state.accounts.some(a => String(a.key) === onlyAccount)) continue;
+
     summary.owners += 1;
     summary.assets += state.assets.length;
     summary.accounts += state.accounts.length;
@@ -320,35 +348,41 @@ async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload,
         expiresAt: h.expires_at,
       });
     }
-    for (const account of state.accounts) {
-      // credentials.key. NOT the entity, NOT details->>'page_id' — the worker
-      // looks handles up by (asset_id, account_id) alone, so any other value
-      // here writes a handle nothing ever reads, and the miss is invisible
-      // because a miss is the designed URL fallback (§5).
-      accountIndex.set(String(account.key), {
-        platform: canonicalPlatform(account.entity),
-        accessToken: (account.details || {}).access_token,
-      });
+
+    const classified = state.accounts.map(account => classifyAccount(account, mediaProviders));
+    for (const c of classified) {
+      accountIndex.set(c.accountId, c);
+      if (!c.ok && !skippedLogged.has(c.accountId)) {
+        skippedLogged.add(c.accountId);
+        summary.accountsSkipped += 1;
+        say('info', `no handles kept for account ${c.accountId}: ${c.reason}`, {
+          platform: c.platform,
+          provider: c.provider,
+        });
+      }
     }
 
     // ---- 2. Decide (pure) ----
-    const accountsForPlan = state.accounts.map(a => ({
+    const accountsForPlan = classified.map(c => ({
       userid: owner.userid,
-      accountId: a.key,
-      platform: a.entity,
+      accountId: c.accountId,
+      platform: c.platform,
+      provider: c.provider,
+      frozen: !c.ok,
     }));
-    actions = actions.concat(planReconcile(clock, state.assets, accountsForPlan, state.handles, pol));
+    const planned = planReconcile(clock, state.assets, accountsForPlan, state.handles, pol);
+    actions = actions.concat(onlyAccount ? planned.filter(a => a.accountId === onlyAccount) : planned);
   }
 
   summary.planned = actions.length;
 
-  // ---- 3. Prioritise and bound (pure) ------------------------------------
-  const { prunes, todo, deferred } = prioritiseActions(actions, assetIndex, handleIndex, max);
-  summary.deferred = deferred.length;
-  summary.deferredBytes = deferred.reduce((n, a) => {
-    const asset = assetIndex.get(a.assetId);
-    return n + (asset && Number(asset.byteSize) ? Number(asset.byteSize) : 0);
-  }, 0);
+  // ---- 3. Prioritise (pure) ----------------------------------------------
+  const { prunes, todo: firstRound, deferred: firstDeferred } = prioritiseActions(
+    actions,
+    assetIndex,
+    handleIndex,
+    max,
+  );
 
   // ---- 4. Prune (cheap, never deferred) ----------------------------------
   for (const action of prunes) {
@@ -369,79 +403,110 @@ async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload,
     }
   }
 
-  // ---- 5. Upload -----------------------------------------------------------
+  // ---- 5. Upload, in rounds ------------------------------------------------
   //
+  // Each round runs what fits the budget. An account that fails
+  // `accountFailures` times in a row is broken for the rest of the run; its
+  // remaining actions are dropped without being charged, and the next round
+  // spends what they would have cost on the deferred tail. Rounds end when a
+  // round breaks no new account, so this is at most one round per account.
+  const broken = new Set();
+  const streak = new Map();
+  const used = { actions: 0, bytes: 0 };
+  let round = firstRound;
+  let deferred = firstDeferred;
+
+  while (round.length) {
+    const brokenBefore = broken.size;
+    await runRound(round);
+    if (broken.size === brokenBefore) break;
+    ({ todo: round, deferred } = takeBudget(
+      deferred.filter(a => !broken.has(a.accountId)),
+      assetIndex,
+      max,
+      used,
+    ));
+  }
+  deferred = deferred.filter(a => !broken.has(a.accountId));
+  summary.accountsBroken = broken.size;
+
   // Grouped by asset so the bytes are fetched ONCE and re-used across that
   // asset's accounts. For the 29-account user that is 1 storage read instead of
-  // 29, and it is why the byte budget above is charged per upload (the cost to
-  // Meta) rather than per fetch.
-  const byAsset = new Map();
-  for (const action of todo) {
-    if (!byAsset.has(action.assetId)) byAsset.set(action.assetId, []);
-    byAsset.get(action.assetId).push(action);
-  }
-
-  for (const [assetId, group] of byAsset) {
-    const asset = assetIndex.get(assetId);
-
-    let buffer;
-    try {
-      ({ buffer } = await storage.get({ assetId }));
-    } catch (e) {
-      // Not fatal to the run (§13). The object may be genuinely missing, or
-      // MinIO may be briefly unavailable; either way every send for this asset
-      // keeps working by URL and the next tick retries.
-      summary.failed += group.length;
-      say('warn', `could not fetch bytes for asset ${assetId}: ${e.message}`);
-      continue;
+  // 29, and it is why the byte budget is charged per upload (the cost to the
+  // provider) rather than per fetch.
+  async function runRound(batch) {
+    const byAsset = new Map();
+    for (const action of batch) {
+      if (!byAsset.has(action.assetId)) byAsset.set(action.assetId, []);
+      byAsset.get(action.assetId).push(action);
     }
 
-    const file = {
-      buffer,
-      filename: asset.filename,
-      contentType: asset.mimeType,
-      mediaType: asset.mediaType,
-    };
+    for (const [assetId, group] of byAsset) {
+      const live = group.filter(a => !broken.has(a.accountId));
+      if (!live.length) continue;
+      const asset = assetIndex.get(assetId);
 
-    for (const action of group) {
-      const account = accountIndex.get(action.accountId);
+      let buffer;
       try {
-        const uploaded = await platformUpload({
-          platform: action.platform,
-          accountId: action.accountId,
-          accessToken: account && account.accessToken,
-          file,
-          now: clock,
-        });
-        if (!uploaded.ok) throw new Error(uploaded.error);
-
-        // INSERT ... ON CONFLICT (asset_id, account_id) DO UPDATE — which is
-        // what makes reconcile idempotent by construction and what makes
-        // racing a concurrent fan-out harmless.
-        await mediaQuery.upsertHandle({
-          assetId,
-          accountId: action.accountId,
-          platform: uploaded.platform,
-          platformMediaId: uploaded.platformMediaId,
-          // Restamped, so age-based expiry measures from THIS upload. Leaving
-          // the original uploaded_at would make the handle look due again on
-          // the very next tick, forever.
-          uploadedAt: uploaded.uploadedAt,
-          expiresAt: uploaded.expiresAt,
-        });
-
-        if (action.type === 'create') summary.created += 1;
-        else summary.refreshed += 1;
-        summary.bytesUploaded += buffer.length;
+        ({ buffer } = await storage.get({ assetId }));
       } catch (e) {
-        summary.failed += 1;
-        say(
-          'warn',
-          `${action.type} failed for ${assetId}/${action.accountId} (${action.platform}): ${e.message}`,
-        );
+        // Not fatal to the run (§13). The object may be genuinely missing, or
+        // MinIO may be briefly unavailable; the next tick retries.
+        summary.failed += live.length;
+        used.actions += live.length;
+        say('warn', `could not fetch bytes for asset ${assetId}: ${e.message}`);
+        continue;
+      }
+
+      const file = {
+        buffer,
+        filename: asset.filename,
+        contentType: asset.mimeType,
+        mediaType: asset.mediaType,
+      };
+
+      for (const action of group) {
+        if (broken.has(action.accountId)) continue;
+        used.actions += 1;
+        used.bytes += buffer.length;
+        try {
+          await uploadHandle({
+            account: accountIndex.get(action.accountId),
+            assetId,
+            file,
+            platformUpload,
+            mediaQuery,
+            mediaProviders,
+            platformTtls: pol.ttlMs,
+            now: clock,
+          });
+          streak.delete(action.accountId);
+          if (action.type === 'create') summary.created += 1;
+          else summary.refreshed += 1;
+          summary.bytesUploaded += buffer.length;
+        } catch (e) {
+          summary.failed += 1;
+          const failures = (streak.get(action.accountId) || 0) + 1;
+          streak.set(action.accountId, failures);
+          say(
+            'warn',
+            `${action.type}:${action.reason} failed for ${assetId}/${action.accountId} ` +
+              `(${action.platform}/${action.provider}): ${e.message}`,
+          );
+          if (failures >= max.accountFailures) {
+            broken.add(action.accountId);
+            say('warn', `account ${action.accountId} failed ${failures} uploads in a row; skipping it for this run`);
+          }
+        }
       }
     }
   }
+
+  summary.deferred = deferred.length;
+  summary.deferredBytes = deferred.reduce((n, a) => {
+    const asset = assetIndex.get(a.assetId);
+    return n + (asset && Number(asset.byteSize) ? Number(asset.byteSize) : 0);
+  }, 0);
 
   // ---- 6. Report -----------------------------------------------------------
   //
@@ -464,9 +529,42 @@ async function reconcile({ mediaQuery, credentialQuery, storage, platformUpload,
   return summary;
 }
 
+/**
+ * The policy and bounds from MEDIA_RECONCILE config, refusing anything
+ * malformed. PURE.
+ *
+ * Fails loudly rather than falling back to a default. A refreshMargin that does
+ * not parse is not a typo you want silently replaced by 72h: the operator wrote
+ * it to change something, and quietly ignoring them is how a value in a file
+ * stops describing the cluster.
+ */
+function settingsFrom(cfg) {
+  const c = cfg || {};
+  const policy = Object.assign({}, DEFAULT_RECONCILE_POLICY, c.prune === undefined ? {} : { prune: c.prune });
+
+  if (c.refreshMargin) {
+    const ms = parseDuration(c.refreshMargin);
+    if (ms === null) {
+      throw new Error(
+        `MEDIA_RECONCILE_REFRESH_MARGIN="${c.refreshMargin}" is not a duration ` +
+          '(expected something like "72h", "30m" or "7d")',
+      );
+    }
+    policy.refreshMarginMs = ms;
+  }
+
+  const limits = Object.assign({}, DEFAULT_LIMITS);
+  if (c.maxActions) limits.maxActions = Number(c.maxActions);
+  if (c.maxBytes) limits.maxBytes = Number(c.maxBytes);
+
+  return { policy, limits };
+}
+
 module.exports = {
   reconcile,
   prioritiseActions,
+  takeBudget,
+  settingsFrom,
   parseDuration,
   DEFAULT_LIMITS,
   handleKey,

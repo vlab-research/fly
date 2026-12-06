@@ -4,11 +4,15 @@ const should = chai.should()
 const fs = require('fs')
 const _ = require('lodash')
 const { parseLogJSON } = require('./utils')
-const { followUpMessage, offMessage } = require('../generic-validator')
+const { followUpMessage, offMessage, validateRef, invalidMessage } = require('../generic-validator')
+
+// The default text a tap from another question is answered with.
+const staleTapMessage = messages => invalidMessage(validateRef('current', 'earlier'), messages)
 const { _initialState, getMessage, exec, act, apply, getState, getCurrentForm, getWatermark, makeEventMetadata, categorizeEvent } = require('./machine')
 const form = JSON.parse(fs.readFileSync('mocks/sample.json'))
 const { echo, tyEcho, statementEcho, repeatEcho, delivery, read, qr, text, sticker, multipleChoice, referral, USER_ID, PAGE_ID, reaction, syntheticBail, syntheticPR, optin, payloadReferral, syntheticRedo, synthetic, handover, whatsappReferral, WA_USER_ID, WA_PHONE_NUMBER_ID } = require('./events.test')
 const { parseEvent } = require('../event-normalizer')
+const { Machine } = require('./transition')
 
 const _echo = md => ({ ...echo, payload: { ...echo.payload, metadata: md.ref ? md : { ref: md } } })
 
@@ -330,27 +334,84 @@ describe('getCurrentForm', () => {
   })
 
 
-  // md is asserted here because BLOCK_USER's RESET rebuilds from
-  // _initialState(): forms/pointer are carried across explicitly and md used to
-  // be dropped on the floor. A blocked participant with no md is a landmine --
-  // the next event that wakes them merges into `undefined`, producing a truthy
-  // husk with no startTime that passes transition.js's `!md` guard and then
-  // throws in getForm. See documentation/states-debugging.md.
-  it('Gets ignores texts after block_user, but keeps forms, pointer and md', () => {
+  // No pointer, deliberately: the pointer is what made blocks evaporate on
+  // refold. md is asserted because a blocked user without it husks in getForm.
+  it('Gets ignores texts after block_user, but keeps forms and md, sets no pointer', () => {
 
     const log = [referral, text, echo, multipleChoice, synthetic({ type: 'block_user', value: null })]
 
     const state = getState(log)
     state.forms.should.eql(['FOO'])
     state.state.should.equal('USER_BLOCKED')
-    state.pointer.should.equal(20)
+    should.not.exist(state.pointer)
     state.md.should.have.property('startTime')
 
     const state1 = getState([...log, text])
     state1.forms.should.eql(['FOO'])
     state1.state.should.equal('USER_BLOCKED')
-    state1.pointer.should.equal(20)
+    should.not.exist(state1.pointer)
     state1.md.should.have.property('startTime')
+  })
+
+  // No START guard: it is what let a pointer-truncated refold erase the block.
+  it('block_user on a START state is a real block', () => {
+    const state = getState([synthetic({ type: 'block_user', value: null })])
+    state.state.should.equal('USER_BLOCKED')
+    state.forms.should.eql([])
+    should.not.exist(state.pointer)
+
+    // and the machine stays blocked from there
+    const state1 = getState([synthetic({ type: 'block_user', value: null }), text, multipleChoice])
+    state1.state.should.equal('USER_BLOCKED')
+    state1.qa.should.eql([])
+  })
+
+  // The durability property: a from-scratch refold reproduces the live blocked state.
+  it('a full refold from scratch of a log with post-block events lands on USER_BLOCKED with md and forms', () => {
+    const postbackAfterBlock = { ...multipleChoice, timestamp: 30 }
+    const externalAfterBlock = {
+      source: { type: 'synthetic' },
+      event_type: 'synthetic_external',
+      timestamp: 31,
+      payload: { type: 'payment:complete', id: 'foo' }
+    }
+    const log = [
+      referral, text, echo, multipleChoice,
+      synthetic({ type: 'block_user', value: null }),
+      { ...text, timestamp: 29 }, postbackAfterBlock, externalAfterBlock
+    ]
+
+    const live = getState(log.slice(0, 5))
+    const refolded = getState(log)
+
+    refolded.state.should.equal('USER_BLOCKED')
+    refolded.forms.should.eql(['FOO'])
+    refolded.md.should.have.property('startTime')
+    refolded.md.should.eql(live.md)
+    refolded.qa.should.eql([])
+    should.not.exist(refolded.externalEvents)
+    should.not.exist(refolded.pointer)
+  })
+
+  // Unblock is unchanged: restore_state sets its own pointer.
+  it('restore_state after a block restores the snapshot and carries a pointer (the unblock path)', () => {
+    const snapshot = { state: 'QOUT', question: 'q2', qa: [['q1', 'yes']], forms: ['FOO'], md: { startTime: 100 } }
+    const log = [
+      referral, text, echo, multipleChoice,
+      synthetic({ type: 'block_user', value: null }),
+      { ...text, timestamp: 29 },
+      synthetic({ type: 'restore_state', value: { state: snapshot } }, { timestamp: 9999 })
+    ]
+
+    getState(log.slice(0, -1)).state.should.equal('USER_BLOCKED')
+
+    const state = getState(log)
+    state.state.should.equal('QOUT')
+    state.question.should.equal('q2')
+    state.qa.should.eql([['q1', 'yes']])
+    state.forms.should.eql(['FOO'])
+    state.md.should.eql({ startTime: 100 })
+    state.pointer.should.equal(9999)
   })
 
   it('Ignores POSTBACK events after block_user', () => {
@@ -450,6 +511,19 @@ describe('getCurrentForm', () => {
     state1.md.should.not.have.property('e_handover_metadata')
   })
 
+  // Watermarks would otherwise reach actionsResponses, fatal for the md-less capped state.
+  it('Ignores read/delivery WATERMARK events after block_user', () => {
+    const log = [referral, text, echo, multipleChoice, synthetic({ type: 'block_user', value: null })]
+    const blocked = getState(log)
+    blocked.state.should.equal('USER_BLOCKED')
+
+    exec(blocked, { ...read, timestamp: 30, payload: { ...read.payload, watermark: 1e15 } }).action.should.equal('NONE')
+    exec(blocked, { ...delivery, timestamp: 30, payload: { ...delivery.payload, watermark: 1e15 } }).action.should.equal('NONE')
+
+    const state1 = getState([...log, { ...read, timestamp: 30 }, { ...delivery, timestamp: 31 }])
+    state1.should.eql(blocked)
+  })
+
   it('Changes form with new referral', () => {
     const ref2 = { ...referral, payload: { ...referral.payload, referral: { ...referral.payload.referral, ref: 'form.BAR' } } }
 
@@ -466,6 +540,138 @@ describe('getCurrentForm', () => {
     state.forms.slice(-1)[0].should.equal('FOO')
   })
 
+})
+
+// The recovery event: overwrites unconditionally and sets the pointer to itself,
+// both live and on a Redis-miss reload.
+describe('RESTORE_STATE (recovery event)', () => {
+
+  const P = {
+    state: 'QOUT',
+    question: 'q2',
+    qa: [['q1', 'yes'], ['q2', 'blue']],
+    forms: ['FOO'],
+    md: { startTime: 100, seed: 42 },
+    pointer: 500
+  }
+
+  const restore = (more = {}) =>
+    synthetic({ type: 'restore_state', value: { state: P } }, { timestamp: 9999, ...more })
+
+  const blockUser = synthetic({ type: 'block_user', value: null })
+
+  it('restores the full snapshot from USER_BLOCKED and advances the pointer to the event timestamp', () => {
+    const log = [referral, text, echo, multipleChoice, blockUser, restore()]
+
+    getState(log.slice(0, -1)).state.should.equal('USER_BLOCKED')
+    getState(log.slice(0, -1)).qa.should.eql([])
+
+    const state = getState(log)
+    state.state.should.equal('QOUT')
+    state.question.should.equal('q2')
+    state.qa.should.eql([['q1', 'yes'], ['q2', 'blue']])
+    state.forms.should.eql(['FOO'])
+    state.md.should.eql({ startTime: 100, seed: 42 })
+    state.pointer.should.equal(9999)
+  })
+
+  it('restores the full snapshot when folded from START (durability on Redis-miss reload)', () => {
+    const state = getState([restore()])
+    state.state.should.equal('QOUT')
+    state.question.should.equal('q2')
+    state.qa.should.eql([['q1', 'yes'], ['q2', 'blue']])
+    state.forms.should.eql(['FOO'])
+    state.pointer.should.equal(9999)
+  })
+
+  it('does not survive as a stray field: starts from a clean initial state', () => {
+    const priorLog = [referral, text, echo, multipleChoice]
+    const before = getState(priorLog)
+    should.exist(before.previousOutput)
+    const state = getState([...priorLog, restore()])
+    should.not.exist(state.previousOutput)
+  })
+
+  it('emits no outbound message on restore', () => {
+    const log = [referral, text, echo, multipleChoice, blockUser, restore()]
+    const { messages } = getMessage(log, form, { id: USER_ID }, { id: PAGE_ID })
+    messages.should.eql([])
+  })
+
+  it('produces a RESTORE_STATE output carrying the snapshot with the new pointer', () => {
+    const output = exec({ state: 'USER_BLOCKED', qa: [], forms: ['FOO'] }, restore())
+    output.action.should.equal('RESTORE_STATE')
+    output.stateUpdate.state.should.equal('QOUT')
+    output.stateUpdate.qa.should.eql([['q1', 'yes'], ['q2', 'blue']])
+    output.stateUpdate.pointer.should.equal(9999)
+  })
+})
+
+// When the respondent last wrote to us. Dean's follow-up rule reads it (as
+// states.last_inbound), so it must be set by the respondent's acts only and
+// must survive everything that rebuilds the state from scratch.
+describe('lastInbound', () => {
+  const stitchEcho = { ...echo, payload: { ...echo.payload, metadata: { type: 'stitch', stitch: { form: 'BAR' }, ref: 'foo' } } }
+  const resetReferral = { ...referral, payload: { ...referral.payload, referral: { ...referral.payload.referral, ref: 'form.reset' } } }
+  const blockUser = synthetic({ type: 'block_user', value: null })
+
+  it('is unset until the respondent writes', () => {
+    should.not.exist(getState([]).lastInbound)
+    should.not.exist(getState([echo, delivery, read]).lastInbound)
+  })
+
+  it('is stamped by every inbound category, whatever the machine does with it', () => {
+    for (const e of [referral, whatsappReferral, optin, text, sticker, multipleChoice, qr, reaction]) {
+      getState([referral, echo, e]).lastInbound.should.equal(e.timestamp)
+    }
+  })
+
+  it('is not moved by receipts, echoes or synthetic events', () => {
+    const log = [referral, echo, text, echo, delivery, read, syntheticRedo,
+      synthetic({ type: 'follow_up', value: 'foo' }),
+      synthetic({ type: 'external', value: { type: 'moviehouse:play', id: 'foobar' } })]
+    getState(log).lastInbound.should.equal(text.timestamp)
+  })
+
+  it('survives a stitch into another form', () => {
+    const state = getState([referral, text, stitchEcho])
+    state.forms.should.eql(['FOO', 'BAR'])
+    state.qa.should.eql([])
+    state.lastInbound.should.equal(text.timestamp)
+  })
+
+  it('survives a bailout', () => {
+    const state = getState([referral, echo, text, syntheticBail])
+    state.forms.should.eql(['FOO', 'BAR'])
+    state.lastInbound.should.equal(text.timestamp)
+  })
+
+  it('survives a block', () => {
+    const state = getState([referral, echo, text, blockUser])
+    state.state.should.equal('USER_BLOCKED')
+    state.lastInbound.should.equal(text.timestamp)
+  })
+
+  it('treats a reset referral as the latest inbound', () => {
+    const state = getState([referral, echo, text, resetReferral])
+    state.state.should.equal('START')
+    state.lastInbound.should.equal(resetReferral.timestamp)
+  })
+
+  it('survives a restore, and a snapshot carrying its own value wins', () => {
+    const snapshot = { state: 'QOUT', question: 'q2', qa: [['q1', 'yes']], forms: ['FOO'], md: { startTime: 100, seed: 42 } }
+    const restore = s => synthetic({ type: 'restore_state', value: { state: s } }, { timestamp: 9999 })
+    getState([referral, echo, text, blockUser, restore(snapshot)]).lastInbound.should.equal(text.timestamp)
+    getState([referral, echo, text, blockUser, restore({ ...snapshot, lastInbound: 4242 })]).lastInbound.should.equal(4242)
+  })
+
+  it('is rebuilt identically by a replay of the log', () => {
+    const machine = new Machine()
+    const log = [referral, echo, text, delivery, read, echo]
+    const live = log.reduce((s, e) => machine.transition(s, e).newState, _initialState())
+    live.lastInbound.should.equal(text.timestamp)
+    getState(log).should.eql(live)
+  })
 })
 
 describe('getState', () => {
@@ -616,7 +822,7 @@ describe('getState', () => {
   })
 
 
-  it('Responds while waiting with response and gets fresh waitstart on new wait', () => {
+  it('Responds while waiting with response and repeats with old waitstart', () => {
 
     const wait = { type: 'timeout', value: '2 days' }
 
@@ -629,7 +835,7 @@ describe('getState', () => {
     ]
     const state = getState(log)
     state.state.should.equal('WAIT_EXTERNAL_EVENT')
-    state.waitStart.should.equal(10)
+    state.waitStart.should.equal(5)
   })
 
 
@@ -931,6 +1137,65 @@ describe('getState', () => {
     state.state.should.equal('BLOCKED')
   })
 
+  describe('SEND_FAILED (WhatsApp asynchronous send rejection)', () => {
+    const failed = (code, ts = 200) => ({
+      event_id: 'evt_test_wa_failed',
+      user_id: USER_ID,
+      timestamp: ts,
+      source: { type: 'whatsapp', account_id: PAGE_ID },
+      event_type: 'bot_message_failed',
+      payload: {
+        type: 'bot_message_failed',
+        error: { tag: 'FB', code, message: 'Re-engagement message' },
+        errors: [{ code, title: 'Re-engagement message' }],
+        watermark: ts,
+        status_at: ts
+      }
+    })
+
+    it('blocks a QOUT user under the WhatsApp error code', () => {
+      const state = getState([referral, echo, text, echo, failed(131047)])
+      state.state.should.equal('BLOCKED')
+      state.error.tag.should.equal('FB')
+      state.error.code.should.equal(131047)
+      state.error.message.should.equal('Re-engagement message')
+      state.error.ts.should.equal(200)
+    })
+
+    it('blocks a participant who is waiting', () => {
+      const wait = { type: 'timeout', value: '2 days' }
+      const state = getState([referral, echo, text, _echo({ wait, ref: 'bar' }), failed(131026)])
+      state.state.should.equal('BLOCKED')
+    })
+
+    it('is a no-op when the user is already BLOCKED, keeping the first error', () => {
+      const log = [referral, echo, text, echo, failed(131047, 200)]
+      const state = getState(log)
+      exec(state, failed(131031, 300)).action.should.equal('NONE')
+      getState([...log, failed(131031, 300)]).error.code.should.equal(131047)
+    })
+
+    it('is a no-op when the user is USER_BLOCKED or in ERROR', () => {
+      const blocked = getState([referral, echo, text, synthetic({ type: 'block_user' })])
+      blocked.state.should.equal('USER_BLOCKED')
+      exec(blocked, failed(131047)).action.should.equal('NONE')
+
+      const errored = getState([referral, echo, text, synthetic({ type: 'machine_report', value: { error: { tag: 'INTERNAL', code: 'FOO' } } })])
+      errored.state.should.equal('ERROR')
+      exec(errored, failed(131047)).action.should.equal('NONE')
+    })
+
+    it('is a no-op when the event carries no error', () => {
+      const state = getState([referral, echo, text, echo])
+      exec(state, { ...failed(131047), payload: { type: 'bot_message_failed' } }).action.should.equal('NONE')
+    })
+
+    it('lets the user out of BLOCKED when they write again', () => {
+      const state = getState([referral, echo, text, echo, failed(131047), { ...text, timestamp: 400 }])
+      state.state.should.not.equal('BLOCKED')
+    })
+  })
+
   it('gets out of a blocked state if an echo follows a bad platform response', () => {
 
     const pr = { ...syntheticPR, payload: { response: { error: { code: 2022 } } } }
@@ -1084,44 +1349,13 @@ describe('getState', () => {
       should.not.exist(state.retries)
     })
 
-    it('clears wait when entering ERROR from WAIT_EXTERNAL_EVENT', () => {
-      const wait = { type: 'timeout', value: '2 days' }
-      const report = synthetic({ type: 'machine_report', value: { error: { tag: 'INTERNAL', code: 'FOO' } } })
-      const log = [referral, echo, text, _echo({ wait, ref: 'bar' }), report]
-      const state = getState(log)
-      state.state.should.equal('ERROR')
-      should.not.exist(state.wait)
-      should.not.exist(state.waitStart)
-      state.error.code.should.equal('FOO')
-    })
-
-    it('clears wait when entering BLOCKED from WAIT_EXTERNAL_EVENT', () => {
-      const wait = { type: 'timeout', value: '2 days' }
-      const fbReport = synthetic({ type: 'machine_report', value: { error: { tag: 'FB', code: 200, message: 'foo' } } })
-      const log = [referral, echo, text, _echo({ wait, ref: 'bar' }), fbReport]
-      const state = getState(log)
-      state.state.should.equal('BLOCKED')
-      should.not.exist(state.wait)
-      should.not.exist(state.waitStart)
-    })
-
-    it('clears error, wait, and retries on END', () => {
+    it('clears error and retries on END', () => {
       const report = synthetic({ type: 'machine_report', value: { error: { tag: 'INTERNAL', code: 'FOO' } } })
       const log = [referral, echo, text, report, tyEcho]
       const state = getState(log)
       state.state.should.equal('END')
       should.not.exist(state.error)
-      should.not.exist(state.wait)
       should.not.exist(state.retries)
-    })
-
-    it('clears wait and waitStart when user responds while waiting', () => {
-      const wait = { type: 'timeout', value: '2 days' }
-      const log = [referral, echo, delivery, text, _echo({ wait, ref: 'bar' }), text]
-      const state = getState(log)
-      state.state.should.equal('RESPONDING')
-      should.not.exist(state.wait)
-      should.not.exist(state.waitStart)
     })
   })
 })
@@ -1169,7 +1403,7 @@ describe('Machine', () => {
   })
 
 
-  it('Invalidates answers to short_text when a previous postback is sent', () => {
+  it('Re-asks the current question when a postback from a previous question is sent', () => {
     const form = {
       logic: [],
       fields: [{ type: 'legal', title: 'foo', ref: 'foo' },
@@ -1178,8 +1412,41 @@ describe('Machine', () => {
     }
 
     const log = [referral, echo, multipleChoice, _echo('bar'), multipleChoice]
-    const actions = getMessage(log, form, user)
-    actions.messages[0].metadata.repeat.should.be.true
+    getState(log).qa.should.deep.equal([['foo', true]])
+
+    const sent = getMessage(log, form, user).messages
+    sent.length.should.equal(2)
+    sent[0].text.should.equal(staleTapMessage({}))
+    sent[0].metadata.should.deep.equal({ repeat: true, ref: 'bar' })
+    sent[1].metadata.ref.should.equal('bar')
+  })
+
+  it('Sends the form\'s own stale-tap message when it sets one', () => {
+    const form = {
+      logic: [],
+      custom_messages: { 'block.multipleChoice.hint': 'Esa respuesta era para otra pregunta.' },
+      fields: [{ type: 'legal', title: 'foo', ref: 'foo' },
+      { type: 'short_text', title: 'bar', ref: 'bar' }]
+    }
+
+    const log = [referral, echo, multipleChoice, _echo('bar'), multipleChoice]
+    getMessage(log, form, user).messages[0].text.should.equal('Esa respuesta era para otra pregunta.')
+  })
+
+  it('Records a tap only when its ref is the current question, or it carries none', () => {
+    const state = getState([referral, echo])
+    state.state.should.equal('QOUT')
+    for (const base of [qr, multipleChoice]) {
+      const tap = ref => ({ ...base, payload: { ...base.payload, source_message_id: ref } })
+      exec(state, tap(state.question)).responseValue.should.equal(base.payload.value)
+      exec(state, tap('')).responseValue.should.equal(base.payload.value)
+
+      const stale = exec(state, tap('an_earlier_question'))
+      stale.action.should.equal('RESPOND')
+      stale.validation.should.deep.equal({ valid: false, messageKey: 'block.multipleChoice.hint' })
+      should.not.exist(stale.responseValue)
+      getState([referral, echo, tap('an_earlier_question')]).qa.should.deep.equal(state.qa)
+    }
   })
 
 
@@ -2766,6 +3033,20 @@ describe('Handoff functionality', () => {
     actions.handoff.userid.should.equal('1989430067808669')
   })
 
+  it('should not create handoff when no handoff metadata exists', () => {
+    const form = {
+      logic: [],
+      fields: [
+        { type: 'statement', title: 'foo', ref: 'foo' }
+      ]
+    }
+
+    const log = [referral, _echo('foo')]
+    const actions = getMessage(log, form, user, { id: '1855355231229529' })
+
+    should.not.exist(actions.handoff)
+  })
+
   it('should throw for unsupported handoff mode', () => {
     const form = {
       logic: [],
@@ -3431,13 +3712,15 @@ describe('a form-less entry event must not re-enter a live conversation', () => 
     categorizeEvent(event).should.equal('REFERRAL')
   })
 
-  it('leaves the live conversation byte-for-byte untouched', () => {
+  // The tap is still the respondent's act, so lastInbound moves; nothing else does.
+  it('leaves the live conversation untouched but for lastInbound', () => {
+    const tap = parseEvent(getStartedPostback)
     const before = getState(liveLog)
-    const after = getState([...liveLog, parseEvent(getStartedPostback)])
+    const after = getState([...liveLog, tap])
 
     before.state.should.equal('QOUT')
     before.forms.should.eql(['mnchweeklanguage'])
-    after.should.eql(before)
+    after.should.eql({ ...before, lastInbound: tap.timestamp })
   })
 
   it('does not append FALLBACK_FORM and does not wipe the targeting metadata', () => {
@@ -3475,8 +3758,9 @@ describe('a form-less entry event must not re-enter a live conversation', () => 
     const ended = getState([parseEvent(adReferral), tyEcho])
     ended.state.should.equal('END')
 
-    const after = getState([parseEvent(adReferral), tyEcho, parseEvent(getStartedPostback)])
-    after.should.eql(ended)
+    const tap = parseEvent(getStartedPostback)
+    const after = getState([parseEvent(adReferral), tyEcho, tap])
+    after.should.eql({ ...ended, lastInbound: tap.timestamp })
   })
 
   it('refuses a referral whose ref carries no form pair', () => {
@@ -4142,5 +4426,302 @@ describe('md.ad_id — ad attribution identity captured from the referral', () =
     const state = getState([rawCtwaAdArrival, rawReply].map(parseEvent))
 
     state.md.ad_id.should.equal('120226305854810726')
+  })
+})
+
+
+describe('a participant message during a timeout wait', () => {
+  const user = { id: USER_ID }
+  const DAY = 1000 * 60 * 60 * 24
+  const T0 = 1000 // the wait question's echo: when the wait starts
+  const T1 = 2000 // the participant writes
+  const T2 = 3000 // the bot's replies to that message are echoed
+
+  const form = {
+    logic: [],
+    fields: [
+      { type: 'short_text', title: 'q1', ref: 'q1' },
+      { type: 'statement', title: 'Thank you, we will be in touch', ref: 'thanks', properties: { description: 'type: wait\nresponseMessage: Stay tuned!\nwait:\n  type: timeout\n  value: 2 months' } },
+      { type: 'short_text', title: 'q2', ref: 'q2' }
+    ]
+  }
+
+  // Echo back, one millisecond apart from `ts`, whatever the bot sends in reply to the log's last event.
+  const echoesOf = (log, ts) => getMessage(log, form, user).messages
+    .map((m, i) => ({ ...echo, timestamp: ts + i, payload: { ...echo.payload, text: m.text, metadata: m.metadata } }))
+
+  const timeout = value => synthetic({ type: 'timeout', value }, { timestamp: value + 61 * DAY })
+
+  const at = (event, timestamp) => ({ ...event, timestamp })
+  // Built lazily so a broken fixture fails its test rather than the whole file.
+  const reply = (log, event, ts) => [...log, event, ...echoesOf([...log, event], ts)]
+  const waiting = () => reply(reply([], at(referral, 1), 2), at(text, 3), T0)
+
+  const messages = {
+    text: at(text, T1),
+    'media (a sticker)': at(sticker, T1),
+    'quick reply': at(qr, T1),
+    postback: at(multipleChoice, T1)
+  }
+
+  it('starts the wait at the echo of the wait question', () => {
+    const state = getState(waiting())
+    state.state.should.equal('WAIT_EXTERNAL_EVENT')
+    state.waitStart.should.equal(T0)
+  })
+
+  for (const [name, event] of Object.entries(messages)) {
+    describe(`a ${name}`, () => {
+      const log = () => [...waiting(), event]
+      const afterEchoes = () => reply(waiting(), event, T2)
+
+      // A tap carries the ref of the question whose button it was, never the
+      // wait's, so it is answered as a stale tap rather than with the nudge.
+      const isTap = event === messages['quick reply'] || event === messages.postback
+      const answer = isTap ? staleTapMessage({}) : 'Stay tuned!'
+
+      it(`is answered with "${answer}", then the wait question again`, () => {
+        const sent = getMessage(log(), form, user).messages
+        sent.length.should.equal(2)
+        sent[0].text.should.equal(answer)
+        sent[0].metadata.should.deep.equal({ repeat: true, ref: 'thanks' })
+        sent[1].metadata.ref.should.equal('thanks')
+        sent[1].metadata.isRepeat.should.be.true
+      })
+
+      it('leaves the participant in the same wait, still started at T0', () => {
+        const state = getState(afterEchoes())
+        state.state.should.equal('WAIT_EXTERNAL_EVENT')
+        state.question.should.equal('thanks')
+        state.wait.should.deep.equal({ type: 'timeout', value: '2 months' })
+        state.waitStart.should.equal(T0)
+      })
+
+      it('is released by the timeout dean fires for T0, which sends the next question', () => {
+        const done = [...afterEchoes(), timeout(T0)]
+        getState(done).state.should.equal('RESPONDING')
+        getMessage(done, form, user).messages[0].metadata.ref.should.equal('q2')
+      })
+
+      it('is not released by a timeout keyed to the echo time', () => {
+        const state = getState([...afterEchoes(), timeout(T2 + 1)])
+        state.state.should.equal('WAIT_EXTERNAL_EVENT')
+        state.waitStart.should.equal(T0)
+      })
+    })
+  }
+
+  it('keeps T0 across several messages during the same wait', () => {
+    let log = waiting()
+    for (const [i, event] of Object.values(messages).entries()) {
+      const ts = T1 + i * 10 * DAY
+      log = reply(log, at(event, ts), ts + 1)
+    }
+    getState(log).waitStart.should.equal(T0)
+  })
+})
+
+
+// A message rendered for the first time publishes the payment it carries: a
+// stitch into a form whose first field is a payment is the path besides RESPOND.
+// A redo re-renders a message whose payment was already published, so it must
+// not publish it again.
+describe('act() publishes the payment a rendered message carries', () => {
+  // A WhatsApp stitch into a payment form, its echo, and the participant tapping OK.
+  const stitchEcho = {
+    source: 'whatsapp',
+    account_id: '1203867182815254',
+    platform: 'whatsapp',
+    phone_number_id: '1203867182815254',
+    from: '15419799714',
+    type: 'bot_echo',
+    metadata: {
+      ref: 'to_pay_1',
+      type: 'stitch',
+      stitch: {
+        form: 'lacbopay1es',
+        metadata: {
+          phone: '+59171234567'
+        }
+      }
+    },
+    timestamp: 1788566535365
+  }
+  const gateEcho = {
+    source: 'whatsapp',
+    account_id: '1203867182815254',
+    platform: 'whatsapp',
+    phone_number_id: '1203867182815254',
+    from: '15419799714',
+    type: 'bot_echo',
+    metadata: {
+      ref: 'pay_1_ready'
+    },
+    timestamp: 1788566898000
+  }
+  const tap = {
+    from: '15419799714',
+    from_user_id: 'US.1664653981761554',
+    id: 'wamid.TAPGATE',
+    timestamp: 1788566900000,
+    text: {
+      body: 'OK'
+    },
+    type: 'text',
+    source: 'whatsapp',
+    platform: 'whatsapp',
+    phone_number_id: '1203867182815254',
+    account_id: '1203867182815254'
+  }
+
+  const PAYMENT_MD = JSON.stringify({
+    type: 'wait',
+    wait: { type: 'external', value: { type: 'payment:dingconnect', id: 'p1' } },
+    payment: {
+      provider: 'dingconnect',
+      key: 'DINGCONNECT_API_KEY',
+      details: { id: 'p1', account_number: '+59171234567', amount: 5 }
+    }
+  })
+
+  const sendField = {
+    id: 'f1', ref: 'p1_send', type: 'statement', title: 'Sending…',
+    properties: { description: PAYMENT_MD }
+  }
+  const gateField = {
+    id: 'g1', ref: 'pay_1_ready', type: 'multiple_choice',
+    title: 'We are ready to send your payment.',
+    properties: { choices: [{ ref: 'OK', label: 'OK' }] }
+  }
+
+  const ctxFor = fields => ({
+    form: { id: 'PAYFORM', title: 'pay', fields, thankyou_screens: [] },
+    user: { id: 'U1' }, page: { id: 'P1' },
+    timestamp: 1788566896445, platform: 'whatsapp'
+  })
+
+  // End of the previous part, about to receive the stitch echo into the pay form.
+  const priorState = () => ({
+    state: 'RESPONDING', question: 'q22_phone', qa: [], forms: ['lacbo1es'],
+    md: { form: 'lacbo1es', phone: '+59171234567' }
+  })
+
+  const redo = {
+    event_id: 'evt_redo', user_id: '15419799714', timestamp: 1788567000000,
+    source: { type: 'synthetic' }, event_type: 'synthetic_redo', payload: null
+  }
+
+  it('a stitch resolves to SWITCH_FORM', () => {
+    exec(priorState(), parseEvent(stitchEcho)).action.should.equal('SWITCH_FORM')
+  })
+
+  it('publishes the payment when the payment field is first in the stitched-into form', () => {
+    const state = priorState()
+    const output = exec(state, parseEvent(stitchEcho))
+    const result = act(ctxFor([sendField]), state, output)
+
+    result.messages.should.have.length(1)
+    should.exist(result.payment)
+    result.payment.provider.should.equal('dingconnect')
+    result.payment.details.id.should.equal('p1')
+    result.payment.userid.should.equal('U1')
+    result.payment.pageid.should.equal('P1')
+    result.payment.platform.should.equal('whatsapp')
+  })
+
+  it('publishes the payment once, from the RESPOND, when an acknowledged statement comes first', () => {
+    const fields = [gateField, sendField]
+    const ctx = ctxFor(fields)
+    let state = priorState()
+
+    const o1 = exec(state, parseEvent(stitchEcho))
+    const r1 = act(ctx, state, o1)
+    state = apply(state, o1)
+    o1.action.should.equal('SWITCH_FORM')
+    should.not.exist(r1.payment)
+
+    const o2 = exec(state, parseEvent(gateEcho))
+    state = apply(state, o2)
+    state.state.should.equal('QOUT')
+    state.question.should.equal('pay_1_ready')
+
+    const o3 = exec(state, parseEvent(tap))
+    const r3 = act(ctx, state, o3)
+    o3.action.should.equal('RESPOND')
+    should.exist(r3.payment)
+    r3.payment.provider.should.equal('dingconnect')
+    r3.payment.details.id.should.equal('p1')
+  })
+
+  it('does not publish the payment again when a redo regenerates the payment message', () => {
+    const ctx = ctxFor([gateField, sendField])
+    const state = [stitchEcho, gateEcho, tap]
+      .map(parseEvent)
+      .reduce((s, e) => apply(s, exec(s, e)), priorState())
+
+    const output = exec(state, parseEvent(redo))
+    const result = act(ctx, state, output)
+
+    output.action.should.equal('RESPOND_AGAIN')
+    result.messages.map(m => m.metadata && m.metadata.ref).should.include('p1_send')
+    should.not.exist(result.payment)
+  })
+})
+
+describe('act() takes conversation identity from the event, not the side-effect data', () => {
+  const ctxFor = fields => ({
+    form: { id: 'PAYFORM', title: 'pay', fields, thankyou_screens: [] },
+    user: { id: 'U1' }, page: { id: 'P1' },
+    timestamp: 1788566896445, platform: 'whatsapp'
+  })
+
+  const payField = payment => ({
+    id: 'f1', ref: 'pay', type: 'statement', title: 'Sending…',
+    properties: { description: JSON.stringify({ payment }) }
+  })
+
+  const authored = {
+    provider: 'reloadly',
+    key: 'RELOADLY',
+    details: { number: '+15555550100', amount: 5 },
+    userid: 'OTHER_USER',
+    pageid: 'OTHER_PAGE',
+    timestamp: 1,
+    platform: 'messenger'
+  }
+
+  const state = { state: 'RESPONDING', question: 'pay', qa: [], forms: ['PAYFORM'], md: {} }
+
+  it('MAKE_PAYMENT ignores userid, pageid, timestamp and platform in the payment block', () => {
+    const { payment } = act(ctxFor([payField(authored)]), state, { action: 'MAKE_PAYMENT', question: 'pay' })
+
+    payment.userid.should.equal('U1')
+    payment.pageid.should.equal('P1')
+    payment.timestamp.should.equal(1788566896445)
+    payment.platform.should.equal('whatsapp')
+    payment.provider.should.equal('reloadly')
+    payment.key.should.equal('RELOADLY')
+    payment.details.should.eql({ number: '+15555550100', amount: 5 })
+  })
+
+  it('a payment carried by a rendered message ignores them too', () => {
+    const ctx = ctxFor([payField(authored)])
+    const { payment } = act(ctx, { ...state, question: null }, { action: 'RESPOND', question: 'pay' })
+
+    should.exist(payment)
+    payment.userid.should.equal('U1')
+    payment.pageid.should.equal('P1')
+    payment.timestamp.should.equal(1788566896445)
+    payment.platform.should.equal('whatsapp')
+  })
+
+  it('HANDOFF ignores userid, pageid and timestamp in the handoff data', () => {
+    const handoff = { mode: 'wait', userid: 'OTHER_USER', pageid: 'OTHER_PAGE', timestamp: 1 }
+    const result = act(ctxFor([]), state, { action: 'HANDOFF', handoff })
+
+    result.handoff.userid.should.equal('U1')
+    result.handoff.pageid.should.equal('P1')
+    result.handoff.timestamp.should.equal(1788566896445)
+    result.handoff.mode.should.equal('wait')
   })
 })

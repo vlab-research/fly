@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v4"
 	"github.com/labstack/echo/v4"
 	"github.com/vlab-research/exodus/db"
+	"github.com/vlab-research/exodus/platform"
 	"github.com/vlab-research/exodus/query"
 	"github.com/vlab-research/exodus/types"
 )
@@ -93,7 +96,7 @@ func (s *Server) GetBail(c echo.Context) error {
 
 	dbBail, err := s.db.GetBailByID(ctx, bailID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, db.ErrBailNotFound) {
 			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
 		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
@@ -149,6 +152,22 @@ func (s *Server) CreateBail(c echo.Context) error {
 	if err := req.Definition.Validate(); err != nil {
 		return respondError(c, http.StatusBadRequest, "invalid_definition", err.Error())
 	}
+	if err := checkRecurringUserList(&req.Definition); err != nil {
+		return respondError(c, http.StatusBadRequest, "invalid_definition", err.Error())
+	}
+
+	ctx, cancel := parseTimeout(c.Request().Context())
+	defer cancel()
+
+	if req.Definition.Type == "user_list" {
+		problem, err := s.checkUserListAccounts(ctx, req.Definition.UserList, userID)
+		if err != nil {
+			return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+		}
+		if problem != "" {
+			return respondError(c, http.StatusBadRequest, "invalid_pageids", problem)
+		}
+	}
 
 	definitionJSON, err := json.Marshal(req.Definition)
 	if err != nil {
@@ -171,9 +190,6 @@ func (s *Server) CreateBail(c echo.Context) error {
 		Definition:      definitionJSON,
 		DestinationForm: destForm,
 	}
-
-	ctx, cancel := parseTimeout(c.Request().Context())
-	defer cancel()
 
 	if err := s.db.CreateBail(ctx, dbBail); err != nil {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
@@ -215,7 +231,7 @@ func (s *Server) UpdateBail(c echo.Context) error {
 
 	dbBail, err := s.db.GetBailByID(ctx, bailID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, db.ErrBailNotFound) {
 			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
 		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
@@ -240,6 +256,19 @@ func (s *Server) UpdateBail(c echo.Context) error {
 		if err := req.Definition.Validate(); err != nil {
 			return respondError(c, http.StatusBadRequest, "invalid_definition", err.Error())
 		}
+		if err := checkRecurringUserList(req.Definition); err != nil {
+			return respondError(c, http.StatusBadRequest, "invalid_definition", err.Error())
+		}
+
+		if req.Definition.Type == "user_list" {
+			problem, err := s.checkUserListAccounts(ctx, req.Definition.UserList, userID)
+			if err != nil {
+				return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+			}
+			if problem != "" {
+				return respondError(c, http.StatusBadRequest, "invalid_pageids", problem)
+			}
+		}
 
 		definitionJSON, err := json.Marshal(req.Definition)
 		if err != nil {
@@ -259,6 +288,9 @@ func (s *Server) UpdateBail(c echo.Context) error {
 	}
 
 	if err := s.db.UpdateBail(ctx, dbBail); err != nil {
+		if errors.Is(err, db.ErrBailNotFound) {
+			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
+		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
@@ -306,7 +338,7 @@ func (s *Server) DeleteBail(c echo.Context) error {
 
 	dbBail, err := s.db.GetBailByID(ctx, bailID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, db.ErrBailNotFound) {
 			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
 		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
@@ -318,6 +350,9 @@ func (s *Server) DeleteBail(c echo.Context) error {
 	}
 
 	if err := s.db.DeleteBail(ctx, bailID); err != nil {
+		if errors.Is(err, db.ErrBailNotFound) {
+			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
+		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
@@ -344,7 +379,7 @@ func (s *Server) GetBailEvents(c echo.Context) error {
 
 	dbBail, err := s.db.GetBailByID(ctx, bailID)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, db.ErrBailNotFound) {
 			return respondError(c, http.StatusNotFound, "bail_not_found", "Bail not found")
 		}
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
@@ -415,7 +450,7 @@ func (s *Server) GetUserEvents(c echo.Context) error {
 // POST /users/:userId/bails/preview
 func (s *Server) PreviewBail(c echo.Context) error {
 	userIDStr := c.Param("userId")
-	_, err := uuid.Parse(userIDStr)
+	userID, err := uuid.Parse(userIDStr)
 	if err != nil {
 		return respondError(c, http.StatusBadRequest, "invalid_user_id", "User ID must be a valid UUID")
 	}
@@ -429,8 +464,23 @@ func (s *Server) PreviewBail(c echo.Context) error {
 		return respondError(c, http.StatusBadRequest, "invalid_definition", err.Error())
 	}
 
-	// For user_list bails, skip query building and return the user list directly
-	if req.Definition.Type == "user_list" && req.Definition.UserList != nil {
+	ctx, cancel := parseTimeout(c.Request().Context())
+	defer cancel()
+
+	isUserList := req.Definition.Type == "user_list" && req.Definition.UserList != nil
+	if isUserList {
+		problem, err := s.checkUserListAccounts(ctx, req.Definition.UserList, userID)
+		if err != nil {
+			return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+		}
+		if problem != "" {
+			return respondError(c, http.StatusBadRequest, "invalid_pageids", problem)
+		}
+	}
+
+	// A user list without conditions moves everyone on it, so the list is the preview.
+	if isUserList && req.Definition.Conditions == nil {
+
 		users := make([]UserPreview, len(req.Definition.UserList.Users))
 		for i, entry := range req.Definition.UserList.Users {
 			users[i] = UserPreview{
@@ -444,13 +494,16 @@ func (s *Server) PreviewBail(c echo.Context) error {
 		})
 	}
 
-	sqlQuery, params, err := query.BuildQuery(&req.Definition)
+	var sqlQuery string
+	var params []interface{}
+	if isUserList {
+		sqlQuery, params, err = query.BuildQueryForUsers(&req.Definition, userID, req.Definition.UserList.Users)
+	} else {
+		sqlQuery, params, err = query.BuildQuery(&req.Definition, userID)
+	}
 	if err != nil {
 		return respondError(c, http.StatusBadRequest, "query_build_error", err.Error())
 	}
-
-	ctx, cancel := parseTimeout(c.Request().Context())
-	defer cancel()
 
 	results, err := s.db.Query(ctx, sqlQuery, params...)
 	if err != nil {
@@ -479,6 +532,54 @@ func (s *Server) PreviewBail(c echo.Context) error {
 		SQL:    sqlQuery,
 		Params: params,
 	})
+}
+
+// checkRecurringUserList refuses a user_list bail that would move its whole
+// list again on every run. It is enforced on create and update only, not in
+// Validate, so rows saved before the rule still load and run.
+func checkRecurringUserList(def *types.BailDefinition) error {
+	if def.Type != "user_list" || def.Conditions != nil {
+		return nil
+	}
+	timing := def.Execution.Timing
+	if timing != "scheduled" && timing != "immediate" {
+		return nil
+	}
+	return fmt.Errorf("a user_list bail with %s timing needs conditions: without them every run moves "+
+		"everyone on the list again (every day for scheduled, every minute for immediate). "+
+		"Add conditions that stop matching once someone has been moved, or use absolute timing to move the list once", timing)
+}
+
+// checkUserListAccounts reports which of a user_list's accounts the caller has
+// not connected, as a message for the caller, or "" when all of them resolve.
+// The error return is a lookup failure, which is not the caller's fault.
+//
+// Every listed account must resolve at execution time or its participants are
+// skipped, so rejecting the list at save time is the difference between a 400 a
+// researcher can act on and a bail that quietly reaches fewer people than listed.
+func (s *Server) checkUserListAccounts(ctx context.Context, ul *types.UserList, owner uuid.UUID) (string, error) {
+	if ul == nil || len(ul.Users) == 0 {
+		return "", nil
+	}
+
+	pageids := make([]string, len(ul.Users))
+	for i, entry := range ul.Users {
+		pageids[i] = entry.PageID
+	}
+
+	creds, err := s.db.GetMessagingCredentials(ctx, pageids)
+	if err != nil {
+		return "", err
+	}
+
+	unresolved := platform.UnresolvedPageIDs(pageids, creds, owner)
+	if len(unresolved) == 0 {
+		return "", nil
+	}
+
+	return fmt.Sprintf("no messaging account owned by this user for pageids: %s "+
+		"(each pageid must be a connected facebook_page or whatsapp_business account)",
+		strings.Join(unresolved, ", ")), nil
 }
 
 // dbBailToTypesBail converts a db.Bail to types.Bail

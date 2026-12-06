@@ -17,6 +17,8 @@ type Config struct {
 	DbHost              string        `env:"CHATBASE_HOST,required"`
 	DbPort              int           `env:"CHATBASE_PORT,required"`
 	DbUser              string        `env:"CHATBASE_USER,required"`
+	DbPassword          string        `env:"CHATBASE_PASSWORD"`
+	DbSSLMode           string        `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 	DbMaxConns          int           `env:"CHATBASE_MAX_CONNECTIONS,required"`
 	KafkaBrokers        string        `env:"KAFKA_BROKERS,required"`
 	KafkaPollTimeout    time.Duration `env:"KAFKA_POLL_TIMEOUT,required"`

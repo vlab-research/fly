@@ -10,6 +10,7 @@ import {
   Network,
   Wait,
 } from 'testcontainers';
+import { PROVIDER_WEBHOOK_TOKEN_KEY } from './seed-db';
 
 interface KubeEnv {
   name: string;
@@ -54,6 +55,10 @@ export interface Stack {
   redisUrl: string;
   deanImage: string;
   deanEnv: Record<string, string>;
+  s3: StartedTestContainer;
+  s3Url: string;
+  reconcilerImage: string;
+  reconcilerEnv: Record<string, string>;
 }
 
 /**
@@ -118,6 +123,8 @@ export async function startStack(): Promise<Stack> {
   const formcentralImageName = 'formcentral:test';
   const dinersclubImageName = 'dinersclub:test';
   const messageWorkerImageName = 'message-worker:test';
+  // dashboard-server, for its media reconciler script (media-reconcile.ts).
+  const dashboardImageName = 'dashboard-server:test';
 
   await Promise.all([
     GenericContainer.fromDockerfile(path.join(repoRoot, 'hermes')).build(hermesImageName),
@@ -128,6 +135,7 @@ export async function startStack(): Promise<Stack> {
     GenericContainer.fromDockerfile(path.join(repoRoot, 'formcentral')).build(formcentralImageName),
     GenericContainer.fromDockerfile(path.join(repoRoot, 'dinersclub')).build(dinersclubImageName),
     GenericContainer.fromDockerfile(path.join(repoRoot, 'message-worker')).build(messageWorkerImageName),
+    GenericContainer.fromDockerfile(path.join(repoRoot, 'dashboard-server')).build(dashboardImageName),
   ]);
   console.timeEnd('[setup] image builds');
 
@@ -446,17 +454,38 @@ export async function startStack(): Promise<Stack> {
     // and would keep passing if key affinity regressed.
     NUM_WORKERS: '8',
     TOKEN_CACHE_TTL: '300',
-    // Media handle layer (planning/media-abstraction.md §8.5). This DEFAULTS TO
-    // OFF in message-worker/config.go because the feature ships dark in
-    // production. It must be ON here or every media resolution test silently
-    // passes by sending everything by URL — a handle miss is not an error, it is
-    // the designed fallback, so the suite would look green while resolution was
-    // never exercised at all.
-    MEDIA_HANDLE_USE: 'true',
+    // The production defaults, pinned so a default change cannot quietly turn
+    // the by-id tests into by-link ones. Turn is handle-only, so its miss is an
+    // error the Turn media tests drive through ERROR and dean's retry.
+    MEDIA_PROVIDERS: JSON.stringify({
+      meta: { modes: ['handle', 'link'] },
+      turn: { modes: ['handle'], handle_ttl: '30d' },
+      '360dialog': { modes: ['link'], handle_ttl: '30d' }
+    }),
     // Expiry margin. The seeded WhatsApp handle expires 30 days out, so any
     // small margin keeps it usable; pinning it here stops a future default
     // change from quietly turning the by-id tests into by-url tests.
     MEDIA_HANDLE_MARGIN: '1h',
+    // Retry configuration. Every one of these is REQUIRED by
+    // message-worker/config.go -- there are no defaults, so a missing one exits
+    // at startup and this container never logs 'starting message processing'.
+    // If that wait strategy ever times out, read the container's own log first:
+    // LoadConfigFromEnv names every missing variable.
+    //
+    // Deliberately short. Production spans the ~88.6s WhatsApp 131056 cooldown,
+    // which would add minutes per failing send here; the suite is testing that
+    // retries happen, not how long they take.
+    MESSENGER_RETRY_CODES: '1200,551',
+    WHATSAPP_RETRY_CODES: '131056',
+    MAX_RETRY_ATTEMPTS: '3',
+    INITIAL_BACKOFF_MS: '50',
+    MAX_BACKOFF_MS: '200',
+    MAX_RETRY_ELAPSED: '2s',
+    // Turn-connected accounts (credentials.details.provider = 'turn') send to
+    // facebot's POST /v1/messages instead of /{phone_number_id}/messages.
+    TURN_BASE_URL: 'http://facebot:3000',
+    // 360dialog-connected accounts send to facebot's POST /d360/messages.
+    D360_BASE_URL: 'http://facebot:3000/d360',
   };
 
   const messageWorker = await new GenericContainer(messageWorkerImageName)
@@ -474,6 +503,9 @@ export async function startStack(): Promise<Stack> {
   );
   botserverEnv.PORT = '80';
   botserverEnv.KAFKA_BROKERS = 'redpanda:9092';
+  // /turn and /360dialog have no unauthenticated mode: without this key every
+  // request to them is 503.
+  botserverEnv.PROVIDER_WEBHOOK_TOKEN_KEY = PROVIDER_WEBHOOK_TOKEN_KEY;
 
   // Merge in test env for secrets
   const botserverEnvWithSecrets = { ...testEnv, ...botserverEnv };
@@ -495,6 +527,40 @@ export async function startStack(): Promise<Stack> {
     .withExposedPorts(3000)
     .withWaitStrategy(Wait.forListeningPorts())
     .start();
+
+  // Object storage for the media reconciler, which re-uploads an asset's bytes
+  // to the provider. SeaweedFS's S3 gateway: with no identities configured it
+  // accepts any credentials, and its image is pullable without a login.
+  const s3 = await new GenericContainer('chrislusf/seaweedfs:4.56')
+    .withNetwork(network)
+    .withNetworkAliases('s3')
+    // Bind every interface: the default binds only the address seaweed detects
+    // at startup, which other containers on the network could not reach.
+    .withCommand(['server', '-s3', '-s3.port=9000', '-dir=/data', '-ip.bind=0.0.0.0'])
+    .withExposedPorts(9000)
+    .withWaitStrategy(Wait.forListeningPorts())
+    .withStartupTimeout(180000)
+    .start();
+  const s3Url = `http://localhost:${s3.getMappedPort(9000)}`;
+
+  // The reconciler runs one-shot per test (media-reconcile.ts), against this
+  // stack's database, storage and facebot's provider upload mocks.
+  const reconcilerEnv: Record<string, string> = {
+    NODE_ENV: 'production',
+    DB_HOST: 'cockroach',
+    DB_PORT: '26257',
+    DB_USER: 'chatroach',
+    DB_DATABASE: 'chatroach',
+    // config/index.js splits it at load; the reconciler never uses Kafka.
+    KAFKA_BROKERS: 'redpanda:9092',
+    STORAGE_BACKEND: 's3',
+    S3_ENDPOINT: 'http://s3:9000',
+    MEDIA_BUCKET: 'media',
+    FACEBOOK_GRAPH_URL: 'http://facebot:3000',
+    TURN_BASE_URL: 'http://facebot:3000',
+    D360_BASE_URL: 'http://facebot:3000/d360',
+    MEDIA_PROVIDERS: messageWorkerEnv.MEDIA_PROVIDERS,
+  };
 
   // Get facebot mapped port
   const facebotPort = facebot.getMappedPort(3000);
@@ -549,6 +615,10 @@ export async function startStack(): Promise<Stack> {
     redisUrl,
     deanImage: deanImageName,
     deanEnv,
+    s3,
+    s3Url,
+    reconcilerImage: dashboardImageName,
+    reconcilerEnv,
   };
 }
 
@@ -558,6 +628,7 @@ export async function startStack(): Promise<Stack> {
 export async function stopStack(stack: Stack): Promise<void> {
   await Promise.all([
     stack.facebot.stop(),
+    stack.s3.stop(),
     stack.botserver.stop(),
     stack.formcentral.stop(),
     stack.dinersclub.stop(),

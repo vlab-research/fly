@@ -33,7 +33,7 @@ statefulset:
   drivesPerNode: 1
 
 # Two buckets, deliberately separate rather than two prefixes in one:
-#   fly/staging — respondent data, transient, 3-day lifecycle rule applied by
+#   fly/staging — respondent data, transient, 2-day lifecycle rule applied by
 #                 the exporter itself (documentation/exports-storage.md)
 #   media       — researcher-uploaded assets, permanent, NO lifecycle rule
 # Different posture, different blast radius (§4.3).

@@ -123,7 +123,7 @@ and why the design choices below are stricter than linksniffer's.
 ## Conversation identity
 
 moviehouse is a **producer of `chat-events`** — the seventh service that POSTs to
-hermes' `/synthetic` endpoint — and it is bound by the same contract as the other
+hermes' `/video-events` endpoint — and it is bound by the same contract as the other
 six: every event must carry the conversation triple `(platform, account_id,
 user_id)`. See `../documentation/event-envelope.md`.
 
@@ -249,6 +249,27 @@ where the page displays browser/forbidden errors (`2071010`, `2071011`) if
 opened outside a Messenger conversation. In the default direct mode the PSID
 comes from the URL, so any browser can open the link.
 
+### Reloading the page
+
+`script.js` removes the query string from the address bar once it has read it,
+so the participant id (the phone number, on WhatsApp) stays out of the browser's
+history and out of any link copied from the address bar. A reload therefore
+arrives with no params. To survive it, the params are saved in `sessionStorage`
+(key `moviehouse:params`) whenever the URL names a video, and a load whose URL
+names no video runs on the saved copy (`chooseParams` in `identity.js`). A URL
+that names a video always wins, so a second video opened in the same tab plays
+that video, not the first.
+
+`sessionStorage` lasts as long as the tab. A reload or a restored tab works; the
+bare URL opened in a new tab or another browser (e.g. "Open in browser" from an
+in-app browser) still fails with "Missing Parameters". If storage is unavailable
+the page logs `[MOVIEHOUSE_STORAGE_UNAVAILABLE]` and works on first load only.
+
+A reload sends events as a second viewing would: a new `play` when the
+participant presses play, then heartbeats from wherever playback is. Once a
+`wait` has resolved, later events are only appended to `externalEvents`
+(`replybot/lib/typewheels/machine.js` `_handleExternalEvent`).
+
 ## Hosts
 
 moviehouse deploys from Netlify, not the cluster. Replybot owns the URL end to end,
@@ -318,7 +339,7 @@ zero dependencies:
 
 ```bash
 cd moviehouse
-npm test          # node --test src/
+npm test          # node --test 'src/*.test.js'
 ```
 
 19 tests, covering `account_id` preferred over `pageId`, whitespace-only params
@@ -370,7 +391,7 @@ Replybot owns the URL end to end, so moviehouse's production address is declared
 replybot's config, not in this directory:
 
 - **Cluster side** — `devops/values/production.yaml`: `replybot.env.MOVIEHOUSE_URL = "https://virtuallab-videos.netlify.app"` (and staging equivalent)
-- **Netlify side** — `moviehouse/netlify.toml`: `SERVER_URL` (mustache-substituted into `src/script.js`), which posts to hermes at `https://fly-botserver.vlab.digital/synthetic`
+- **Netlify side** — `moviehouse/netlify.toml`: `SERVER_URL` (mustache-substituted into `src/script.js`), which posts to hermes at `https://fly-botserver.vlab.digital/video-events`
 
 Moviehouse's own `SERVER_URL` and replybot's `MOVIEHOUSE_URL` are independent config
 values in independent files in independent systems. Both have to be correct for the
@@ -384,13 +405,14 @@ guaranteed. **This is safe**: replybot stamps the canonical `vlab_*` params alon
 their legacy aliases (`userId`, `pageId`), so moviehouse always finds the right values
 regardless of deploy order.
 
-**`SYNTHETIC_REQUIRE_CONVERSATION` must stay off until surveys are migrated.**
-Turning it on earlier 400s every moviehouse event and kills video tracking outright.
-That gate is what unblocks the migration — see `../documentation/event-envelope.md`.
+**`SYNTHETIC_REQUIRE_CONVERSATION` is on** (both environments, 2026-12-03). moviehouse
+always sends a platform — the URL's, or the assumed `messenger` — so only a URL with no
+account id, or an unrecognised platform value, loses its events (hermes 400s them with
+`[NO_CONVERSATION]`). See `../documentation/event-envelope.md`.
 
 ## See also
 
-- `../documentation/event-envelope.md` — the `/synthetic` contract and the producer set
+- `../documentation/event-envelope.md` — the `chat-events` envelope contract and the producer set
 - `../documentation/questions.md` § "Videos (Moviehouse)" — how a researcher authors one
 - `../linksniffer/README.md` — the other first-party page replybot stamps, and where its choices differ
 - `../planning/moviehouse-conversation-identity.md` — why the platform is omitted rather than assumed

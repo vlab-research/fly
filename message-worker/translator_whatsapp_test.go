@@ -3,8 +3,10 @@ package messageworker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/vlab-research/fly/message-worker/types"
 )
@@ -320,7 +322,33 @@ func TestTranslateToWhatsApp(t *testing.T) {
 			want: types.WhatsAppMessage{
 				Type: "document",
 				Document: &types.WhatsAppMedia{
-					Link: "https://example.com/document.pdf",
+					Link:     "https://example.com/document.pdf",
+					Filename: "document.pdf",
+				},
+			},
+			wantErr: false,
+		},
+		{
+			// Without filename WhatsApp shows the document as "untitled".
+			name: "document from the media library carries its uploaded name",
+			cmd: types.SendMessageCommand{
+				CommandID:      "cmd_11",
+				ConversationID: "conv_1",
+				UserID:         "user_1",
+				Platform:       types.PlatformWhatsApp,
+				Message: types.MessageContent{
+					Type:      types.MessageTypeMedia,
+					MediaType: mediaTypePtr(types.MediaTypeFile),
+					MediaURL:  stringPtr("https://media.vlab.digital/a/e8dffa13-4560-428c-8751-71d2ff0d36bd/Informed%20Consent.pdf"),
+					Caption:   stringPtr("Consent form"),
+				},
+			},
+			want: types.WhatsAppMessage{
+				Type: "document",
+				Document: &types.WhatsAppMedia{
+					Link:     "https://media.vlab.digital/a/e8dffa13-4560-428c-8751-71d2ff0d36bd/Informed%20Consent.pdf",
+					Caption:  "Consent form",
+					Filename: "Informed Consent.pdf",
 				},
 			},
 			wantErr: false,
@@ -476,4 +504,238 @@ func TestTranslateToWhatsAppWebview(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTranslateWhatsAppListDescriptions covers the list row description, which
+// carries the full option text on WhatsApp.
+//
+// It is separate from TestTranslateToWhatsApp because the cases assert on the
+// description specifically: on Messenger a bare "A" quick reply sits beside a
+// visible question body, but on WhatsApp the choice list opens OVER the
+// conversation, so a row that says only "A" leaves the respondent nothing to
+// choose on. These assert that the text is recovered from the body, clipped at
+// a word boundary, and suppressed when it would merely repeat the title.
+func TestTranslateWhatsAppListDescriptions(t *testing.T) {
+	listCmd := func(questionText string, opts []types.Option) types.SendMessageCommand {
+		return types.SendMessageCommand{
+			CommandID:      "cmd_desc",
+			ConversationID: "conv_1",
+			UserID:         "user_1",
+			Platform:       types.PlatformWhatsApp,
+			Message: types.MessageContent{
+				Type:         types.MessageTypeQuestion,
+				QuestionText: stringPtr(questionText),
+				Options:      opts,
+			},
+		}
+	}
+	coded := []types.Option{
+		{Value: json.RawMessage(`"A"`), Label: "A"},
+		{Value: json.RawMessage(`"B"`), Label: "B"},
+		{Value: json.RawMessage(`"C"`), Label: "C"},
+		{Value: json.RawMessage(`"D"`), Label: "D"},
+	}
+
+	tests := []struct {
+		name     string
+		cmd      types.SendMessageCommand
+		wantDesc []string
+	}{
+		{
+			// The real shape upload-typeform produces: bare codes as labels,
+			// full option text appended to the title.
+			name: "recovers option text from the labelled question body",
+			cmd: listCmd("Where did you get food from outside the home?\n\n"+
+				"A. Cafe or bakery\nB. Fast food\nC. Street vendor\nD. Canteen", coded),
+			wantDesc: []string{"Cafe or bakery", "Fast food", "Street vendor", "Canteen"},
+		},
+		{
+			// 79 chars: clipped at a word boundary with an ellipsis, never
+			// mid-word, and the result stays inside the 72-char cap.
+			name: "clips an over-long description at a word boundary",
+			cmd: listCmd("Where?\n\nA. Restaurant / sit-down restaurant / workplace, "+
+				"school or institutional cafeteria\nB. Cafe\nC. Stall\nD. Home", coded),
+			wantDesc: []string{
+				"Restaurant / sit-down restaurant / workplace, school or institutional…",
+				"Cafe", "Stall", "Home",
+			},
+		},
+		{
+			// An unlabelled question already carries its text in the label, so a
+			// description would render the same string twice.
+			name: "omits descriptions for an unlabelled question",
+			cmd: listCmd("What is your gender?", []types.Option{
+				{Value: json.RawMessage(`"Male"`), Label: "Male"},
+				{Value: json.RawMessage(`"Female"`), Label: "Female"},
+				{Value: json.RawMessage(`"Other"`), Label: "Other"},
+				{Value: json.RawMessage(`"Prefer not to say"`), Label: "Prefer not to say"},
+			}),
+			wantDesc: []string{"", "", "", ""},
+		},
+		{
+			// Option codes run past one digit, so "10" has to parse as a code
+			// rather than being dropped from the map.
+			name: "recovers the text of a two-digit option code",
+			cmd: listCmd("Which party do you feel closest to?\n\n"+
+				"1. One\n2. Two\n3. Three\n4. Four\n5. Five\n6. Six\n7. Seven\n"+
+				"8. Eight\n9. Nine\n10. Prefer not to say",
+				func() []types.Option {
+					opts := make([]types.Option, 10)
+					for i := range opts {
+						code := fmt.Sprint(i + 1)
+						opts[i] = types.Option{Value: json.RawMessage(`"` + code + `"`), Label: code}
+					}
+					return opts
+				}()),
+			wantDesc: []string{"One", "Two", "Three", "Four", "Five", "Six", "Seven",
+				"Eight", "Nine", "Prefer not to say"},
+		},
+		{
+			// An explicit description from the form wins over the derived one.
+			name: "prefers an explicit description",
+			cmd: listCmd("Where?\n\nA. Cafe\nB. Fast food\nC. Stall\nD. Canteen",
+				[]types.Option{
+					{Value: json.RawMessage(`"A"`), Label: "A", Description: stringPtr("Authored")},
+					{Value: json.RawMessage(`"B"`), Label: "B"},
+					{Value: json.RawMessage(`"C"`), Label: "C"},
+					{Value: json.RawMessage(`"D"`), Label: "D"},
+				}),
+			wantDesc: []string{"Authored", "Fast food", "Stall", "Canteen"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := TranslateToWhatsApp(tt.cmd)
+			if err != nil {
+				t.Fatalf("TranslateToWhatsApp() error = %v", err)
+			}
+			rows := got.Interactive.Action.Sections[0].Rows
+			if len(rows) != len(tt.wantDesc) {
+				t.Fatalf("got %d rows, want %d", len(rows), len(tt.wantDesc))
+			}
+			for i, want := range tt.wantDesc {
+				if rows[i].Description != want {
+					t.Errorf("row %d description = %q, want %q", i, rows[i].Description, want)
+				}
+				if n := utf8.RuneCountInString(rows[i].Description); n > types.WhatsAppRowDescriptionMaxChars {
+					t.Errorf("row %d description is %d chars, over the %d cap",
+						i, n, types.WhatsAppRowDescriptionMaxChars)
+				}
+			}
+		})
+	}
+}
+
+// TestTranslateWhatsAppListButton covers the label on the button that opens the
+// choice sheet. It is respondent-facing, so a Spanish survey showing "Choose"
+// reads as an untranslated survey; the string comes from the form's Messages
+// (label.button.list) via replybot, carried here as metadata.
+func TestTranslateWhatsAppListButton(t *testing.T) {
+	cmd := func(metadata string) types.SendMessageCommand {
+		c := types.SendMessageCommand{
+			CommandID:      "cmd_btn",
+			ConversationID: "conv_1",
+			UserID:         "user_1",
+			Platform:       types.PlatformWhatsApp,
+			Message: types.MessageContent{
+				Type:         types.MessageTypeQuestion,
+				QuestionText: stringPtr("¿Dónde conseguiste comida?\n\nA. Cafetería\nB. Puesto\nC. Casa\nD. Otro"),
+				Options: []types.Option{
+					{Value: json.RawMessage(`"A"`), Label: "A"},
+					{Value: json.RawMessage(`"B"`), Label: "B"},
+					{Value: json.RawMessage(`"C"`), Label: "C"},
+					{Value: json.RawMessage(`"D"`), Label: "D"},
+				},
+			},
+		}
+		if metadata != "" {
+			c.Message.Metadata = json.RawMessage(metadata)
+		}
+		return c
+	}
+
+	tests := []struct {
+		name string
+		cmd  types.SendMessageCommand
+		want string
+	}{
+		{
+			// No Messages entry: existing forms keep today's behaviour exactly.
+			name: "defaults to Choose when unset",
+			cmd:  cmd(`{"ref":"q21"}`),
+			want: "Choose",
+		},
+		{
+			name: "uses the form's localised label",
+			cmd:  cmd(`{"ref":"q21","listButtonText":"Elegir"}`),
+			want: "Elegir",
+		},
+		{
+			// An empty string is not a translation -- fall back rather than
+			// sending a blank button, which WhatsApp rejects.
+			name: "falls back when the label is empty",
+			cmd:  cmd(`{"ref":"q21","listButtonText":""}`),
+			want: "Choose",
+		},
+		{
+			name: "defaults when there is no metadata at all",
+			cmd:  cmd(""),
+			want: "Choose",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := TranslateToWhatsApp(tt.cmd)
+			if err != nil {
+				t.Fatalf("TranslateToWhatsApp() error = %v", err)
+			}
+			if got.Interactive.Action.Button != tt.want {
+				t.Errorf("list button = %q, want %q", got.Interactive.Action.Button, tt.want)
+			}
+		})
+	}
+}
+
+func TestTranslateWhatsAppChoiceIDsCarryRef(t *testing.T) {
+	question := func(n int) types.SendMessageCommand {
+		opts := make([]types.Option, n)
+		for i := range opts {
+			v := fmt.Sprintf("%d", i+1)
+			opts[i] = types.Option{Value: json.RawMessage(`"` + v + `"`), Label: v}
+		}
+		return types.SendMessageCommand{
+			CommandID:      "cmd_ref",
+			ConversationID: "conv_1",
+			UserID:         "user_1",
+			Platform:       types.PlatformWhatsApp,
+			Message: types.MessageContent{
+				Type:         types.MessageTypeQuestion,
+				QuestionText: stringPtr("Gender?"),
+				Options:      opts,
+				Metadata:     json.RawMessage(`{"ref":"demog_gender"}`),
+			},
+		}
+	}
+
+	t.Run("buttons", func(t *testing.T) {
+		got, err := TranslateToWhatsApp(question(2))
+		if err != nil {
+			t.Fatalf("TranslateToWhatsApp() error = %v", err)
+		}
+		if id := got.Interactive.Action.Buttons[1].Reply.ID; id != `{"ref":"demog_gender","value":"2"}` {
+			t.Errorf("button id = %s", id)
+		}
+	})
+
+	t.Run("list rows", func(t *testing.T) {
+		got, err := TranslateToWhatsApp(question(5))
+		if err != nil {
+			t.Fatalf("TranslateToWhatsApp() error = %v", err)
+		}
+		if id := got.Interactive.Action.Sections[0].Rows[1].ID; id != `{"ref":"demog_gender","value":"2"}` {
+			t.Errorf("row id = %s", id)
+		}
+	})
 }

@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM } from './seed-db';
+import { PAGE_A, WHATSAPP_PHONE_NUMBER_ID, ACCOUNT_PLATFORM, WA_TURN, WA_D360 } from './seed-db';
 import { Conversation } from './conversation';
 
 // translate-typeform has no TypeScript types
@@ -268,6 +268,54 @@ export function makeWhatsAppReply(field: Field, userId: string, idx: number, tim
   }, phoneNumberId);
 }
 
+// Answer a field shown as a WhatsApp list (more choices than buttons allow).
+export function makeWhatsAppListReply(field: Field, userId: string, idx: number, time = Date.now(), phoneNumberId = WA_PHONE_NUMBER_ID): any {
+  const qr = choice(field, idx, 'makeWhatsAppListReply');
+  return waEnvelope(userId, {
+    from: userId,
+    id: uuidv4(),
+    timestamp: Math.floor(time / 1000),
+    type: 'interactive',
+    interactive: { type: 'list_reply', list_reply: { id: qr.payload || String(idx), title: qr.title || '' } },
+  }, phoneNumberId);
+}
+
+export interface WhatsAppStatusError {
+  code: number;
+  title: string;
+  message?: string;
+  details?: string;
+}
+
+// A Cloud API status item: the recipient is at the top-level recipient_id.
+export function makeWhatsAppStatus(
+  userId: string,
+  status: 'sent' | 'delivered' | 'read' | 'failed',
+  opts: { errors?: WhatsAppStatusError[]; time?: number } = {},
+  phoneNumberId = WA_PHONE_NUMBER_ID,
+): any {
+  const item: any = {
+    id: `wamid.${uuidv4()}`,
+    status,
+    timestamp: String(Math.floor((opts.time ?? Date.now()) / 1000)),
+    recipient_id: userId,
+  };
+  if (opts.errors) item.errors = opts.errors;
+  const env = waEnvelope(userId, null, phoneNumberId);
+  const value = env.entry[0].changes[0].value;
+  delete value.messages;
+  delete value.contacts;
+  value.statuses = [item];
+  return env;
+}
+
+function choice(field: Field, idx: number, builder: string): QuickReply {
+  if (!field.quick_replies || !field.quick_replies[idx]) {
+    throw new Error(`${builder}: field has no quick_reply at index ${idx}`);
+  }
+  return field.quick_replies[idx];
+}
+
 // --- Conversation-aware convenience builders ---
 // These dispatch to the appropriate builder (Messenger or WhatsApp) based on
 // the conversation's platform. Use these in two-account tests to avoid repeating
@@ -311,4 +359,55 @@ export function makeEchoFor(message: Field, conv: Conversation, time = Date.now(
 
 export function makeSyntheticFor(conv: Conversation, event: SyntheticEvent): any {
   return makeSynthetic(conv.userId, event, conv.accountId, conv.platform);
+}
+
+// --- 360dialog webhooks ---
+//
+// 360dialog forwards Meta's Cloud API webhook unchanged, so a 360dialog body is
+// any makeWhatsApp* body whose phone_number_id is the 360dialog number. This
+// wraps one for POST /360dialog/{accountId}; `accountId` defaults to the number
+// in the body, and differs from it only to test a misrouted webhook.
+
+export interface D360Webhook {
+  source: '360dialog';
+  accountId: string;
+  body: any;
+}
+
+export function asD360(waMessage: any, accountId?: string): D360Webhook {
+  const { source: _source, ...body } = waMessage;
+  const inBody = body.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id;
+  return { source: '360dialog', accountId: accountId ?? inBody ?? WA_D360, body };
+}
+
+// --- Turn.io webhooks ---
+//
+// Turn delivers the on-premise WhatsApp shape: the items of a Cloud API
+// value's contacts, messages and statuses at the top level, with no
+// entry/changes envelope and no metadata, so the account is only in the URL
+// (POST /turn/{account_id}). Timestamps are strings, and a status carries its
+// recipient only at message.recipient_id. This rewrites any makeWhatsApp* body
+// into that shape; sender.ts posts it with the account's webhook token. Use
+// postTurnWebhook directly to send a bad or missing token.
+// Samples: https://whatsapp.turn.io/docs/api/webhooks.md
+
+export interface TurnWebhook {
+  source: 'turn';
+  accountId: string;
+  body: any;
+}
+
+export function asTurn(waMessage: any, accountId = WA_TURN): TurnWebhook {
+  const value = waMessage.entry[0].changes[0].value;
+  const turnItem = (item: any) => ({ ...item, timestamp: String(item.timestamp) });
+  const body: any = {};
+  if (value.contacts) body.contacts = value.contacts;
+  if (value.messages) body.messages = value.messages.map(turnItem);
+  if (value.statuses) {
+    body.statuses = value.statuses.map(({ recipient_id, ...item }: any) => ({
+      ...turnItem(item),
+      message: { recipient_id },
+    }));
+  }
+  return { source: 'turn', accountId, body };
 }

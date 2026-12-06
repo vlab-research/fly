@@ -25,9 +25,10 @@ impl KafkaProducer {
             .set("message.send.max.retries", "10")
             .set("socket.keepalive.enable", "true")
             .set("queue.buffering.max.messages", "100000")
-            .set("queue.buffering.max.ms", "1000")
+            // linger.ms. 1000 added ~1s to every event; 5 is librdkafka's default.
+            .set("queue.buffering.max.ms", "5")
             .set("batch.num.messages", "1000000")
-            // Explicit murmur2_random to match librdkafka/Java default and node-rdkafka behavior
+            // Must match message-worker, so a user's events share a partition.
             .set("partitioner", "murmur2_random")
             .create()?;
         Ok(KafkaProducer {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // SyntheticEvent is the payload POSTed to hermes /synthetic endpoint.
@@ -32,10 +33,14 @@ type HTTPSyntheticPoster struct {
 	botserver string
 }
 
+// Runs in the worker goroutine on every send failure. Unbounded, a hung
+// botserver stalls the consumer past max.poll.interval.ms and wedges it.
+const syntheticPostTimeout = 10 * time.Second
+
 // NewHTTPSyntheticPoster creates a new SyntheticPoster for sending events to hermes.
 func NewHTTPSyntheticPoster(botserver string) SyntheticPoster {
 	return &HTTPSyntheticPoster{
-		client:    &http.Client{},
+		client:    &http.Client{Timeout: syntheticPostTimeout},
 		botserver: botserver,
 	}
 }

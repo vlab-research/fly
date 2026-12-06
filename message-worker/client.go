@@ -3,7 +3,9 @@ package messageworker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 )
 
 type MessageSender interface {
@@ -21,6 +23,20 @@ type PlatformError struct {
 	StatusCode int
 	Message    string
 	Retriable  bool
+
+	// RetryAfter is the platform's own instruction for how long to wait before
+	// retrying (an HTTP Retry-After header). Zero means it gave none.
+	RetryAfter time.Duration
+}
+
+// retryAfterOf returns the RetryAfter carried by a *PlatformError in err's
+// chain, or zero.
+func retryAfterOf(err error) time.Duration {
+	var platformErr *PlatformError
+	if errors.As(err, &platformErr) {
+		return platformErr.RetryAfter
+	}
+	return 0
 }
 
 func (e *PlatformError) Error() string {

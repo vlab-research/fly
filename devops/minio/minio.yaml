@@ -1,7 +1,7 @@
 # MinIO — S3-compatible object storage for transient CSV exports and (new)
 # permanent media assets.
 #
-# This is a hand-rolled MinIO (upstream minio/minio image), NOT the Bitnami helm
+# This is a hand-rolled MinIO (our own build of upstream MinIO), NOT the Bitnami helm
 # chart. `devops/values/minio.yaml` is Bitnami-shaped and is NOT what deploys
 # this — see the header of that file. THIS FILE IS THE APPLIED SOURCE OF TRUTH.
 #
@@ -31,9 +31,9 @@
 #
 #     4 x 50Gi raw  =  200Gi raw  =  ~100Gi usable
 #
-# Sizing rationale: exports need ~25Gi of headroom over their 3-day window
-# (single full_messages exports reach ~1.6G), leaving ~75Gi for media, which
-# only grows. standard-rwo (GKE pd.csi) supports online expansion, so growing a
+# Sizing rationale: exports need ~25Gi of headroom per day of retention, so
+# ~50Gi over their 2-day window (single full_messages exports reach ~1.6G),
+# leaving ~50Gi for media, which only grows. standard-rwo (GKE pd.csi) supports online expansion, so growing a
 # volumeClaimTemplate's size is a non-destructive change; SHRINKING IS NOT, and
 # neither is changing the replica count of an erasure set. Size up, never down.
 #
@@ -49,7 +49,7 @@
 #
 # That is safe today, and only because of two properties that must be re-checked
 # before ever doing it again:
-#   * exports are transient (3-day lifecycle) and are re-generated on demand;
+#   * exports are transient (2-day lifecycle) and are re-generated on demand;
 #   * the exporter recreates its bucket and lifecycle rule on the next run, in
 #     `_ensure_client` / `_ensure_lifecycle` (exporter/exporter/storage.py).
 # Once the `media` bucket holds real assets this is NO LONGER TRUE — from then
@@ -157,7 +157,11 @@ spec:
         - name: minio
           # Pinned deliberately: applying this file must never silently upgrade
           # MinIO, least of all during the maintenance window above.
-          image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+          # Our own build from the release's source tag (devops/minio/image/):
+          # MinIO no longer distributes community images or binaries, and a node
+          # without a cached copy cannot start the pod. The digest guards
+          # against the tag being moved or removed.
+          image: us-west1-docker.pkg.dev/toixotoixo/vlab-research/minio:RELEASE.2025-09-07T16-13-09Z@sha256:09b37fa91ec6766eeaa0ef57c7ea3c4d1c8aee30ec96280b1ee38d4b2253d609
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh

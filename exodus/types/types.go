@@ -3,6 +3,8 @@ package types
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,9 +12,9 @@ import (
 
 // BailDefinition represents a complete bail configuration
 type BailDefinition struct {
-	Type       string     `json:"type,omitempty"`        // "conditions" (default) or "user_list"
-	Conditions *Condition `json:"conditions,omitempty"`  // Required when Type="conditions"
-	UserList   *UserList  `json:"user_list,omitempty"`   // Required when Type="user_list"
+	Type       string     `json:"type,omitempty"`       // "conditions" (default) or "user_list"
+	Conditions *Condition `json:"conditions,omitempty"` // Required when Type="conditions"; optional filter on the list when Type="user_list"
+	UserList   *UserList  `json:"user_list,omitempty"`  // Required when Type="user_list"
 	Execution  Execution  `json:"execution"`
 	Action     Action     `json:"action"`
 }
@@ -38,6 +40,12 @@ func (bd *BailDefinition) Validate() error {
 		}
 		if err := bd.UserList.Validate(); err != nil {
 			return fmt.Errorf("invalid user_list: %w", err)
+		}
+		// Optional here: when present they narrow the list to who matches at run time.
+		if bd.Conditions != nil {
+			if err := bd.Conditions.Validate(); err != nil {
+				return fmt.Errorf("invalid conditions: %w", err)
+			}
 		}
 	default:
 		return fmt.Errorf("invalid bail type: %s (must be 'conditions' or 'user_list')", bailType)
@@ -77,8 +85,12 @@ func (e *Execution) Validate() error {
 		if e.Timezone == nil {
 			return fmt.Errorf("timezone is required for scheduled timing")
 		}
-		// TODO: Validate time_of_day format (HH:MM)
-		// TODO: Validate timezone is valid IANA timezone
+		if _, _, err := ParseTimeOfDay(*e.TimeOfDay); err != nil {
+			return fmt.Errorf("invalid time_of_day %q: %w", *e.TimeOfDay, err)
+		}
+		if err := validateTimezone(*e.Timezone); err != nil {
+			return err
+		}
 	case "absolute":
 		if e.Datetime == nil {
 			return fmt.Errorf("datetime is required for absolute timing")
@@ -86,12 +98,56 @@ func (e *Execution) Validate() error {
 		if e.Timezone == nil {
 			return fmt.Errorf("timezone is required for absolute timing")
 		}
-		// TODO: Validate datetime is valid ISO 8601 format (YYYY-MM-DDTHH:MM:SS)
-		// TODO: Validate timezone is valid IANA timezone
+		if err := validateTimezone(*e.Timezone); err != nil {
+			return err
+		}
+		if _, err := time.Parse(DatetimeLayout, *e.Datetime); err != nil {
+			return fmt.Errorf("invalid datetime %q: must be YYYY-MM-DDTHH:MM:SS, wall-clock time in timezone, with no zone suffix or offset", *e.Datetime)
+		}
 	default:
 		return fmt.Errorf("invalid timing type: %s (must be immediate, scheduled, or absolute)", e.Timing)
 	}
 	return nil
+}
+
+// DatetimeLayout is the only accepted shape for an absolute bail's datetime. It
+// has no zone: the value is wall-clock time in the bail's timezone.
+const DatetimeLayout = "2006-01-02T15:04:05"
+
+func validateTimezone(tz string) error {
+	if _, err := time.LoadLocation(tz); err != nil {
+		return fmt.Errorf("invalid timezone %q: must be an IANA name such as \"America/New_York\"", tz)
+	}
+	return nil
+}
+
+// ParseTimeOfDay parses a scheduled bail's time_of_day in HH:MM format.
+// Returns hour (0-23) and minute (0-59)
+func ParseTimeOfDay(s string) (hour int, minute int, err error) {
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("invalid time_of_day format: %s (expected HH:MM)", s)
+	}
+
+	hour, err = strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid hour in time_of_day: %s", parts[0])
+	}
+
+	minute, err = strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid minute in time_of_day: %s", parts[1])
+	}
+
+	if hour < 0 || hour > 23 {
+		return 0, 0, fmt.Errorf("hour must be between 0 and 23, got %d", hour)
+	}
+
+	if minute < 0 || minute > 59 {
+		return 0, 0, fmt.Errorf("minute must be between 0 and 59, got %d", minute)
+	}
+
+	return hour, minute, nil
 }
 
 // Action defines what happens when a bail is triggered
@@ -108,11 +164,11 @@ func (a *Action) Validate() error {
 	return nil
 }
 
-// UserListEntry represents a single user in a user list bail
+// UserListEntry represents a single user in a user list bail.
+// The platform is not part of it: it is resolved from the account's credential.
 type UserListEntry struct {
 	UserID    string `json:"userid"`
 	PageID    string `json:"pageid"`
-	Platform  string `json:"platform"` // messaging platform ('messenger' | 'whatsapp')
 	Shortcode string `json:"shortcode"` // per-user destination form
 }
 
@@ -170,8 +226,8 @@ type LogicalOperator struct {
 
 // TimeReference specifies what event to measure time from
 type TimeReference struct {
-	Event   string             `json:"event"`
-	Details *TimeEventDetails  `json:"details,omitempty"`
+	Event   string            `json:"event"`
+	Details *TimeEventDetails `json:"details,omitempty"`
 }
 
 // TimeEventDetails provides context for time-based conditions
@@ -367,15 +423,15 @@ func (c *Condition) GetOperator() *LogicalOperator {
 
 // Bail represents a bail configuration stored in the database
 type Bail struct {
-	ID               uuid.UUID      `json:"id"`
-	UserID           uuid.UUID      `json:"user_id"`
-	Name             string         `json:"name"`
-	Description      string         `json:"description"`
-	Enabled          bool           `json:"enabled"`
-	Definition       BailDefinition `json:"definition"`
-	DestinationForm  string         `json:"destination_form"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
+	ID              uuid.UUID      `json:"id"`
+	UserID          uuid.UUID      `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     string         `json:"description"`
+	Enabled         bool           `json:"enabled"`
+	Definition      BailDefinition `json:"definition"`
+	DestinationForm string         `json:"destination_form"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
 }
 
 // Validate checks if the Bail is valid

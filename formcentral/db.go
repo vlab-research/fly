@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v4"
@@ -22,8 +24,23 @@ type Survey struct {
 	OffTime          *time.Time `json:"off_time"`
 }
 
+func buildDSN(user, password, host string, port int, db, sslmode string) string {
+	u := &url.URL{
+		Scheme: "postgresql",
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
+		Path:   "/" + db,
+	}
+	if password != "" {
+		u.User = url.UserPassword(user, password)
+	} else {
+		u.User = url.User(user)
+	}
+	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode)
+	return u.String()
+}
+
 func getPool(cfg *Config) *pgxpool.Pool {
-	con := fmt.Sprintf("postgresql://%s@%s:%d/%s?sslmode=disable", cfg.DbUser, cfg.DbHost, cfg.DbPort, cfg.DbName)
+	con := buildDSN(cfg.DbUser, cfg.DbPassword, cfg.DbHost, cfg.DbPort, cfg.DbName, cfg.DbSSLMode)
 	config, err := pgxpool.ParseConfig(con)
 	handle(err)
 

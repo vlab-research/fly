@@ -13,6 +13,7 @@ The staging environment runs in the `vstag` Kubernetes namespace on the same GKE
 | Frontend (Netlify) | `staging--vlab-research.netlify.app` | `fly.vlab.digital` |
 | Dashboard API (K8s) | `staging.fly-dashboard-api.vlab.digital` | `fly-dashboard-api.vlab.digital` |
 | Botserver (K8s) | `staging.fly-botserver.vlab.digital` | `fly-botserver.vlab.digital` |
+| Partner-provider webhooks (hermes, `/turn` and `/360dialog` only) | `staging.fly-providers.vlab.digital` | `fly-providers.vlab.digital` |
 | Moviehouse (Netlify) | `staging--virtuallab-videos.netlify.app` | `virtuallab-videos.netlify.app` |
 | Linksniffer (K8s) | `staging.links.vlab.digital` | `links.vlab.digital` |
 
@@ -43,8 +44,8 @@ from the dashboard, but builds from the same `fly` repo.
 - **Production branch**: `main` → `virtuallab-videos.netlify.app`
 - **Staging branch**: `staging` → `staging--virtuallab-videos.netlify.app`
 - **Per-context config**: `moviehouse/netlify.toml` sets `SERVER_URL` and `APP_ID` per context.
-  Staging → `https://staging.fly-botserver.vlab.digital/synthetic` + Facebook test app
-  `790352681363186`. Production → `https://fly-botserver.vlab.digital/synthetic` + app
+  Staging → `https://staging.fly-botserver.vlab.digital/video-events` + Facebook test app
+  `790352681363186`. Production → `https://fly-botserver.vlab.digital/video-events` + app
   `699455733740842`.
 
 **Enabling staging (gotcha):** the `[context.staging.environment]` block in `netlify.toml`
@@ -88,7 +89,7 @@ Staging uses a **separate Auth0 tenant** from production:
 
 ### Server-to-server JWT (HS256)
 
-The `AUTH0_DASHBOARD_SECRET` is **not from Auth0** — it's a homegrown HS256 shared secret used for internal service JWT signing and the `/auth/api-token` endpoint. Despite the `AUTH0_` prefix, this has been homegrown since June 2020 (commit `b179756`). Staging uses its own random secret.
+The `AUTH0_DASHBOARD_SECRET` is **not from Auth0** — it's a homegrown HS256 shared secret used for internal service JWT signing (researcher API keys were HS256 JWTs until the v2 cutover; they are opaque `fly_` keys verified against the `api_keys` table now). Despite the `AUTH0_` prefix, this has been homegrown since June 2020 (commit `b179756`). Staging uses its own random secret.
 
 ## Kubernetes Secrets
 

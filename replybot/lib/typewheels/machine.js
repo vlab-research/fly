@@ -1,7 +1,7 @@
 const util = require('util')
 const _ = require('lodash')
 const { getForm, getMetadata, _group } = require('./utils')
-const { validator, defaultMessage, followUpMessage, offMessage } = require('../generic-validator')
+const { validator, validateRef, invalidMessage, followUpMessage, offMessage } = require('../generic-validator')
 const { translateField, getField, getNextField, addCustomType, interpolateField } = require('./form')
 const { waitConditionFulfilled } = require('./waiting')
 
@@ -210,6 +210,7 @@ function categorizeEvent(nxt) {
   if (et === 'handover') return 'HANDOVER_EVENT'
   if (et === 'synthetic_timeout' || et === 'synthetic_external') return 'EXTERNAL_EVENT'
   if (et === 'bot_message_read' || et === 'bot_message_delivered') return 'WATERMARK'
+  if (et === 'bot_message_failed') return 'SEND_FAILED'
   if (et === 'bot_message_sent') return 'ECHO'
   if (et === 'user_interaction' && nxt.payload && nxt.payload.interaction_type === 'postback') return 'POSTBACK'
   if (et === 'user_interaction' && nxt.payload && nxt.payload.interaction_type === 'quick_reply') return 'QUICK_REPLY'
@@ -222,6 +223,23 @@ function categorizeEvent(nxt) {
 
   return 'UNKNOWN'
 
+}
+
+// The respondent's own acts. A referral counts: tapping the ad is what opens
+// the conversation. Receipts (WATERMARK) acknowledge something we sent, an
+// ECHO is our own message, and synthetics are ours too.
+const INBOUND = new Set(['REFERRAL', 'OPTIN', 'TEXT', 'MEDIA', 'POSTBACK', 'QUICK_REPLY', 'REACTION'])
+
+function isInbound(event) {
+  return INBOUND.has(categorizeEvent(event))
+}
+
+// lastInbound is when the respondent last wrote to us, whatever the machine did
+// with it. It is what the messaging platforms' 24-hour windows count from, so
+// it is what dean's follow-up rule reads (states.last_inbound). Stamped outside
+// exec/apply so both stay pure, and so a replay rebuilds it.
+function stampInbound(state, event) {
+  return isInbound(event) ? { ...state, lastInbound: event.timestamp } : state
 }
 
 function _noop() {
@@ -291,8 +309,15 @@ function tokenWrap(state, nxt, output) {
 // `ts` is the occurrence time (the triggering event's timestamp), stamped once
 // per error EPISODE rather than once per error event: a genuine recovery ends
 // the episode so the next error gets a fresh ts, while a Dean retry that
-// re-fails keeps the original onset. That makes `errored_at` an honest "when
-// did this user break", immune to retry churn.
+// re-fails keeps the original onset. That makes `ts` an honest "when did this
+// user break", immune to retry churn.
+// A send the platform refused. The same output whether the refusal was
+// synchronous (MACHINE_REPORT, PLATFORM_RESPONSE) or asynchronous
+// (SEND_FAILED): BLOCKED under the platform's error code.
+function _platformBlocked(state, error, nxt) {
+  return { action: 'BLOCKED', error: thinError(error, episodeOnset(state), nxt.timestamp) }
+}
+
 function thinError(err, onset, ts) {
   return {
     tag: err.tag,
@@ -380,9 +405,23 @@ function exec(state, nxt) {
       const { response } = nxt.payload
 
       if (response && response.error && state.state !== 'BLOCKED') {
-        return { action: 'BLOCKED', error: thinError(response.error, episodeOnset(state), nxt.timestamp) }
+        return _platformBlocked(state, response.error, nxt)
       }
       return _noop()
+    }
+
+    // Asynchronous send rejection (WhatsApp `statuses[].status: "failed"`).
+    // Same outcome as a synchronous FB error in MACHINE_REPORT: the message
+    // never reached the participant, so they are BLOCKED under that code and
+    // only dean's DEAN_FB_CODES sweep may retry them.
+    case 'SEND_FAILED': {
+      const error = nxt.payload && nxt.payload.error
+
+      if (!error || ['ERROR', 'BLOCKED', 'USER_BLOCKED'].includes(state.state)) {
+        return _noop()
+      }
+
+      return _platformBlocked(state, error, nxt)
     }
 
     case 'MACHINE_REPORT': {
@@ -393,7 +432,7 @@ function exec(state, nxt) {
       }
 
       if (report && report.error && report.error.tag === 'FB') {
-        return { action: 'BLOCKED', error: thinError(report.error, episodeOnset(state), nxt.timestamp) }
+        return _platformBlocked(state, report.error, nxt)
       }
 
       if (report && report.error) {
@@ -423,6 +462,10 @@ function exec(state, nxt) {
     }
 
     case 'WATERMARK': {
+      // Must no-op: the capped state (statestore.js) has no md, and a
+      // WATERMARK action would reach actionsResponses and throw on it.
+      if (state.state === 'USER_BLOCKED') return _noop()
+
       const { type, mark } = getWatermark(nxt)
       // ignore if mark already higher
       if (state[type] >= mark) return _noop()
@@ -505,18 +548,12 @@ function exec(state, nxt) {
     }
 
     case 'BLOCK_USER': {
-      if (state.state === 'START') {
-        return _noop()
-      }
-
+      // No pointer and no START guard, deliberately: a pointer here is what
+      // made blocks evaporate on refold. forms and md must be carried because
+      // RESET rebuilds from _initialState(). See replybot/README.md.
       return {
         action: 'RESET',
-        // md is carried across for the same reason forms is: apply()'s RESET
-        // rebuilds from _initialState(), so anything not named here is lost.
-        // Dropping md leaves a blocked participant with no startTime, and the
-        // next event that wakes them merges into `undefined` and produces a
-        // husk that throws in getForm. See documentation/states-debugging.md.
-        stateUpdate: { state: "USER_BLOCKED", pointer: nxt.timestamp, forms: state.forms, md: state.md }
+        stateUpdate: { state: "USER_BLOCKED", forms: state.forms, md: state.md }
       }
     }
 
@@ -590,27 +627,18 @@ function exec(state, nxt) {
       }
     }
 
-    case 'POSTBACK': {
-      if (state.state === 'RESPONDING' || state.state === 'USER_BLOCKED' || _isHandoffWait(state)) return _noop()
-
-      if (state.state === 'START') {
-        return _blankStart(nxt)
-      }
-
-      return {
-        action: 'RESPOND',
-        response: nxt.payload.value,
-        responseValue: nxt.payload.value,
-        question: state.question
-      }
-    }
-
+    case 'POSTBACK':
     case 'QUICK_REPLY': {
       if (state.state === 'RESPONDING' || state.state === 'USER_BLOCKED' || _isHandoffWait(state)) return _noop()
 
       if (state.state === 'START') {
         return _blankStart(nxt)
       }
+
+      // A tap on an earlier question's button is not an answer to this one:
+      // record nothing and ask this question again.
+      const refCheck = validateRef(state.question, nxt.payload.source_message_id)
+      if (!refCheck.valid) return { ..._repeat(state), validation: refCheck }
 
       return {
         action: 'RESPOND',
@@ -684,7 +712,7 @@ function apply(state, output) {
 
     case 'RESPOND':
 
-      // NOTE: by removing errors/retries/waits on RESPOND, we are "resetting"
+      // NOTE: by removing errors/retries on RESPOND, we are "resetting"
       // our retry-on-error process (and exponential backoff) whenever
       // the user responds. I think this is reasonable. But it's implicit here.
       return {
@@ -697,26 +725,29 @@ function apply(state, output) {
         error: undefined, // remove error when responding
         errorOnset: undefined, // user responded: the error episode is over
         retries: undefined, // remove retries when responding
-        wait: undefined, // remove wait when user responds
-        waitStart: undefined, // remove waitStart when user responds
         qa: updateQA(state.qa, update(output))
       }
 
+    // Every rebuild from _initialState() carries lastInbound: a stitch, a reset
+    // or a restore must not make the respondent look like they never wrote.
     case 'RESPOND_AND_RESET':
       return {
         ..._initialState(),
+        lastInbound: state.lastInbound,
         ...output.stateUpdate,
       }
 
     case 'RESET':
       return {
         ..._initialState(),
+        lastInbound: state.lastInbound,
         ...output.stateUpdate,
       }
 
     case 'RESTORE_STATE':
       return {
         ..._initialState(),
+        lastInbound: state.lastInbound,
         ...output.stateUpdate,
       }
 
@@ -727,7 +758,6 @@ function apply(state, output) {
         state: 'RESPONDING',
         error: undefined, // remove stale error on retry (keep retries for backoff)
         errorOnset: episodeOnset(state), // ...but remember when the episode began
-        wait: undefined, // remove stale wait on retry
       }
 
 
@@ -738,6 +768,7 @@ function apply(state, output) {
         state: 'RESPONDING',
         forms: [...state.forms, output.form],
         pointer: state.pointer, // keep pointer always!
+        lastInbound: state.lastInbound,
         md: output.md
       }
 
@@ -787,7 +818,6 @@ function apply(state, output) {
         question: output.question,
         error: undefined, // completed, no error context
         errorOnset: undefined, // completed: episode over
-        wait: undefined, // completed, no wait context
         retries: undefined, // completed, no retry context
       }
 
@@ -797,8 +827,6 @@ function apply(state, output) {
         state: 'BLOCKED',
         error: output.error,
         errorOnset: undefined, // consumed: the onset now lives on error.ts
-        wait: undefined, // blocked, clear prior wait
-        waitStart: undefined, // blocked, clear prior waitStart
       }
 
     case 'UNBLOCK':
@@ -810,8 +838,6 @@ function apply(state, output) {
         state: 'ERROR',
         error: output.error,
         errorOnset: undefined, // consumed: the onset now lives on error.ts
-        wait: undefined, // errored, clear prior wait
-        waitStart: undefined, // errored, clear prior waitStart
       }
 
     default:
@@ -827,31 +853,21 @@ function act(ctx, state, output) {
     case 'RESPOND': {
       const ctxWithMd = { ...ctx, md: { ...state.md, ...output.md } }
       const qa = apply(state, output).qa
-      const messages = respond(ctxWithMd, qa, output)
-      const payment = messages.map(m => getPaymentFromMessage(ctx, m)).find(p => p)
-
-      return { messages, payment }
+      return withPayment(ctx, respond(ctxWithMd, qa, output))
     }
 
-    case 'RESPOND_AND_RESET': {
-      const qa = state.qa
-      const messages = respond({ ...ctx, md: { ...state.md, ...output.md } }, qa, output)
-
-      return { messages }
-    }
-
+    // A redo re-sends a message whose payment the original RESPOND already
+    // published, and may already have paid. Publishing it again reuses the
+    // provider's idempotency key, and the duplicate rejection lands in md as a
+    // failure, routing a paid respondent down the form's failure branch.
+    case 'RESPOND_AND_RESET':
     case 'RESPOND_AGAIN': {
       const qa = state.qa
-      const messages = respond({ ...ctx, md: { ...state.md, ...output.md } }, qa, output)
-
-      return { messages }
+      return { messages: respond({ ...ctx, md: { ...state.md, ...output.md } }, qa, output) }
     }
 
     case 'SWITCH_FORM': {
-
-      return {
-        messages: respond({ ...ctx, md: output.md }, [], output)
-      }
+      return withPayment(ctx, respond({ ...ctx, md: output.md }, [], output))
     }
 
     case 'MAKE_PAYMENT': {
@@ -881,13 +897,15 @@ function getPayment(ctx, qa, ref) {
   return payment
 }
 
+// userid, pageid and timestamp identify the conversation, so they always come
+// from the event and are applied last: the side-effect data can't set them.
 function _wrapSideEffect(ctx, data) {
   if (!data) return
   return {
+    ...data,
     userid: ctx.user.id,
     pageid: ctx.page.id,
     timestamp: ctx.timestamp,
-    ...data
   }
 }
 
@@ -901,6 +919,14 @@ function _wrapPayment(ctx, payment) {
     ..._wrapSideEffect(ctx, payment),
     platform: ctx.platform || 'messenger'
   }
+}
+
+// Every branch that renders a message for the first time must go through here:
+// a message carrying metadata.payment that is sent without its payment being
+// published leaves the respondent waiting on a payment nobody requested.
+function withPayment(ctx, messages) {
+  const payment = messages.map(m => getPaymentFromMessage(ctx, m)).find(p => p)
+  return { messages, payment }
 }
 
 function getPaymentFromMessage(ctx, message) {
@@ -996,14 +1022,12 @@ function _response(
     return repeatResponse(question, followUpMessage(ctx.form.custom_messages))
   }
 
-  const { valid, message } = validation ||
+  const result = validation ||
     validator(addCustomType(interpolateField(ctx, qa, getField(ctx, question))),
       ctx.form.custom_messages)(response)
 
-  if (!valid) {
-
-    const msg = message || defaultMessage(ctx.form.custom_messages)
-    return repeatResponse(question, msg)
+  if (!result.valid) {
+    return repeatResponse(question, invalidMessage(result, ctx.form.custom_messages))
   }
 
   if (token) {
@@ -1027,7 +1051,7 @@ function getState(log) {
   if (!log || !log.length) {
     return _initialState()
   }
-  return log.reduce((s, e) => apply(s, exec(s, e)), _initialState())
+  return log.reduce((s, e) => stampInbound(apply(s, exec(s, e)), e), _initialState())
 }
 
 function getMessage(log, form, user, page) {
@@ -1043,6 +1067,7 @@ module.exports = {
   getState,
   exec,
   apply,
+  stampInbound,
   act,
   update,
   getMessage,

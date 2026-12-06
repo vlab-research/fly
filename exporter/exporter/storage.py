@@ -1,9 +1,7 @@
 import os
 from datetime import timedelta
-from io import BytesIO
 from typing import Optional
 
-import pandas as pd
 from google.cloud import storage
 from minio import Minio
 from minio.commonconfig import ENABLED, Filter
@@ -16,6 +14,10 @@ from minio.lifecycleconfig import (
 from pydantic import BaseSettings, Field, ValidationError, validator
 
 from .log import log
+
+# Exports are gzip files, served as such: no Content-Encoding header, so every
+# client receives the .gz bytes rather than some of them decompressing it.
+EXPORT_CONTENT_TYPE = "application/gzip"
 
 
 def get_storage_backend(file_path, **kwargs):
@@ -41,10 +43,6 @@ class BaseStorageBackend(BaseSettings):
     def __init__(self, **data):
         super().__init__(**data)
 
-    def save_to_csv(self, df: pd.DataFrame):
-        log.info("BaseStorage only prints:")
-        log.info(df)
-
     def save_file(self, path: str):
         log.info(f"BaseStorage save_file: {path}")
 
@@ -59,17 +57,12 @@ class GoogleStorageBackend(BaseStorageBackend):
 
     bucket_name: str = Field(..., env="GOOGLE_STORAGE_BUCKET")
 
-    def save_to_csv(self, df: pd.DataFrame):
-        client = storage.Client()
-        bucket = client.get_bucket(self.bucket_name)
-        bucket.blob(self.file_path).upload_from_string(
-            df.to_csv(index=False), "text/csv"
-        )
-
     def save_file(self, path: str):
         client = storage.Client()
         bucket = client.get_bucket(self.bucket_name)
-        bucket.blob(self.file_path).upload_from_filename(path, content_type="text/csv")
+        bucket.blob(self.file_path).upload_from_filename(
+            path, content_type=EXPORT_CONTENT_TYPE
+        )
 
 
 class S3StorageBackend(BaseStorageBackend):
@@ -107,10 +100,11 @@ class S3StorageBackend(BaseStorageBackend):
         """Declaratively (re)apply the temp-storage expiry policy on exports/.
 
         Export objects are transient: the presigned download link expires after
-        7 hours (see generate_link), but the objects themselves are never
+        24 hours (see generate_link), but the objects themselves are never
         deleted by the app. Without expiry they accumulate forever and fill the
-        MinIO volume. This lifecycle rule deletes exports/ objects 3 days after
-        creation and aborts abandoned multipart uploads 1 day after initiation,
+        MinIO volume. This lifecycle rule deletes exports/ objects 2 days after
+        creation, so they outlive the 24-hour link, and aborts abandoned
+        multipart uploads 1 day after initiation,
         so cleanup is enforced server-side by MinIO rather than by any manual or
         cron step. set_bucket_lifecycle is idempotent, so re-applying on every
         call is safe. Best-effort: a lifecycle API error is logged but never
@@ -120,9 +114,9 @@ class S3StorageBackend(BaseStorageBackend):
             [
                 Rule(
                     ENABLED,
-                    rule_id="expire-exports-3d",
+                    rule_id="expire-exports-2d",
                     rule_filter=Filter(prefix="exports/"),
-                    expiration=Expiration(days=3),
+                    expiration=Expiration(days=2),
                     abort_incomplete_multipart_upload=AbortIncompleteMultipartUpload(
                         days_after_initiation=1
                     ),
@@ -134,18 +128,6 @@ class S3StorageBackend(BaseStorageBackend):
         except Exception as e:
             log.warning(f"Could not apply exports lifecycle policy: {e}")
 
-    def save_to_csv(self, df: pd.DataFrame):
-        client = self._ensure_client()
-
-        csv = df.to_csv(index=False).encode("utf-8")
-        client.put_object(
-            bucket_name=self.bucket_name,
-            object_name=self.file_path,
-            length=len(csv),
-            data=BytesIO(csv),
-            content_type="text/csv",
-        )
-
     def save_file(self, path: str):
         client = self._ensure_client()
 
@@ -153,7 +135,7 @@ class S3StorageBackend(BaseStorageBackend):
             bucket_name=self.bucket_name,
             object_name=self.file_path,
             file_path=path,
-            content_type="text/csv",
+            content_type=EXPORT_CONTENT_TYPE,
         )
 
     def generate_link(self):
@@ -163,5 +145,5 @@ class S3StorageBackend(BaseStorageBackend):
             "GET",
             bucket_name=self.bucket_name,
             object_name=self.file_path,
-            expires=timedelta(hours=7),
+            expires=timedelta(hours=24),
         )

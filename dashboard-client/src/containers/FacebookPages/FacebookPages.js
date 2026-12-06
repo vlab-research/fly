@@ -78,8 +78,6 @@ const fb = () => new Promise((resolve, reject) => {
         return getPages(access_token).then(result => ({ result, access_token }));
       })
       .then(res => {
-        getPages(res.access_token, res.result.paging.cursors.after).then(f => console.log('hello: ', f));
-
         resolve(res)
       })
       .catch(err => reject(err));
@@ -101,16 +99,14 @@ const FacebookPages = () => {
 
 
   const handle = async (res) => {
-    const e = await res.json();
+    const e = await res.json().catch(() => ({}));
 
-    if (res.status === 400) {
-      if (e.code === '23505') {
-        alert('You (or someone else in a different account) already connected this Page. You can use the "update" link to update the credentials.');
-        return;
-      }
+    if (res.status === 400 && e.error && e.error.code === 'duplicate') {
+      alert('This Page is already connected, possibly in another account. If it is connected here, use the "update" link to refresh its credentials.');
+      return;
     }
 
-    throw new Error(JSON.stringify(e));
+    throw new Error((e.error && e.error.message) || `Connecting the Page failed (${res.status}).`);
   };
 
   const formatPage = (res) => {
@@ -123,21 +119,23 @@ const FacebookPages = () => {
     return { entity: 'facebook_page', key: id, details: { name, id, access_token } };
   };
 
-  const addWebhook = async cred => api.fetcher({
+  // The page token comes from the Facebook SDK selection, never from the
+  // credential response — the server does not send it back.
+  const addWebhook = async page => api.fetcher({
     path: '/facebook/webhooks',
     method: 'POST',
     body: {
-      pageid: cred.details.id,
-      token: cred.details.access_token,
+      pageid: page.id,
+      token: page.access_token,
     },
   });
 
-  const addGetStarted = async cred => api.fetcher({
+  const addGetStarted = async page => api.fetcher({
     path: '/facebook/get-started',
     method: 'POST',
     body: {
-      pageid: cred.details.id,
-      token: cred.details.access_token,
+      pageid: page.id,
+      token: page.access_token,
     },
   });
 
@@ -147,14 +145,13 @@ const FacebookPages = () => {
       const response = await api.fetcher({
         path: '/credentials', method: 'POST', body, raw: true,
       });
-      
+
       if (!response.ok) {
         await handle(response);
         return;
       }
-      const cred = await response.json();
-      await addWebhook(cred);
-      await addGetStarted(cred);
+      await addWebhook(res);
+      await addGetStarted(res);
     } catch (e) {
       console.error(e); //eslint-disable-line
       alert(e);
@@ -164,11 +161,14 @@ const FacebookPages = () => {
 
   const update = async (page) => {
     try {
-      const res = await api.fetcher({ path: '/credentials', method: 'PUT', body: formatPage(page) });
-      const cred = await res.json();
-      await addWebhook(cred);
-      await addGetStarted(cred);
-      alert(`Page ID ${cred.key} credentials have been updated succesfully.`);
+      const res = await api.fetcher({ path: '/credentials', method: 'PUT', body: formatPage(page), raw: true });
+      if (!res.ok) {
+        await handle(res);
+        return;
+      }
+      await addWebhook(page);
+      await addGetStarted(page);
+      alert(`Page ID ${page.id} credentials have been updated succesfully.`);
     } catch (e) {
       console.error(e); //eslint-disable-line
       alert(e);
@@ -183,10 +183,7 @@ const FacebookPages = () => {
       fb()
         .then((res) => {
           setPages(res.result.data);
-
-          console.log(res.result.paging.cursors.after)
           // TODO: build UI to page though pages.
-
         })
         .catch((err) => {
           alert(`There was an error in the FB login attempt: ${err}`);

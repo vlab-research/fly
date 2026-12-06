@@ -281,9 +281,232 @@ revisited. Removing the dry-run/rehearse guard on the cursor save fails two;
 moving the save ahead of its batch fails with rows left NULL — the same
 silent-skip signature.
 
+## `--mode=sentinel`: the removal gate and the sentinel pass (Phase 3.2)
+
+The backfill leaves NULL wherever the rule finds no account, and `SET NOT NULL`
+cannot proceed while any NULL exists. `--mode=sentinel` finds those rows and,
+for each one, writes what the rule derives; where it derives nothing, the user's
+only account when they have exactly one; and otherwise the sentinel `''`. With
+`--dry-run` it writes nothing and is migration 26's REMOVAL GATE: exact, sliced
+and resumable. Plan, decisions and production runbook:
+`planning/multi-platform-phase3-execution.md`.
+
+```bash
+go run ./devops/backfill --mode=sentinel --dry-run --dsn "$DSN" --sql-dir devops/sql --cursor-key gate-1
+go run ./devops/backfill --mode=sentinel           --dsn "$DSN" --sql-dir devops/sql --cursor-key live-1
+```
+
+### Why it does not reuse the batch loop
+
+The backfill loop rewrote almost every row it visited, and paid ~33 s per
+20,000-row batch for it. Here almost nothing is written (~55k rows of ~118M on
+production), so the cost is reading, and the loop is built around that:
+
+1. **Read, without locks.** The `hsh` keyspace (`fnv64a(content)`, uniform over
+   int64) is cut into `--slices` equal ranges, 1024 by default. Each slice is
+   one `AS OF SYSTEM TIME '-30s'` primary-key range scan of `messages@primary`
+   for `account_id IS NULL`, evaluating the rule server-side on the rows found.
+   An historical read holds no locks and cannot conflict with scribble. Measured
+   on vprod: 3.24 s per slice at peak.
+2. **Look up the users' accounts.** For the slice's rows the rule cannot
+   attribute, find each distinct user's real accounts (non-NULL, not `''`) in
+   `messages_userid_account_timestamp_idx`. See "The account lookup" below.
+3. **Decide, purely** (`ResolveAccount` in `sentinel.go`, decision D5 as
+   revised). In order: the account the rule derives (`derived`; exactly what the
+   backfill would have written, D4); else the user's only account
+   (`inferred_single_account`); else `''`, as `no_other_account` (the user has
+   none) or `ambiguous` (two or more). `platform` is filled from the rule when
+   the row has none, and never overwritten.
+4. **Write, small.** Primary-key point UPDATEs of at most `--write-batch` (100)
+   rows, each carrying `AND account_id IS NULL`. That re-check is what makes the
+   stale read safe and every write idempotent: a row filled since the read is
+   left alone, so a restart mid-slice or a concurrent writer changes nothing that
+   is already set.
+5. **Record** the position and the counts, then log the slice.
+
+The `@primary` hint is forced. The only other index leads with `userid`, and a
+plan that chose it would scan the whole table once per slice.
+
+### The account lookup
+
+Why infer at all: nearly every production user with NULL rows (mostly 2021–22
+linksniffer clicks with `page: ""`) has exactly one other account. The full
+vprod census found 37,676 users with one account, 284 with two and 6 with none,
+and every inferred account is a Messenger page
+(`planning/multi-platform-phase3-execution.md` §5.4). `chatbase.get()` already
+replays NULL rows into that user's conversations. The
+single account is the true value, and writing it keeps replay unchanged after
+3.1 drops `OR account_id IS NULL`. Two or more accounts would be a guess, so
+those rows get `''`.
+
+The lookup is one statement per round per 100 users, `UNION ALL` of one
+uncorrelated branch per user:
+
+```sql
+(SELECT $1::STRING AS userid, account_id
+   FROM chatroach.messages@messages_userid_account_timestamp_idx
+  WHERE userid = $1 AND account_id > $2::STRING
+  ORDER BY account_id LIMIT 1)
+```
+
+Round one starts every user at `''`, which skips NULL and `''` both. Each later
+round carries only the users the previous one found an account for, starting
+after it, so a user's distinct accounts cost N+1 single-entry index seeks
+however many messages they have. The obvious forms (`DISTINCT`, a correlated
+subquery, `LATERAL`, a recursive CTE) are all planned as a lookup join that
+reads every one of the user's index entries, and this index stores `content`.
+Reads are `AS OF SYSTEM TIME`, like the slice read.
+
+Two consequences:
+
+- **Dry and live runs can differ only through `derived` rows.** A live run's
+  derived write adds an account the lookup sees in later slices. Inferred
+  writes add nothing (they write the account the user already had), and `''` is
+  not an account. The gate expects `derived` = 0, which makes the two agree.
+- **The lookup does not check `platform`.** A user's only account is taken
+  whatever platform it is on.
+
+### Counts and the summary
+
+Every slice logs `null`, `derived`, `inferred`, `no_other_account`,
+`ambiguous`, `bad_json` and `written`, and the run ends with a `SUMMARY` block
+that also breaks the rows down by shape (`source:event.type`, e.g.
+`synthetic:external`). The four outcomes add up to `null_found`; `bad_json`
+counts rows whose content is not JSON across them. `sentinel` is
+`no_other_account + ambiguous`, the rows that get `''`.
+
+Every row that is not a plain inference is listed individually, the first 200
+per outcome, as `DERIVED|NO_OTHER_ACCOUNT|AMBIGUOUS slice=... hsh=... userid=...
+account=... reason=...`, where the reason reads e.g. `ambiguous (3 accounts)`.
+The gate expects zero derived rows, and the `''` rows are the ones a human may
+want to look at.
+
+- **Dry run:** `derived` is the REMOVAL GATE's numerator, and `null_found` is the
+  exact number of rows the live run will touch.
+- **Live run:** `written` is exact. `null_found` can over-count if a pod restarts
+  within 30 s of writing a slice, because the historical read may still see the
+  rows it just filled; the writes themselves are not repeated. The gate after a
+  live run is a second **dry** run under a new key, which must report
+  `null_found 0`.
+
+### The durable cursor, without a schema change
+
+Progress lives in `chatroach.backfill_cursor` (migration 31) under
+`--cursor-key`, as in backfill mode, with two differences:
+
+- **A dry run records progress too.** That is what makes the gate resumable. The
+  key's own row holds the position: `hsh` is the lower bound of the next slice,
+  so every primary key below `(hsh, '')` is done.
+- **Each count is its own row**, `<key>#null_found`, `<key>#derived`,
+  `<key>#inferred_single_account`, `<key>#label:<shape>` and so on, with the value in `rows_updated`. One
+  multi-row `UPSERT` writes the position and every count, so a restart never sees
+  them disagree. Keys under `<key>#` are read with a range scan, `[key#, key$)`.
+
+```sql
+SELECT cursor_key, hsh, batches AS slices_done, rows_updated, done
+  FROM chatroach.backfill_cursor WHERE cursor_key LIKE 'gate-1%' ORDER BY 1;
+```
+
+Three refusals keep a key from being misused, all at startup:
+
+- a **live run on a dry run's key** (or the reverse): it would skip every slice
+  the other run recorded;
+- a **different `--slices`** from the one the key was written with;
+- a key **written by `--mode=backfill`**, which has no counts.
+
+A key that records a finished run prints its stored summary and exits. (A key
+written before the D5 lookup stored `no_account`, which today's summary does not
+read; its `null_found`, `derived` and shapes still print.) **Use a
+new key for each run**: the first dry run, the live run and the confirming dry
+run are three keys.
+
+### Measured on vstag (2026-12-03)
+
+The staging rehearsal is in `planning/multi-platform-phase3-execution.md` §5.2,
+with logs in `devops/backfill-logs/sentinel-vstag/`. In short:
+
+| run | result | time |
+|---|---|---|
+| dry run | 8,791 NULL rows, 0 derived | 4 min |
+| live run | 8,791 rows written, ~50 MB of disk | 7.7 min |
+| second dry run | 0 NULL rows | 45 s |
+
+Read time follows the rows scanned plus the JSON evaluated on the NULL rows.
+
+### Measured on vprod (2026-12-04)
+
+On ~108M rows, with the 1024-slice default, a full pass takes 23–28 min
+whether it finds NULLs or not, because reads dominate. Details are in
+`planning/multi-platform-phase3-execution.md` §5.5.
+
+| run | result | time |
+|---|---|---|
+| dry run | 54,960 NULL rows, 0 derived, 54,477 inferred, 483 `''` | 26 min |
+| live run | 54,960 rows written, no production impact | 28 min |
+| second dry run | 0 NULL rows | 23 min |
+
+### Flags
+
+| Flag | Default | |
+|---|---|---|
+| `--mode` | `backfill` | `sentinel` selects this mode |
+| `--dry-run` | false | count and classify, write nothing to `messages` (the cursor is still recorded) |
+| `--slices` | 1024 | equal `hsh` slices, a power of two from 2 to 2^20 |
+| `--write-batch` | 100 | rows per UPDATE |
+| `--max-slices` | 0 | stop after this many slices in this process; 0 runs to the end |
+| `--as-of` | `-30s` | `AS OF SYSTEM TIME` for the reads; empty reads current data. Validated, because it is interpolated |
+| `--cursor-key`, `--statement-timeout`, `--yes`, `--sql-dir`, `--dsn` | | as in backfill mode |
+
+`--rehearse` and `--start-hsh`/`--start-userid` are backfill-mode flags and are
+refused here.
+
+### In the cluster
+
+`devops/vlab/templates/messages-sentinel-job.yaml`, configured by the
+`messagesSentinel` block in `devops/values/<env>.yaml` (defaults and comments in
+`devops/vlab/values.yaml`). Both Jobs render from one named template,
+`templates/_backfill-job.tpl`, so the sentinel Job connects as `root` for the
+same reason the backfill Job does.
+
+The Job is named `gbv-messages-sentinel-<cursorKey>`, and the chart refuses to
+render without a key. Each run is therefore its own Job: changing `cursorKey`
+and upgrading replaces the previous run's Job instead of failing on an immutable
+spec. **The replaced Job is pruned with its pods and their logs, so capture the
+summary before the next upgrade.**
+
+### Tests
+
+`sentinel_test.go` covers the pure core: slices tile the signed keyspace with no
+gap or overlap, slice index and stored position invert each other, `--as-of`
+validation, every JSON cast in the read is guarded, `ResolveAccount` (derived
+wins, a single account is inferred, none and two get `''`, `''` is not a
+candidate, bad JSON infers), the lookup statement and its rounds, chunking, the UPDATE's re-check and platform rule, and the
+progress round trip through the cursor table's rows.
+
+`sentinel_integration_test.go` runs against the real schema: the dry run is the
+exact gate and writes nothing; the live run writes derived accounts or `''`
+(D4) and a second dry run then reads 0; a user's only account is inferred, `''`
+does not count, two accounts are ambiguous (D5); the lookup finds every user
+when a slice holds more than one statement's worth; idempotency; full coverage at 2, 16 and
+1024 slices; a row filled after the read is not overwritten; an existing
+platform is kept; the `AS OF SYSTEM TIME` form runs; a run stopped after five
+slices and resumed from the stored progress reaches the same table and totals,
+dry and live; a dry run's key refuses a live run; and counts do not disturb a
+neighbouring key.
+
+Mutation-checked: removing the UPDATE's `account_id IS NULL` fails two tests,
+making the slice upper bound inclusive fails one, and saving progress before a
+slice's writes fails two. CI runs the whole package against `make test-db`
+(`.github/workflows/backfill-test.yml`), and treats a skipped integration test
+as a failure.
+
 ## Not done here
 
-`account_id` is still **nullable**. Roughly 3,000 production rows are synthetic
-events carrying no account in any field, so the rule returns NULL for them and
-that is the honest answer. Getting to `NOT NULL` needs a sentinel decision for
-those rows (`''`, as `chat_log.pageid` already uses) — see migration 26 §4.
+`account_id` is still **nullable** until `devops/migrations/gated/39-messages-account-not-null.sql`
+is applied. Roughly 55,000 production rows (not the ~3,000 an early sample
+suggested) carry no account in any field; the backfill leaves them NULL, which
+is the honest answer. `--mode=sentinel` gives each its user's only account
+where there is exactly one, and otherwise `''`, the convention `chat_log.pageid`
+already uses (migration 26 §4). Migration 39 lives outside the
+top-level glob because five test suites still insert NULL `account_id`
+(`planning/multi-platform-phase3-execution.md` §2.6).

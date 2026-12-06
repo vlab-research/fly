@@ -27,6 +27,8 @@ Env files sit next to the app they configure, suffixed by environment:
 | `exporter/.env-staging` | `exporter` | `vstag` |
 | `dashboard-server/.env-media-production` | `dashboard-media` | `vprod` |
 | `dashboard-server/.env-media-staging` | `dashboard-media` | `vstag` |
+| `dashboard-server/.env-provider-webhook-production` | `provider-webhook` (optional; read by dashboard-server and hermes) | `vprod` |
+| `dashboard-server/.env-provider-webhook-staging` | `provider-webhook` (optional; read by dashboard-server and hermes) | `vstag` |
 | `media-proxy/.env-media-production` | `media-proxy` | `vprod` |
 | `media-proxy/.env-media-staging` | `media-proxy` | `vstag` |
 | `devops/backup/.env-media-mirror` | `minio-media-mirror` | `minio` |
@@ -134,6 +136,99 @@ kubectl get secret gbv-bot-envs -n vprod -o json \
 This matters because `accounts.sh` **replaces the whole secret** — applying a
 hand-written file that is missing a key deletes that key from the cluster. Diff
 the file's key list against the live secret before every apply.
+
+## Database logins
+
+CockroachDB runs in secure mode. Every connection must use TLS, and every
+login needs a credential (`server.host_based_authentication.configuration`,
+set by migration 45; a connection without TLS is refused before
+authentication):
+
+| Who | Logs in as | Credential |
+|---|---|---|
+| People and agents investigating anything | `investigator` (read-only) | password, through `devops/cockroach-ro.sh <ns>` |
+| Operators, migrations, writes | `root` | client certificate, through `devops/cockroach-sql.sh <ns>` |
+| Each fly service | its own user (`replybot`, `scribble`, `dean`, ...) | password |
+| sql-exporter (monitoring) | `sql_exporter` | password |
+| bailer CronJobs (`bailer-job/kube/`) | `bailer` | password |
+| vlab platform (database `vlab`) | `vlab` | password |
+
+`chatroach`, `chatreader` and `adopt` are roles that cannot log in.
+
+### Connections must use TLS
+
+Clients encrypt but do not verify the server certificate (it is signed by the
+chart's private CA, which no client carries). How each kind of client asks
+for that:
+
+| Client | Setting |
+|---|---|
+| Go services (dean, scribble, formcentral, dinersclub, exodus) | env `CHATBASE_SSLMODE=require` (the code defaults to `disable`) |
+| node-postgres (replybot, dashboard, media-reconciler) | env `PGSSLMODE=no-verify`. Not `require`: node-postgres reads `require` as "verify the certificate", which fails against the private CA |
+| URL clients (message-worker, exporter, sql-exporter, bailers, vlab `PG_URL`, vlab migration hook) | `?sslmode=require` in the URL |
+| `cockroach-ro.sh`, `cockroach-sql.sh` | already TLS |
+
+A new client that leaves sslmode at `disable` gets `authentication rejected
+by configuration`. Every connection is logged with its transport (`hostssl`
+or `hostnossl`) in each node's `cockroach-data/logs/cockroach-sql-auth.*.log`
+(migration 44).
+
+### Read-only access: `devops/cockroach-ro.sh`
+
+The default way to look at a database, for people and agents alike:
+
+```bash
+bash devops/cockroach-ro.sh vprod                                  # interactive psql
+bash devops/cockroach-ro.sh vprod -c "SELECT count(*) FROM states"
+bash devops/cockroach-ro.sh vprod -A -F $'\t' -c "SHOW CLUSTER SESSIONS"   # TSV
+bash devops/cockroach-ro.sh vprod --db vlab -c "SELECT ..."         # other databases
+bash devops/cockroach-ro.sh vprod url    # holds a tunnel open, prints a URL for any client
+```
+
+`investigator` reads every table in every database (`chatroach`; in vprod also
+`vlab` and `tarot`), including tables created later and `credentials`, plus
+the cluster's own activity: live and past statements and sessions, insights,
+contention, jobs, settings, ranges and `system.*` tables. It cannot write, and
+its sessions start read-only. Statements stop after 5 minutes; for a longer one,
+`SET statement_timeout = '30m'`. On big tables (`messages` has 100M+ rows), add
+`AS OF SYSTEM TIME '-10s'` to read a snapshot without holding up writers.
+
+It needs `kubectl` access and `psql`; it tunnels with `kubectl port-forward`.
+Its password is in the gitignored `devops/cockroach/.env-investigator-<env>`
+(`investigator=<hex>`), kept out of the `cockroach-users` Secret so no pod has
+it. The script finds that file in the main worktree when run from another
+worktree. To rotate: write a new value, then
+`bash devops/cockroach/set-passwords.sh <ns> devops/cockroach/.env-investigator-<env>`.
+
+Grants: `devops/migrations/43-investigator-read-only.sql`, and
+`devops/migrations/prod/18-investigator-read-only.sql` for vlab and tarot.
+
+Each user can touch only the tables its code uses:
+`devops/migrations/41-service-db-grants.sql` lists them. A service that starts
+using a new table fails with SQLSTATE `42501`; add the grant there and re-run
+the migration.
+
+The passwords live in one gitignored file per environment,
+`devops/cockroach/.env-<env>` (`username=password`, hex from
+`openssl rand -hex 32`; template `.env-example`). That one file sets the
+database side and the Kubernetes side:
+
+```bash
+bash devops/cockroach/set-passwords.sh <ns> devops/cockroach/.env-<env>    # ALTER USER ... WITH PASSWORD
+bash devops/secrets.sh <ns> cockroach-users devops/cockroach/.env-<env>    # the Secret pods read
+bash devops/secrets.sh monitoring cockroach-users devops/cockroach/.env-production  # sql-exporter (prod only)
+```
+
+Pods read their password from the `cockroach-users` Secret by key
+(`secretKeyRef` in `devops/values/<env>.yaml`). Clients that take a single URL
+build it with Kubernetes interpolation, e.g.
+`postgresql://exporter:$(DB_PASSWORD)@...`. vlab is the exception: its
+`PG_URL`, password included, is in the gitignored `vlab/devops/.env-toixo`,
+applied as the `vlab-db-envs` Secret.
+
+To rotate a password, change it in the file, run both commands, then restart
+the clients (pods do not reload secrets). Between the two commands the client
+holds the old password, so new connections fail until the restart.
 
 ## Gotcha: database URL schemes
 

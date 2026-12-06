@@ -9,6 +9,8 @@ type Config struct {
 	DbHost     string `env:"CHATBASE_HOST,required"`
 	DbPort     int    `env:"CHATBASE_PORT,required"`
 	DbUser     string `env:"CHATBASE_USER,required"`
+	DbPassword string `env:"CHATBASE_PASSWORD"`
+	DbSSLMode  string `env:"CHATBASE_SSLMODE" envDefault:"disable"`
 	DbMaxConns int    `env:"CHATBASE_MAX_CONNECTIONS,required"`
 	Port       int    `env:"PORT,required"`
 }

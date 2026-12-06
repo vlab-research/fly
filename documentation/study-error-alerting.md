@@ -177,6 +177,10 @@ within-survey detector and a deliberately useless cross-survey one.
   the encoded ref is the ONLY carrier of the shortcode, so guessing would put the respondent
   into the fallback survey, where they answer someone else's questions and look like a
   completion. See `documentation/recruitment-arrival-health.md`.
+- **MEDIA_NOT_IN_LIBRARY** — a media question uses a URL that is not from the media library,
+  on a number whose provider (Turn) sends media only by an id it issued. message-worker
+  reports it; dean does not retry it because nothing can heal it. Study-level issue →
+  **ticket**: upload the file in the media tab and use its URL (`documentation/media.md`).
 - **none** — ERROR state with no specific tag. Often study logic errors.
 
 `FIELD_NOT_FOUND` and `INTERPOLATION_ERROR` are thrown by `form.js` and carry their
@@ -202,7 +206,7 @@ the inventory below.
 | Dimension | Mapping | Class |
 |---|---|---|
 | `error_tag` IN (INTERNAL, STATE_ACTIONS, NETWORK) | `error.platform` | deterministic (platform's fault) |
-| `error_tag` = FORM_NOT_FOUND, FIELD_NOT_FOUND, INTERPOLATION_ERROR, NULL (`none`), or any unrecognized tag | `error.study` | stochastic |
+| `error_tag` = FORM_NOT_FOUND, FIELD_NOT_FOUND, INTERPOLATION_ERROR, MEDIA_NOT_IN_LIBRARY, NULL (`none`), or any unrecognized tag | `error.study` | stochastic |
 | `fb_error_code` IN (10, 190, 551) | `blocked.attrition` | excluded (expected churn) |
 | `fb_error_code` = 100 | `blocked.template_missing` | deterministic |
 | `fb_error_code` = 2022 | `blocked.rate_limit` | deterministic (platform-side) |
@@ -638,6 +642,11 @@ any alertname absent from the whitelist, with no error anywhere.
    - Required field with no valid input (e.g., "enter a number between 1 and 10" but all inputs rejected).
    - Skip logic broken (user can't advance past this question).
    - Confusing wording (user doesn't understand what's being asked).
+   - A `phone_number` question with no declared country, or one that does not
+     match the respondents. Bare local numbers are then refused and the
+     respondent is re-asked indefinitely. Check the question's
+     `properties.default_country_code` and any `validate.country` in its
+     Description; see `documentation/phone-numbers.md` §3.
 
 3. **Contact the study owner:** Create a Linear ticket with the question details. Guide them to fix the validation or clarify the question. If it's a platform bug (validation logic broken in botserver-core), escalate to engineering.
 

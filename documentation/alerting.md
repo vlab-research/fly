@@ -540,7 +540,7 @@ before media landed**, so these series only exist from that apply onward.
 ### Why this section exists at all
 
 CSV exports have never needed a capacity alert, because they are bounded by a
-server-side **3-day lifecycle rule** (`documentation/exports-storage.md`) — the
+server-side **2-day lifecycle rule** (`documentation/exports-storage.md`) — the
 footprint is self-limiting, so a growth alert would only ever report normal
 operation.
 
@@ -577,7 +577,7 @@ remedy is a volume expansion, which takes a human.
 2. Decide what is consuming it: `minio_bucket_usage_total_bytes` per bucket in
    Prometheus separates media (permanent) from exports (transient, `fly` /
    `staging`). A spike in *exports* is usually a large `full_messages` run and
-   will clear within the 3-day window; a rise in *media* will not clear.
+   will clear within the 1-day window; a rise in *media* will not clear.
 3. **Expand, in the repo, not in the cluster.** Raise the
    `volumeClaimTemplates` size in `devops/minio/minio.yaml` and re-apply.
    `standard-rwo` (GKE pd.csi) expands online, so this is non-destructive.
@@ -687,8 +687,8 @@ Worth knowing before reading a clean board as proof that media is healthy:
   missing or dead handle indistinguishable from a reconciler fault without
   looking at the rows.
 - **The read path.** If message-worker's handle lookup errors and it treats the
-  miss as by-URL (§13's "CRDB slow or down" row), or if `MEDIA_HANDLE_USE` is
-  simply off, the rows are perfect and this collector reports perfect health
+  miss as by-URL (§13's "CRDB slow or down" row), or if `MEDIA_PROVIDERS` takes
+  `handle` out of a provider's modes, the rows are perfect and this collector reports perfect health
   while every send degrades. **This is the one failure mode that genuinely
   requires the worker-side counter**, and it is the reason §8.5 should still be
   built eventually.
@@ -865,9 +865,38 @@ Two consequences worth internalising before triaging anything here:
   section describes money not arriving, quietly. Nobody is going to complain and
   escalate it for you; that is what makes the time-to-human the whole game.
 
+### PaymentWaitingOverdue
+`sum by (provider) (survey_payment_waiting_overdue) > 0` for **15m** — **warning**.
+
+Respondents parked on a `payment:*` wait whose wait started between 15 minutes
+and 14 days ago, from sql_exporter's `survey_payment_waiting_overdue` (labelled
+by researcher, survey, shortcode and page, so the series names who is affected).
+Waits that started more than 14 days ago are not counted.
+
+Unlike every other rule in this section it reads the respondent's state, not
+dinersclub's counters, so it also catches a payment that is stuck without
+dinersclub reporting any failure.
+
+When it was written (2026-12-02) it would have fired at once: 6 Girl Effect
+DingConnect waits between 5.5 hours and 11.6 days old, retried by dean daily.
+A further 24 waits had started more than 14 days earlier (17 SSO Morocco, 2 LAC
+Argentina, 5 Girl Effect) and are outside it.
+
+Diagnosis: the payments row of the live-traffic dashboard, then
+`PaymentWalletEmpty` and `PaymentsDeferredByProvider` below.
+
 ### PaymentWalletEmpty
-`increase(dinersclub_payment_results_total{code="INSUFFICIENT_BALANCE"}[1h]) > 0`
+`increase(dinersclub_payment_results_total{code=~"INSUFFICIENT_BALANCE|InsufficientBalance"}[1h]) > 0`
 by provider, for **10m** — **critical**, routes to `#vlab-alerts-critical`.
+
+> **Two spellings, and the reason matters.** dinersclub synthesises
+> `INSUFFICIENT_BALANCE` for Reloadly and giftcards, but keeps DingConnect's own
+> code verbatim — `InsufficientBalance`. Until 2026-09-10 this rule matched only
+> the snake spelling, so the one payment alert that **pages** was blind to every
+> DingConnect wallet, and `recoveryByCode` missed it the same way — a DingConnect
+> empty wallet took the permanent default and told the respondent their payment
+> had failed. Both are fixed. When adding any DingConnect code anywhere, check
+> the spelling in `go-dingconnect/errors.go` first.
 
 **A researcher's provider wallet is empty and respondents who finished a survey
 are not being paid.** This is the alert the whole payment-recovery workstream
@@ -891,10 +920,17 @@ those payments are lost silently.
    SELECT u.email, c.entity, c.key
    FROM chatroach.credentials c
    JOIN chatroach.users u ON u.id = c.userid
-   WHERE c.entity IN ('reloadly', 'dingconnect');
+   WHERE c.entity = 'reloadly'
+      OR (c.entity = 'secrets' AND c.key = 'DINGCONNECT_API_KEY');
    ```
-   There are ~13 accounts across ~10 researchers on production, so this is a
-   short list, not a search.
+   **The two providers are not stored the same way, and `entity = 'dingconnect'`
+   matches nothing.** Reloadly has its own `entity`; DingConnect is a generic
+   secret, `entity = 'secrets'` with `key = 'DINGCONNECT_API_KEY'` (see
+   `TestDingConnectAuth_ReadsGenericSecret`). A query that looks only for an
+   entity named after the provider returns zero rows for DingConnect and reads
+   as "no such account" rather than as a wrong query. There are ~13 Reloadly
+   accounts and (2026-09-11) 2 DingConnect keys, so this is a short list, not a
+   search.
 2. **Size the backlog** — how many people are waiting on this money:
    ```sql
    SELECT count(*) FROM chatroach.states
@@ -908,7 +944,7 @@ those payments are lost silently.
    `payment:results:rate5m{outcome="success"}` climb and the alert resolve an
    hour after the last failure.
 
-> **Do not "fix" this by reclassifying `INSUFFICIENT_BALANCE` as permanent** so
+> **Do not "fix" this by reclassifying `INSUFFICIENT_BALANCE` as `respondent`** so
 > respondents get told. That converts a recoverable delay into a permanent
 > failure for every parked person at once, and it is precisely the behaviour
 > this design replaced.
@@ -948,9 +984,10 @@ retune — and prefer lengthening `transientFor` to raising the count.
 by provider and code, for **15m** — **warning**.
 
 A provider returned an error code that `recoveryByCode` in
-`dinersclub/classify.go` does not know. It defaulted to `permanent`, so **the
-respondent was told the payment failed** — which is the pre-classification
-behaviour, and may well be wrong for this code.
+`dinersclub/classify.go` does not know. It defaulted to `precondition`, so **the
+failure was withheld: the respondent was told nothing and is parked** in
+`WAIT_EXTERNAL_EVENT`. A code nobody has looked at says nothing about the
+respondent's number, so asking them for another one would be a guess.
 
 This alert is not measuring a fault rate. It is asking someone to add a row to a
 table, and the threshold is `0` for that reason. If it fires often, the
@@ -963,10 +1000,108 @@ frequency is itself the finding.
    test asserts that every code in the map is pinned there, so an unpinned
    addition fails the build. That is intentional: a code's class changes what a
    respondent is told, so it should never move as a side effect.
-3. **If the code turns out to be transient or a precondition, the payments
-   already released are lost** — those respondents were taken out of the wait
-   and dean will not re-drive them. Worth checking how many before deciding the
-   change is routine.
+3. **If the code means the number cannot be paid, classify it `respondent`.**
+   Until the row exists those respondents stay parked, and dean's re-drive draws
+   the same refusal each time. Once it is deployed, the next re-drive delivers
+   the failure and the form can ask them for another number. If it is transient
+   or a precondition nothing was lost: they are still in the wait and dean
+   re-drives them.
+
+### PaymentsBlockedByConfiguration
+`increase(dinersclub_payment_results_total{outcome="failure", recovery="precondition", code!~"INSUFFICIENT_BALANCE|InsufficientBalance|PIN_DRIFT|AMOUNT_CURRENCY_MISMATCH|NO_PIN_FOR_OPERATOR|unclassified"}[6h]) > 3`
+by provider and code, for **30m** — **warning**.
+
+Something on our side of the wire is refusing payments: a malformed payment
+block, a missing secret, an amount the provider will not send, revoked
+credentials, DingConnect's rate limit. It is every `precondition` code that has
+no alert of its own — the wallet, pin drift and unclassified codes are excluded
+because `PaymentWalletEmpty`, `PaymentPinDrift` and
+`PaymentUnclassifiedErrorCode` cover them.
+
+**The respondent cannot fix any of these, so they were told nothing** and are
+parked in `WAIT_EXTERNAL_EVENT`. A form's only answer to a delivered failure is
+to ask for another phone number, which would be the wrong question here. None of
+these self-heal and none leave a trace in state, so this alert is the only place
+they are seen.
+
+The window is 6h because dean re-drives a parked respondent every 6h, so a
+standing fault keeps the count up. The threshold is above `0` so one malformed
+test payment stays quiet.
+
+1. The `code` label says what is wrong; `recoveryByCode` in
+   `dinersclub/classify.go` says what each code means, and the dinersclub log
+   line `DinersClub withholding <provider> failure for user ...` carries the
+   user alongside it.
+2. **Decide whose it is.** `AUTH_ERROR` / `AuthenticationFailed` is the
+   researcher re-authorising. `IMPOSSIBLE_AMOUNT`, `INVALID_AMOUNT*`,
+   `INVALID_SKU_CODE`, `INVALID_PAYMENT_DETAILS` and the JSON codes are the
+   survey's payment block. `MISSING_SECRET`, `INVALID_PROVIDER` and
+   `BAD_HTTP_REQUEST` are credentials or deployment configuration.
+   `RateLimited` is DingConnect throttling **or** a per-account-number fraud
+   rule, and it does not say which; it is never retried in-process, only by
+   dean.
+3. Size the backlog with the query under `PaymentWalletEmpty`, narrowed to the
+   provider's wait type (`payment:<provider>`).
+4. **A fix outside the form pays everyone parked** on dean's next sweep
+   (`0 */6 * * *`): credentials, a secret, the provider list. **A fix to the
+   payment block does not**, for the reason given under `PaymentPinDrift` step 4:
+   the re-drive rebuilds the payment from the form version the respondent
+   started on. Bail those respondents into the corrected form
+   (`documentation/bail-systems.md`).
+
+### PaymentPinDrift
+`increase(dinersclub_dingconnect_pin_drift_total[6h]) > 5` by reason, for
+**30m** — **warning**.
+
+A DingConnect payment declares what the respondent should **receive** and pins
+the SKU/SendValue that delivers it. DingConnect's commission rates move, so a
+pin that was right when the survey was written drifts until it delivers
+something else — and dinersclub refuses the payment rather than silently paying
+the wrong incentive (`planning/dingconnect-amount-resolution.md`).
+
+**Refusing is correct. Being invisible was not.** `PIN_DRIFT`,
+`AMOUNT_CURRENCY_MISMATCH` and `NO_PIN_FOR_OPERATOR` are classified
+`precondition`, so the failure is withheld: the respondent is told nothing,
+stays parked, and no state records the code. Nothing self-heals: until
+the researcher re-declares the pin, **every** respondent reaching that payment
+point fails. On 2026-09-10 this was 51 refused payments over 48h on vprod — the
+single largest DingConnect failure mode — with no alert watching it.
+
+1. The dinersclub log line carries everything you need: the SKU, what it now
+   delivers, and the window the survey declared. E.g. *"pinned SkuCode
+   BO_NV_TopUp at SendValue 2.75 now delivers 27.33 BOB, outside the declared
+   window 11-17 BOB; a commission rate has moved"*.
+2. Find the affected form. A withheld failure writes nothing to `md`, so look
+   for the form whose respondents are parked on a DingConnect payment:
+   ```sql
+   SELECT current_form, count(*), max(updated)
+   FROM states
+   WHERE current_state = 'WAIT_EXTERNAL_EVENT'
+     AND state_json->'wait'->'value'->>'type' = 'payment:dingconnect'
+   GROUP BY 1 ORDER BY 3 DESC;
+   ```
+   This counts everyone waiting on DingConnect, not only drift; the user id in
+   the `PIN DRIFT` log line ties a form to the drift.
+3. **This is the researcher's to fix, not ours.** The pin has to be re-declared
+   against the current catalogue. `reason="out_of_window"` means the SendValue
+   still resolves but delivers outside the declared tolerance;
+   `reason="sku_missing"` means the pinned SKU is gone entirely. Widening the
+   declared tolerance is the wrong fix — it buys quiet by accepting an incentive
+   nobody chose. The structural answer is `on_drift: "resolve"`, which is
+   **accepted as config but not implemented** (`dinersclub/dingconnect.go:330`
+   rejects it); if this alert becomes routine, implementing it is the work.
+4. **Respondents already refused are not recovered by re-declaring the pin.**
+   They are still parked and dean re-drives them every 6h, but the re-drive
+   rebuilds the payment from the form version the respondent started on
+   (`replybot/lib/typewheels/transition.js` resolves the form at
+   `md.startTime`; `MAKE_PAYMENT` in `machine.js` reads the payment block from
+   it), which carries the same stale pin. The corrected pin is a new version
+   that only new respondents get. That is by design, and the recovery is a
+   bail (`documentation/bail-systems.md`): once the pin is re-declared, move
+   the parked respondents into the corrected form, where they enter on the
+   current version. Count them first to size the bail. On WhatsApp a bail's
+   first message to anyone outside the 24-hour window must be an approved
+   template (`documentation/whatsapp-templates.md`).
 
 ### DinersClubProcessingFaults
 `increase(dinersclub_processing_faults_total[30m]) > 10` by stage, for **15m** —
@@ -1101,7 +1236,8 @@ than guessing — guessing would mean the fallback survey and the failure above.
    SELECT pageid, platform, count(*)
    FROM states
    WHERE error_tag = 'REF_DECODE'
-     AND errored_at > now() - INTERVAL '2 hours'
+     AND to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)
+         > now() - INTERVAL '2 hours'
    GROUP BY 1, 2;
    ```
    One page → one study's ads. Many pages → a bad encoder deploy in vlab.

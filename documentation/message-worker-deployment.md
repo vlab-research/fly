@@ -172,7 +172,14 @@ up stalls polling for the whole pod — including workers sitting idle. See
 6 replicas is maximum useful parallelism — a 7th pod idles. Going beyond that
 means adding partitions first.
 
-Production runs 6 replicas as of 2026-08-17.
+Production runs **3 replicas** (`devops/values/production.yaml:1093`, confirmed
+against the live deployment 2026-09-04) against a 6-partition topic, so each pod
+owns **2 partitions**. That is deliberate: more partitions than consumers means
+headroom to scale pods without repartitioning, which would remap key to
+partition and break the per-key ordering that key affinity exists to provide.
+
+> An earlier version of this line said "6 replicas as of 2026-08-17" and treated
+> 6 as the tuned state. That was stale.
 
 ### Rebalance replays duplicate sends
 
@@ -189,6 +196,144 @@ owner, and those commands send twice. With `CommitInterval: 5s` that is up to
 This predates multi-replica operation (a single pod already replayed on every
 deploy), but rebalances are more frequent now. The fix belongs in the `burrow`
 repo: expose the callback so `SubscribeTopics` can pass it instead of `nil`.
+
+### A slow send stalls commits for the whole pod
+
+The three levers above assume `ProcessCommand` returns quickly. It is worth
+stating what breaks when it does not, because the answer is not "that one
+message is late."
+
+Burrow's `SequenceTracker` assigns **one monotonic sequence across all
+partitions**, and `FindCommittableOffset` (`gap.go:6-15`) walks forward from the
+last committed sequence and stops at the first unprocessed one. So a single
+worker blocked in `processFunc` (`pool.go:153`) holds a gap open, and **no
+offsets commit behind it, on any partition, until it returns.**
+
+Combined with the unwired rebalance callback above, that turns the duplicate-send
+window from `CommitInterval` (5s) into however long the slowest in-flight command
+takes. A rolling deploy during a 3-minute stall re-sends 3 minutes of traffic.
+
+Two further thresholds follow, in order:
+
+| after | what happens | why |
+|---|---|---|
+| ~10 queued commands for one worker | the **whole pod** stops polling | per-worker buffers are `JobQueueSize / NumWorkers` (`pool.go:75`) = 1000/100 = 10; `pollLoop` blocks on the send at `pool.go:206`, and polling is single-threaded (`pool.go:118`) |
+| 5 minutes without polling | consumer evicted, rebalance | `max.poll.interval.ms` is not set in the consumer `ConfigMap` (`main.go:75-80`), so librdkafka's 300000ms default applies |
+
+Note the second row's interaction with `NUM_WORKERS`: because per-worker buffers
+are `JobQueueSize / NumWorkers` and `JobQueueSize` stays at burrow's default
+1000, **raising `NUM_WORKERS` shrinks each buffer and makes the poll stall
+arrive sooner.** Raise `JobQueueSize` alongside it, or the extra workers make
+this failure mode worse rather than better.
+
+burrow's `KEY_AFFINITY.md` calls the poll stall low-risk on the grounds that "a
+single user cannot receive enough commands to fill a buffer." That holds while
+processing is fast. It is not one user's commands that fill a buffer — it is
+every user id hashing to the same worker index.
+
+One further consequence of the global tracker, which matters at 2 partitions per
+pod: the stall is not confined to the partition that caused it. Burrow assigns a
+single sequence across every assigned partition, so a gap on one blocks commits
+on the other.
+
+This is the constraint that bounds any in-worker retry or backoff scheme; see
+`planning/`-adjacent work on WhatsApp error 131056 for a worked example.
+
+### Status: fixed in burrow, adopted here
+
+Everything above describes burrow `v0.1.5`. `message-worker` runs `v0.2.0`,
+which fixes all of it:
+
+| the problem above | how it was fixed |
+|---|---|
+| a gap on one partition blocks commits on the other | offsets are tracked per partition; there is no global sequence |
+| ~10 queued commands stop the whole pod polling | work is claimed by key, not by a queue bound to a worker, so a slow key holds one worker and blocks nothing |
+| raising `NUM_WORKERS` shrinks buffers and makes it worse | `QueueSizePerWorker` is per worker and is not divided by anything |
+| the rebalance callback is never attached | `main.go` calls `pool.Subscribe`; subscribing the consumer directly cannot attach it |
+| a slow message widens the redelivery window | a stalled partition no longer holds back the others' commits |
+
+`max.poll.interval.ms` is set explicitly in the consumer `ConfigMap` at
+librdkafka's own default of 300000ms — a no-op in value, but the eviction budget
+is now a number someone chose.
+
+#### Ordering needs no configuration
+
+Commands are keyed by `user_id`. Burrow processes a key on at most one worker at
+a time, so a user's messages reach the platform in the order replybot produced
+them, whatever `NUM_WORKERS` is set to. The v0.1.5-era `KeyAffinity` flag is
+gone; there is no longer a setting to forget.
+
+Because nothing is bound to a worker, `NUM_WORKERS` can also be changed freely.
+The old warning about only changing it on a planned restart — it remapped which
+worker served which key — no longer applies.
+
+#### `NUM_WORKERS` is pool-wide
+
+It is this pod's worker count, full stop. It was briefly per-partition in
+`v0.1.6`; in `v0.2.0` it is pool-wide again and does not move with partition
+assignment, so a scale-down no longer concentrates concurrency onto one pod.
+
+| env | value | pods | in flight |
+|---|---|---|---|
+| production | 48 | 3 | **144** |
+| staging | 48 | 1 | **48** |
+
+Both were raised so fleet-wide concurrency stays where `v0.1.6` put it, which
+was itself a deliberate increase over `v0.1.5`'s 72. Two reasons:
+
+- **A retry ladder parks a worker for its whole duration.** Headroom is what
+  stops one parked user from costing every other user their throughput.
+- **It does not widen 131056 exposure.** That error is a
+  *(business account, consumer account)* **pair** rate limit, scoped to one
+  recipient. Sends to different users never contend for it, and a single user is
+  already serialized onto one worker. The trigger is one user generating events
+  faster than the cooldown, not the fleet sending faster in aggregate.
+
+#### Backpressure
+
+The pool buffers at most `QueueSizePerWorker x NUM_WORKERS` jobs — 10 × 48 = 480
+per pod. Beyond that the poll loop waits.
+
+That bound is a real overload signal: reaching it means every worker is busy
+*and* the buffer behind them is full. One slow key cannot cause it, because a
+slow key holds one worker and leaves the rest free.
+
+Keep the depth small. Buffered jobs are uncommitted offsets, redelivered on any
+crash or rebalance — and here redelivery means re-sending to real people. Kafka
+already holds them durably for 31 days.
+
+`Stats.JobsQueued` sitting at the bound means saturation; `Stats.KeysPending`
+shows how many distinct users have work outstanding.
+
+### Retry: what retries where
+
+Two mechanisms retry a failed send, and they own different error codes.
+
+**In the worker, in place.** `WHATSAPP_RETRY_CODES` (default `131056`) lists the
+Cloud API codes retried inside `processFunc`, bounded by `MAX_RETRY_ATTEMPTS`,
+`INITIAL_BACKOFF_MS`, `MAX_BACKOFF_MS` and `MAX_RETRY_ELAPSED`. All four are read
+together and the tightest bound wins; `MAX_RETRY_ELAPSED` is the real control,
+because under a doubling delay the attempt count is a poor proxy for elapsed
+time.
+
+Only 131056 by default. It is the *(business account, consumer account)* pair
+rate limit — scoped to **one recipient**, with a cooldown measured at ≤88.6s.
+Retrying it in place is safe because commands are keyed by `user_id` and burrow
+processes a key on one worker at a time, so the retry cannot contend with itself
+and delays no other recipient.
+
+**In dean, on a schedule.** `DEAN_FB_CODES` covers the rest: the account-wide
+throughput limits (4, 80007, 130429) and the long-lived ones (131048 spam,
+131057 maintenance). Retrying account-wide limits per message across every
+worker is a thundering herd — each worker backs off independently and they all
+return together to re-trip the limit. Those want a scheduled sweep, which is
+what dean's `respondings` CronJob (`*/30`) provides.
+
+The split is deliberate: **per-recipient limits retry in place, account-wide and
+long-lived limits retry on a schedule.**
+
+Note the two lists disagree on purpose, and both are environment variables — if
+you move a code from one to the other, move it out of the list it was in.
 
 ## Token Store Compatibility
 

@@ -91,6 +91,15 @@ const MEDIA_TYPE_LIMITS = {
 const ALLOWED_MIME_TYPES = Object.values(MEDIA_TYPE_LIMITS)
   .flatMap(limit => limit.mimeTypes);
 
+// The backstop against unbounded memory for any way bytes can arrive — the
+// multer cap in media.routes.js and the URL fetch in media.service.js. It is
+// the LARGEST per-type limit (documents, 100 MB) so every per-type refusal
+// still comes from validateUpload with the actual number in it; a file over
+// this is beyond every limit we have, and its message can safely be generic.
+const MAX_UPLOAD_BYTES = Math.max(
+  ...Object.values(MEDIA_TYPE_LIMITS).map(limit => limit.maxBytes),
+);
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const MINUTE = 60 * 1000;
@@ -246,6 +255,98 @@ function parseAssetId(url) {
   if (!m) return null;
   // gen_random_uuid() emits lowercase, so the column is lowercase.
   return m[1].toLowerCase();
+}
+
+// --------------------------------------------------------------------------
+// Source URLs — what the server may fetch on a caller's behalf
+// --------------------------------------------------------------------------
+
+/*
+ * The server fetching a URL for a caller is a server-side request forgery
+ * surface: from inside the cluster it can reach services the caller cannot.
+ * These two functions are the pure half of the defence (media.service.js
+ * resolves the hostname and checks the address with isPublicAddress too).
+ */
+
+const PRIVATE_HOST_SUFFIXES = ['.local', '.localhost', '.internal', '.svc', '.cluster.local'];
+
+function parseIPv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  return parts.every(n => n <= 255) ? parts : null;
+}
+
+/** True for an address the public internet can route to. */
+function isPublicAddress(address) {
+  if (typeof address !== 'string' || !address) return false;
+  let ip = address.toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+
+  // IPv4-mapped IPv6 (::ffff:10.0.0.1) is judged as the IPv4 it wraps.
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) ip = mapped[1];
+
+  const v4 = parseIPv4(ip);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 0 || a === 10 || a === 127) return false; // this-net, private, loopback
+    if (a === 169 && b === 254) return false; // link-local, and the cloud metadata service
+    if (a === 172 && b >= 16 && b <= 31) return false; // private
+    if (a === 192 && b === 168) return false; // private
+    if (a === 100 && b >= 64 && b <= 127) return false; // carrier-grade NAT
+    if (a >= 224) return false; // multicast and reserved
+    return true;
+  }
+
+  if (ip.includes(':')) {
+    if (ip === '::' || ip === '::1') return false;
+    const head = parseInt(ip.split(':')[0] || '0', 16);
+    if (head >= 0xfc00 && head <= 0xfdff) return false; // unique local
+    if (head >= 0xfe80 && head <= 0xfebf) return false; // link-local
+    if (head >= 0xff00) return false; // multicast
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * -> { ok: true, url } | { ok: false, error }
+ *
+ * http(s) only, and no host that names something inside the cluster or the
+ * machine. A hostname that survives this is still resolved and its address
+ * checked before anything is fetched.
+ */
+function checkSourceUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch (e) {
+    return { ok: false, error: `source_url is not a valid URL: ${JSON.stringify(value)}` };
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { ok: false, error: `source_url must be http or https, not ${url.protocol.replace(':', '')}` };
+  }
+
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const literal = host.startsWith('[') ? host.slice(1, -1) : host;
+  const isLiteral = parseIPv4(literal) !== null || literal.includes(':');
+
+  if (
+    host === 'localhost' ||
+    PRIVATE_HOST_SUFFIXES.some(suffix => host.endsWith(suffix)) ||
+    !host.includes('.') && !isLiteral ||
+    (isLiteral && !isPublicAddress(literal))
+  ) {
+    return {
+      ok: false,
+      error: `source_url host "${url.hostname}" is not a public address; only publicly reachable URLs can be fetched.`,
+    };
+  }
+
+  return { ok: true, url: url.toString() };
 }
 
 // --------------------------------------------------------------------------
@@ -561,6 +662,26 @@ function buildAssetRecord(email, hash, meta) {
   };
 }
 
+const DURATION_UNITS = { ms: 1, s: 1000, m: 60 * 1000, h: 3600 * 1000, d: 86400 * 1000 };
+
+/**
+ * Parses a Go-style duration ("72h", "30m", "7d") to milliseconds. PURE.
+ *
+ * THE UNIT IS REQUIRED. `refreshMargin: "72h"` in devops/values/<env>.yaml is
+ * the operator-facing spelling, and accepting a bare number there would be
+ * ambiguous enough to be dangerous: read as milliseconds, "72" is a margin of
+ * 72ms, which silently disables refresh-ahead and leaves every handle to die
+ * between ticks with nothing erroring.
+ *
+ * @returns {number|null} null when the input is not a duration
+ */
+function parseDuration(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)\s*$/.exec(String(value));
+  if (!m) return null;
+  return Number(m[1]) * DURATION_UNITS[m[2]];
+}
+
 // --------------------------------------------------------------------------
 // Reconciliation
 // --------------------------------------------------------------------------
@@ -591,6 +712,8 @@ function normalizeHandle(h) {
   return {
     assetId: String(assetId).toLowerCase(),
     accountId: String(accountId),
+    // The column's default: every handle written before it existed came from Graph.
+    provider: h.provider || 'meta',
     platformMediaId: platformMediaId || null,
     uploadedAt: toMs(uploadedAt),
     expiresAt: toMs(expiresAt),
@@ -603,7 +726,13 @@ function normalizeAccount(a) {
   const userid = a.userid !== undefined ? a.userid : a.user_id;
   const platform = canonicalPlatform(a.platform !== undefined ? a.platform : a.entity);
   if (!accountId || !userid) return null;
-  return { accountId: String(accountId), userid: String(userid), platform };
+  return {
+    accountId: String(accountId),
+    userid: String(userid),
+    platform,
+    provider: a.provider || 'meta',
+    frozen: a.frozen === true,
+  };
 }
 
 function normalizeAsset(a) {
@@ -613,21 +742,34 @@ function normalizeAsset(a) {
 }
 
 /**
+ * A handle's lifetime for one (platform, provider): the provider's configured
+ * handle_ttl (media.providers.js), else the platform's TTL. null means it never
+ * expires; undefined means nothing is known, which writers must refuse.
+ *
+ * @param {string} platform - canonical
+ * @param {string} provider
+ * @param {Object} [mediaProviders] - parsed MEDIA_PROVIDERS
+ * @param {Object} [platformTtls] - DEFAULT_RECONCILE_POLICY.ttlMs
+ * @returns {number|null|undefined}
+ */
+function handleTtlFor(platform, provider, mediaProviders, platformTtls) {
+  const entry = (mediaProviders || {})[provider];
+  if (entry && entry.handleTtlMs !== undefined) return entry.handleTtlMs;
+  const ttl = (platformTtls || {})[platform];
+  return ttl === undefined ? undefined : ttl;
+}
+
+/**
  * When this handle stops being usable, in ms.
  *
- * expires_at wins when the platform told us one. Otherwise the lifetime is
- * derived from uploaded_at plus the platform's TTL — from upload, never from
- * last use (§2). A handle with a TTL but no uploaded_at has an unknowable age
- * and is treated as already over.
- *
- * null means "no plannable end of life", which now happens ONLY for a platform
- * absent from policy.ttlMs. Both platforms we fan out to have a finite TTL
- * (Messenger 90 days, WhatsApp 30) — see the warning on
- * DEFAULT_RECONCILE_POLICY before adding a third without one.
+ * expires_at wins when the provider told us one. Otherwise the lifetime is
+ * derived from uploaded_at plus the TTL — from upload, never from last use
+ * (§2). A handle with a TTL but no uploaded_at has an unknowable age and is
+ * treated as already over. null means "no plannable end of life": the
+ * (platform, provider) has no TTL, i.e. its handle_ttl is "none".
  */
-function endOfLife(handle, platform, policy) {
+function endOfLife(handle, ttl) {
   if (handle.expiresAt !== null) return handle.expiresAt;
-  const ttl = (policy.ttlMs || {})[platform];
   if (!ttl) return null;
   if (handle.uploadedAt === null) return -Infinity;
   return handle.uploadedAt + ttl;
@@ -644,16 +786,24 @@ function endOfLife(handle, platform, policy) {
  *   - a handle nearing the end of its life
  *   - an account connected after the asset was uploaded (backfill)
  *   - a handle for an account the owner no longer has (prune)
+ *   - a handle issued by another provider than the account's current one: the
+ *     number moved (say Meta to Turn), and message-worker only reads handles
+ *     for the account's provider, so the old one is never used again
+ *
+ * A `frozen` account is one we keep no handles for right now (media.providers
+ * classifyAccount: link-only, unknown provider, no key). It gets no uploads, and
+ * its existing handles are not pruned either, so a transient credentials
+ * problem cannot throw away a library of good handles.
  *
  * IDEMPOTENT: apply the returned actions, run it again with the same clock, and
  * it returns nothing. That property is what makes it safe to run on a tick.
  *
  * @param {Date|number} now
  * @param {Array<{id, userid}>} assets
- * @param {Array<{userid, accountId, platform}>} accounts
- * @param {Array<{assetId, accountId, platformMediaId, uploadedAt, expiresAt}>} handles
- * @param {{ttlMs, refreshMarginMs, prune}} policy
- * @returns {Array<{type:'create'|'refresh'|'prune', assetId, accountId, platform, reason}>}
+ * @param {Array<{userid, accountId, platform, provider, frozen}>} accounts
+ * @param {Array<{assetId, accountId, provider, platformMediaId, uploadedAt, expiresAt}>} handles
+ * @param {{ttlMs, mediaProviders, refreshMarginMs, prune}} policy
+ * @returns {Array<{type:'create'|'refresh'|'prune', assetId, accountId, platform, provider, reason}>}
  */
 function planReconcile(now, assets, accounts, handles, policy) {
   const p = policy || DEFAULT_RECONCILE_POLICY;
@@ -687,16 +837,22 @@ function planReconcile(now, assets, accounts, handles, policy) {
     const existing = handlesByAsset.get(asset.id) || new Map();
 
     for (const account of owned) {
+      if (account.frozen) continue;
       const handle = existing.get(account.accountId);
       if (!handle) {
         actions.push(action('create', asset.id, account, 'missing'));
+        continue;
+      }
+      if (handle.provider !== account.provider) {
+        actions.push(action('refresh', asset.id, account, 'provider_changed'));
         continue;
       }
       if (!handle.platformMediaId) {
         actions.push(action('refresh', asset.id, account, 'dead'));
         continue;
       }
-      const end = endOfLife(handle, account.platform, p);
+      const ttl = handleTtlFor(account.platform, account.provider, p.mediaProviders, p.ttlMs);
+      const end = endOfLife(handle, ttl);
       if (end !== null && end <= deadline) {
         actions.push(action('refresh', asset.id, account, 'expiring'));
       }
@@ -724,12 +880,22 @@ function planReconcile(now, assets, accounts, handles, policy) {
 }
 
 function action(type, assetId, account, reason) {
-  return { type, assetId, accountId: account.accountId, platform: account.platform, reason };
+  return {
+    type,
+    assetId,
+    accountId: account.accountId,
+    platform: account.platform,
+    provider: account.provider,
+    reason,
+  };
 }
 
 module.exports = {
   MEDIA_TYPE_LIMITS,
   ALLOWED_MIME_TYPES,
+  MAX_UPLOAD_BYTES,
+  isPublicAddress,
+  checkSourceUrl,
   DEFAULT_RECONCILE_POLICY,
   OCTET_STREAM,
   canonicalPlatform,
@@ -744,4 +910,6 @@ module.exports = {
   validateUpload,
   buildAssetRecord,
   planReconcile,
+  handleTtlFor,
+  parseDuration,
 };

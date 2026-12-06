@@ -1,12 +1,20 @@
 import os
+import signal
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
-from .exporter import ExportOptions, export_data, export_chat_log, export_full_messages
+from .exporter import (
+    NON_RETRYABLE_ERRORS,
+    ExportOptions,
+    export_chat_log,
+    export_data,
+    export_full_messages,
+)
 from .db import query, execute
 from .log import log
 
@@ -15,7 +23,11 @@ load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", "5"))
 MAX_EXPORT_RETRIES = int(os.getenv("MAX_EXPORT_RETRIES", "3"))
-STUCK_TIMEOUT_MINUTES = int(os.getenv("STUCK_TIMEOUT_MINUTES", "120"))
+# A running job refreshes locked_at every HEARTBEAT_SECONDS, so one whose lock is
+# older than STUCK_TIMEOUT_MINUTES has lost its worker (e.g. the pod was
+# OOMKilled) and is handed to another, however long the export itself takes.
+STUCK_TIMEOUT_MINUTES = int(os.getenv("STUCK_TIMEOUT_MINUTES", "10"))
+HEARTBEAT_SECONDS = int(os.getenv("HEARTBEAT_SECONDS", "60"))
 WORKER_THREADS = int(os.getenv("WORKER_THREADS", "4"))
 
 
@@ -43,9 +55,10 @@ def claim_job(cnf, max_retries, stuck_timeout_minutes):
     SELECT a candidate, then UPDATE only if it's still Requested — safe for
     concurrent workers since only one UPDATE will succeed per job_id.
 
-    Returns the claimed row dict, or None if no work is available.
-    If retry_count exceeds max_retries after claiming, marks the job Failed
-    and returns None.
+    Returns the claimed row dict, or None if no work is available. Claiming
+    removes metadata.error, left by an earlier failure of a job requested
+    again. If retry_count exceeds max_retries after claiming, marks the job
+    Failed and returns None.
     """
     # Reset stale in-flight jobs (any worker-managed status with an old lock).
     # Idempotent — safe for all threads to run on every poll.
@@ -71,7 +84,8 @@ def claim_job(cnf, max_retries, stuck_timeout_minutes):
     # Step 2: guarded UPDATE — concurrent workers safely lose the race
     rows = list(query(cnf, """
         UPDATE export_status
-        SET status = 'Processing', locked_at = NOW(), retry_count = retry_count + 1
+        SET status = 'Processing', locked_at = NOW(), retry_count = retry_count + 1,
+            metadata = metadata - 'error'
         WHERE id = %s AND status = 'Requested'
         RETURNING id, user_id, survey_id, source, options, retry_count
     """, vals=(job_id,), as_dict=True))
@@ -82,19 +96,71 @@ def claim_job(cnf, max_retries, stuck_timeout_minutes):
     job = rows[0]
 
     if job['retry_count'] > max_retries:
-        execute(cnf, """
-            UPDATE export_status SET status = 'Failed', locked_at = NULL WHERE id = %s
-        """, vals=(job['id'],))
+        mark_failed(cnf, job['id'], f"export did not finish in {max_retries} attempts")
         log.error(f"export {job['id']} exceeded max retries ({max_retries}), marked Failed")
         return None
 
     return job
 
 
+def heartbeat(cnf, export_id):
+    """Marks a running job's lock as fresh, so it is not reset as stuck."""
+    execute(cnf, """
+        UPDATE export_status SET locked_at = NOW()
+        WHERE id = %s AND status NOT IN ('Requested', 'Finished', 'Failed')
+    """, vals=(export_id,))
+
+
+@contextmanager
+def heartbeating(cnf, export_id, interval):
+    """
+    Calls heartbeat() every `interval` seconds, from its own thread, while the
+    block runs. A failed heartbeat is logged and the next one tried: the export
+    must not fail over it, and if they keep failing the job is reset as stuck.
+    """
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(interval):
+            try:
+                heartbeat(cnf, export_id)
+            except Exception as e:
+                log.warning(f"export {export_id} heartbeat failed: {e}")
+
+    t = threading.Thread(target=beat, daemon=True, name=f"heartbeat-{export_id}")
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join()
+
+
+def release_job(cnf, export_id):
+    """
+    Hands a job this process can no longer finish back to the queue, without
+    counting the attempt: being shut down is not the export's failure.
+    """
+    execute(cnf, """
+        UPDATE export_status
+        SET status = 'Requested', locked_at = NULL, retry_count = GREATEST(retry_count - 1, 0)
+        WHERE id = %s AND status NOT IN ('Requested', 'Finished', 'Failed')
+    """, vals=(export_id,))
+
+
 def reset_for_retry(cnf, export_id):
     execute(cnf, """
         UPDATE export_status SET status = 'Requested', locked_at = NULL WHERE id = %s
     """, vals=(export_id,))
+
+
+def mark_failed(cnf, export_id, error):
+    execute(cnf, """
+        UPDATE export_status
+        SET status = 'Failed', locked_at = NULL,
+            metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('error', %s::STRING)
+        WHERE id = %s
+    """, vals=(str(error)[:500], export_id))
 
 
 def process_job(cnf, job):
@@ -117,32 +183,119 @@ def process_job(cnf, job):
         export_data(cnf, export_id, user, survey, opts)
 
 
-def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, poll_interval):
-    log.info(f"worker {thread_id} started")
-    while True:
+def run_job(cnf, job, max_retries, worker="", heartbeat_seconds=HEARTBEAT_SECONDS):
+    """
+    Process a claimed job. If it fails, put it back for another attempt unless
+    that was its last or the error would recur on every attempt; only then is
+    it Failed, with the error in metadata.
+    """
+    try:
+        with heartbeating(cnf, job['id'], heartbeat_seconds):
+            process_job(cnf, job)
+    except NON_RETRYABLE_ERRORS as e:
+        log.error(f"{worker}export {job['id']} failed, not retrying: {e}")
+        mark_failed(cnf, job['id'], e)
+    except BaseException as e:
+        log.error(f"{worker}export {job['id']} failed (attempt {job['retry_count']}): {e}")
+        if job['retry_count'] < max_retries:
+            reset_for_retry(cnf, job['id'])
+        else:
+            mark_failed(cnf, job['id'], e)
+
+
+class Shutdown:
+    """
+    Whether this process is shutting down, and which job each worker is
+    running. Claiming a job and recording it happen under one lock with the
+    shutdown check, so every job is either refused or seen by begin().
+    """
+
+    def __init__(self):
+        self.requested = threading.Event()
+        self._lock = threading.Lock()
+        self._running = {}
+
+    def claim(self, worker_id, claim):
+        with self._lock:
+            if self.requested.is_set():
+                return None
+            job = claim()
+            if job is not None:
+                self._running[worker_id] = job['id']
+            return job
+
+    def done(self, worker_id):
+        with self._lock:
+            self._running.pop(worker_id, None)
+
+    def begin(self):
+        """Refuses every later claim. Returns the ids of the jobs in flight."""
+        with self._lock:
+            self.requested.set()
+            return list(self._running.values())
+
+
+def handle_sigterm(cnf, shutdown, exit=os._exit):
+    """
+    Releases the jobs in flight and exits at once. Kubernetes kills the pod
+    30 s after SIGTERM, mid-export, so finishing is not an option; released,
+    a job goes to another pod on its next poll instead of waiting out
+    STUCK_TIMEOUT_MINUTES.
+    """
+    jobs = shutdown.begin()
+    log.info(f"SIGTERM: releasing {len(jobs)} running export(s) and exiting")
+    for export_id in jobs:
         try:
-            job = claim_job(database_url, max_retries, stuck_timeout_minutes)
+            release_job(cnf, export_id)
+        except Exception as e:
+            log.error(f"could not release export {export_id}, it will be reset as stuck: {e}")
+    exit(0)
+
+
+def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, poll_interval,
+                shutdown):
+    log.info(f"worker {thread_id} started")
+    while not shutdown.requested.is_set():
+        try:
+            job = shutdown.claim(
+                thread_id, lambda: claim_job(database_url, max_retries, stuck_timeout_minutes)
+            )
             if job is None:
-                time.sleep(poll_interval)
+                shutdown.requested.wait(poll_interval)
                 continue
             try:
-                process_job(database_url, job)
-            except BaseException as e:
-                log.error(f"worker {thread_id} export {job['id']} failed (attempt {job['retry_count']}): {e}")
-                if job['retry_count'] < max_retries:
-                    reset_for_retry(database_url, job['id'])
+                run_job(database_url, job, max_retries, worker=f"worker {thread_id} ")
+            finally:
+                shutdown.done(thread_id)
         except BaseException as e:
             log.error(f"worker {thread_id} unexpected error: {e}")
-            time.sleep(poll_interval)
+            shutdown.requested.wait(poll_interval)
+
+
+def check_timing(stuck_timeout_minutes, heartbeat_seconds):
+    """
+    Fails fast on a stuck timeout that a live job's heartbeats can't stay
+    ahead of: every long export would be reset and run twice.
+    """
+    if stuck_timeout_minutes * 60 < 3 * heartbeat_seconds:
+        raise ValueError(
+            f"STUCK_TIMEOUT_MINUTES={stuck_timeout_minutes} must be at least three "
+            f"heartbeats (HEARTBEAT_SECONDS={heartbeat_seconds})"
+        )
 
 
 def app():
+    check_timing(STUCK_TIMEOUT_MINUTES, HEARTBEAT_SECONDS)
     log.info(f"starting {WORKER_THREADS} export worker threads (poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_EXPORT_RETRIES})")
+    shutdown = Shutdown()
+    # The handler runs on this, the main thread, between its sleeps.
+    signal.signal(signal.SIGTERM, lambda *_: handle_sigterm(DATABASE_URL, shutdown))
 
     def start_worker(i):
         t = threading.Thread(
             target=worker_loop,
-            args=(i, DATABASE_URL, MAX_EXPORT_RETRIES, STUCK_TIMEOUT_MINUTES, POLL_INTERVAL_SECONDS),
+            args=(i, DATABASE_URL, MAX_EXPORT_RETRIES, STUCK_TIMEOUT_MINUTES, POLL_INTERVAL_SECONDS,
+                  shutdown),
             daemon=True,
             name=f"export-worker-{i}",
         )

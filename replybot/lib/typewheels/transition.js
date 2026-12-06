@@ -1,4 +1,4 @@
-const { exec, apply, act, update } = require('./machine')
+const { exec, apply, stampInbound, act, update } = require('./machine')
 const { eventPlatform } = require('./utils')
 const { getForm } = require('./ourform')
 const { responseVals } = require('../responses/responser')
@@ -36,7 +36,7 @@ class Machine {
     // which is also where the missing-platform guess is logged).
     const platform = eventPlatform(parsedEvent)
     const output = exec(state, parsedEvent)
-    const newState = apply(state, output)
+    const newState = stampInbound(apply(state, output), parsedEvent)
     return { newState, output, page, platform }
   }
 
@@ -136,7 +136,9 @@ class Machine {
         }
       }
 
-      if (output.action === 'RESET') {
+      if (output.action === 'RESET' || output.action === 'RESTORE_STATE') {
+        // Publish the new state and nothing else. RESTORE_STATE must not reach
+        // actionsResponses: its getForm lookup fails on the damaged md a restore exists to fix.
         return {
           publish: true,
           timestamp,

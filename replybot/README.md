@@ -109,11 +109,99 @@ payload, raw }`) before the state machine sees them. The machine
 
 The `lib/chat-log/publisher.js` module publishes chat log entries to a Kafka topic for every visible message in a conversation (both bot echoes and user messages). This feeds the `chat_log` database table via a downstream scribble sink.
 
+## Outbound command publishing and the producer's Kafka config
+
+`lib/index.js`'s `processor()` is the whole outbound side, and it does more work than the
+name `publishCommands` suggests. For every event that produces a report, the sequence is
+fully serial and fully awaited, **in this order**:
+
+```
+publishReport (HTTP POST to hermes /synthetic)   -- index.js:98
+  → publishState (Kafka produce, state topic)    -- index.js:101
+  → stateStore.updateState (Redis SETEX)         -- index.js:102
+  → publishResponses (Kafka produce)             -- index.js:105, conditional
+  → publishPayment (Kafka produce)                -- index.js:108, conditional
+  → publishCommands (Kafka produce, commands topic) -- index.js:111
+```
+
+`publishCommands` runs **last**, not first — every send-message/handoff command sits
+behind a hermes round trip, a Redis write, and up to two other Kafka produce calls before
+its own produce call is even reached.
+
+**`issued_at`** (`lib/typewheels/transition.js:79`/`:92`, inside `buildCommands`) is
+stamped *after* the state machine has already computed the response (`getForm`, `act`,
+`responseVals` all run first in `actionsResponses`), so replybot's own decision-making
+time is not part of `ts - issued_at` as measured downstream. Everything in the chain above
+is, though.
+
+**`lib/producer.js`** configures the shared `node-rdkafka` producer used by every
+`produce()` call (state/response/payment/commands topics alike). `node-rdkafka` is an
+**indirect** dependency — pulled in via `@vlab-research/botspine`, not listed directly in
+`package.json` — and wraps librdkafka (bundled version pinned by the `node-rdkafka` release,
+currently 2.3.0), not kafkajs, so its config keys are librdkafka's native names.
+
+The one setting worth knowing before touching this file: **`queue.buffering.max.ms` is
+explicitly set to `1000`** — librdkafka's alias for `linger.ms`, overridden here to 200×
+the library default (5ms). At low message rates a message can sit in the local producer
+queue for close to the full second before librdkafka flushes it to the broker, because
+nothing in this codebase calls `.flush()` or wires up a delivery-report callback to force
+or observe an earlier send — batching is entirely implicit, governed by this config. This
+is a measured, deliberate contributor to the outbound command latency floor; see
+`planning/latency-floor-producer.md` for the full investigation (producer-side half of a
+two-sided measurement of `message-worker`'s command-processing latency, alongside
+`documentation/message-worker-deployment.md` and `planning/message-worker-command-lag.md`).
+
+### Where a payment comes from (`act()` in `machine.js`)
+
+`report.payment` — what `publishPayment` sends to `VLAB_PAYMENT_TOPIC` — is set by
+`act()`, in exactly two ways:
+
+| `act()` branch | produced by | payment |
+|---|---|---|
+| `RESPOND`, `SWITCH_FORM` | a user answer; a stitch echo or blank start | extracted from `metadata.payment` of any rendered message, via `withPayment()` |
+| `MAKE_PAYMENT` | dean `repeat_payment` | rebuilt from the payment field with `getPayment()`, no message sent |
+| `RESPOND_AGAIN`, `RESPOND_AND_RESET` | a dean `redo`; (no producer — dead) | none — the message is re-sent without its payment |
+
+**Invariant: a message rendered for the first time that carries `metadata.payment` has
+its payment published in the same report.** Both first-render branches return through
+`withPayment()` so that neither can skip it. The send echo, not the payment, is what
+opens the `payment:*` wait, so a dropped payment looks like a perfectly healthy
+`WAIT_EXTERNAL_EVENT` state and is recovered only by dean's `Payments` sweep (2h grace,
+then six-hourly). Before VIR-46, `SWITCH_FORM` skipped extraction: a stitch into a form
+whose first field is a payment never requested it.
+
+Consequences worth knowing:
+
+- **A `redo` does not re-publish the payment**, even when the message it re-sends is a
+  payment message. The original `RESPOND` already published it (payments are produced
+  before commands in `processor()`), and it may already have succeeded. A second publish
+  reuses the provider's idempotency key (Reloadly's `customIdentifier`), so the provider
+  rejects it as a duplicate, and that failure Result is written into `md` — routing a
+  paid respondent to the form's failure branch. A payment that genuinely never went out
+  (e.g. the original report failed before `publishPayment`) is left to dean's `Payments`
+  sweep, which re-runs it with `MAKE_PAYMENT`.
+- **The "acknowledged statement first" form shape** (`pay_N_ready`, then the send) is
+  no longer required for a stitched-into payment form to pay. It remains the house
+  pattern because the payment retry loop needs a question to wait on.
+
 Notes on specific shapes:
 
 - **Payload parsing** — Messenger delivers `quick_reply`, `postback`, and
   `optin` payloads as JSON strings; the normalizer parses them to objects
   (`parsePayload`), falling back to the raw string when not valid JSON.
+- **Button taps carry their question's ref** — every choice button is sent
+  with a `{value, ref}` payload: Messenger quick replies and postbacks, and
+  WhatsApp button, list-row and template-button ids. The normalizer puts the
+  `ref` in `payload.source_message_id`. Buttons stay tappable after their
+  question is answered (always, on WhatsApp), so the machine's `QUICK_REPLY`
+  and `POSTBACK` cases check the ref with `validateRef`
+  (`generic-validator.js`). A tap from another question returns `_repeat`
+  carrying that failed `validation`: `response: null`, so nothing goes into qa
+  or `responses`, and `_response` re-asks the current question. Because the
+  machine has no form, the failed validation names its Messages key
+  (`block.multipleChoice.hint`) and `invalidMessage` resolves it against the
+  form's own Messages. A tap with no ref (a bare WhatsApp id from
+  an older send, a Messenger utility-template postback) is not checked.
 - **Optin** — normalized to `event_type: 'optin'` with
   `payload: { type: 'optin', optin_type: <messenger optin.type, e.g.
   'one_time_notif_req'>, token: <one_time_notif_token>, payload: <parsed
@@ -271,17 +359,43 @@ the `error_tag`/`fb_error_code` computed columns that StatesList filters on.
 | Field | Lives in |
 |---|---|
 | `error` | `ERROR`, `BLOCKED` |
-| `wait` / `waitStart` | `WAIT_EXTERNAL_EVENT` |
 | `retries` | `RESPONDING`, `ERROR`, `BLOCKED` |
 | `errorOnset` | `RESPONDING` (only while a retry is in flight) |
+
+`wait` and `waitStart` are not transient in this sense; see the next section.
+
+### A wait's start lasts until the wait is fulfilled
+
+`waitStart` is what dean times a wait from (`waitStart + duration`), and
+replybot accepts only a timeout whose value equals `waitStart`. The rule is:
+
+- An echo that enters a wait sets `waitStart: state.waitStart || nxt.timestamp`.
+- `waitStart` (with `wait`) is cleared in exactly one place: when the wait is
+  fulfilled (`stateUpdate: { wait: null, waitStart: null }` in `machine.js`).
+- Nothing else touches it. Participant messages never change it, and nor do
+  `RESPOND`, `RESPOND_AGAIN`, `WAIT_RESPONSE`, `END`, `ERROR` or `BLOCKED`.
+
+So a participant who writes during a wait (text, media, quick reply, postback)
+gets the `responseMessage` and the wait question again, and the echo of that
+re-send re-enters the same wait with the same start. A dean retry after
+`ERROR`/`BLOCKED` resumes it the same way. dean only reads `wait`/`waitStart`
+on `WAIT_EXTERNAL_EVENT` rows, so the values left on other states are inert.
+A timeout that arrives while the participant is briefly `RESPONDING` is only
+recorded; dean fires again for the same `waitStart` (up to its retry cap) once
+they are back in `WAIT_EXTERNAL_EVENT`.
+
+The consequence: a wait left without being fulfilled (for example, by a valid
+answer to a question that also carries a wait) leaves its `waitStart` behind,
+and the next wait in the same form starts from it. A new form (`SWITCH_FORM`,
+`RESET`) starts from a fresh state.
 
 ### An error is an episode, not an event
 
 `state.error.ts` is the **onset** of an error episode, not the timestamp of the
-most recent failure — it is what the `errored_at` computed column
-(`devops/migrations/23-states-errored-at.sql`) exposes, so that the
-current-error population can be aged by when a user actually broke rather than
-by `updated`, which Dean re-warms on every retry. See
+most recent failure, so the current-error population can be aged by when a
+user actually broke rather than by `updated`, which Dean re-warms on every
+retry. `states` has no column for it; queries read
+`to_timestamp((state_json->'error'->>'ts')::FLOAT8 / 1000)`. See
 `documentation/error-events.md` §2.
 
 An episode ends on **recovery**, not on **retry attempt**. That distinction is
@@ -303,6 +417,72 @@ what `errorOnset` exists for:
 
 Every transition reachable from `RESPONDING` either consumes `errorOnset` (into
 `error.ts` on `ERROR`/`BLOCKED`) or clears it, so it cannot leak.
+
+## Logic jump operators (`form.js` `getCondition`)
+
+A form's `logic` entries are evaluated by `getCondition` in
+`lib/typewheels/form.js`. Every operand (the participant's answer, a constant,
+a choice label, a hidden/metadata value) starts life as a string, so the
+operators fall into two families that treat it differently:
+
+| Family | Operators | Operands |
+|---|---|---|
+| typed comparison | `is`, `equal`, `is_not`, `not_equal`, `greater_than`, `lower_than`, `greater_equal_than`, `lower_equal_than`, `and`, `or` | passed through `castValue`: `parseNumber` first (unicode numerals, decimals), then `yaml.safeLoad` (booleans, strings) |
+| substring | `contains`, `not_contains` | **raw text**, coerced with `String()`; a missing answer contains nothing |
+
+The substring family deliberately skips `castValue`. Casting turns a
+`short_text` answer of `"1"` into the number `1`, which has no `.includes`, and
+`"1.0"` into `1`, which changes what the text contains. This crashed a
+production survey (`lacbo1es`, 2026-09-05) whose `sorry_click_ad` free-text
+field had `contains`-jumps guarding it: a participant typed `1`, the jump threw
+`a.includes is not a function`, and the conversation sat in `ERROR` under the
+`STATE_ACTIONS` tag until the fix shipped. Dean retries that tag, so
+conversations stuck this way recover on their own after a deploy.
+
+## Phone numbers (`lib/phone.js`)
+
+`lib/phone.js` is the only place this service parses a phone number. It wraps
+`libphonenumber-js` (a declared dependency) and exports three functions:
+
+| Function | Used by |
+|---|---|
+| `isValidPhone(value, country)` | `lib/generic-validator.js` → `validatePhone`, the `phone_number` question's validator |
+| `normalizePhone(value, country)` | `lib/typewheels/form.js` → `transforms.e164`, the `\|e164` interpolation transform |
+| `parsePhone(value, country)` | the other two; exported for callers that need the parsed object |
+
+Both call sites read the country the same way — `md.validate.country`, else
+`properties.default_country_code`, else none — from the same promoted field, and
+that is load-bearing. The validator decides whether the conversation advances;
+the transform decides what `account_number` a payment carries. If the transform
+were stricter than the validator, a respondent would be told they were paid
+against a string the provider cannot dial.
+
+**The transform reads the country off the referenced field, not the current
+one.** `{{field:pay_1_phone|e164}}` is interpolated while rendering some *other*
+question (usually the payment `wait`), so `_fieldCountry` in `form.js` resolves
+`pay_1_phone` with `addCustomType(getField(...))` — the same Description-merged
+field `machine.js` hands the validator — and reads its country. `getField`
+throws when the form is absent from `ctx` or the ref does not resolve;
+`_fieldCountry` catches that and returns `undefined`, so the transform still
+runs — without a country it handles international numbers and leaves anything
+else untouched. A `hidden:` value never has a country, by construction.
+
+`normalizePhone` returns `null` when nothing resolves, and the transform falls
+back to the raw value (`normalizePhone(v, country) || v`), so an unparseable
+answer reaches the provider verbatim and is rejected there rather than being
+sent as an empty `account_number`.
+
+Country codes are accepted in either case: `parsePhone` uppercases the code
+before handing it to `libphonenumber-js`, which only knows `AR`, not `ar`.
+
+Argentina is the one country where the normalized output is not plain E.164 —
+`_forProvider` strips the carrier-select `9` because that is the shape
+DingConnect accepts. The reasoning, the authoring rules for payment configs, and
+the cross-component flow are in `documentation/phone-numbers.md`.
+
+Tests: `lib/generic-validator.test.js` (`describe('validatePhone')`) and
+`lib/typewheels/form.test.js` (`describe('e164 transform country resolution')`),
+both written against real respondent input.
 
 ## Repeats (`_gatherResponses`)
 
@@ -400,14 +580,12 @@ differences: an empty replay is also reachable with a perfectly current archive 
 named the wrong account, and this path has **no memoization at all** (the write is refused too),
 so it re-scans up to `STATE_STORE_LIMIT` rows on *every* event rather than once per TTL.
 
-**The canary cannot read zero today, and that is expected.** `moviehouse` is a **seventh**
-synthetic poster — a browser, so it is invisible to the `BOTSERVER_URL` grep that enumerates the
-other six. `moviehouse/src/script.js` POSTs `{ user, page, data, event }` to hermes' public
-ingress with **no `platform`**, for every video event and for a heartbeat every 30 s. So every
-moviehouse event takes this path by design, and it must be subtracted before the tag is read as
-a rollout signal. It also means flipping `SYNTHETIC_REQUIRE_CONVERSATION` on would 400 every
-moviehouse event and kill video tracking — moviehouse has to send `account_id` and `platform`
-first, and it deploys from Netlify rather than the cluster.
+**`moviehouse` is a seventh synthetic poster** — a browser, so it is invisible to the
+`BOTSERVER_URL` grep that enumerates the other six. It POSTs to hermes' public ingress for every
+video event and a heartbeat every 30 s, and sends `account_id` and `platform` (assuming
+`messenger` when the URL has none), so its events do not take this path. hermes' gate
+(`SYNTHETIC_REQUIRE_CONVERSATION`, on since 2026-12-03) rejects any synthetic event that
+lacks either.
 
 **A component counts only if it is a non-empty string.** An empty string is a poisoned cache
 key rather than a name — the same rule hermes applies when stamping
@@ -431,6 +609,66 @@ already-stuck participant is `devops/clear-state-cache.sh`, which matches
 `db.get({ userid, account }, LIMIT)`, with the account threaded in from the same event
 envelope the cache key comes from. See the next section for that contract and for what
 happens when the account is unknown.
+
+### The pointer, and the history cap (`HISTORY_LIMIT`)
+
+State is `fold(log)`. Redis is an optimisation with a 24h idle TTL; on a miss the state is
+rebuilt from `messages`, truncated at `states.message_pointer`. The pointer is set in
+exactly **two** places, both in `exec()` (`lib/typewheels/machine.js`), and both are sound
+because the state after the pointer is derivable from the event alone:
+
+- the tester reset (`REFERRAL` carrying `REPLYBOT_RESET_SHORTCODE`) → `START`
+- `RESTORE_STATE` → the snapshot the event carries
+
+**A block is a plain transition and sets no pointer.** `BLOCK_USER` returns a RESET to
+`USER_BLOCKED` carrying `forms` and `md`, with no `START` guard: blocking a `START` user is a
+real block. The refold rebuilds it from the log like any other state — the block lands on
+the real live state and every event after it no-ops. It used to set the pointer, and that is
+what made blocks evaporate: a refold from the pointer starts at `START`, where a block could
+not re-establish itself, so the participant came back as a husk with no `md` (or, worse,
+blank-started `FALLBACK_FORM`). Blocked users have short logs — a few thousand events at
+most on vprod, 2026-09-05 — so the pointer bought nothing measurable. See
+`planning/block-without-pointer-plan.md` and `documentation/states-debugging.md`.
+
+What the pointer was standing in for — an unbounded log — has its own honest mechanism:
+
+- `STATE_STORE_LIMIT` (`devops/values/<env>.yaml`, **10000** in staging and production) is
+  how many archived events we will fold. Unset is unlimited: `+undefined` is `NaN`, and
+  `chatbase.get` applies its SQL limit under `if (limit)`, so an unset value skips both the
+  limit and the cap check.
+- With a limit `N`, `_getEvents` asks `chatbase.get` for `N + 1` rows. **The cap fires when
+  strictly more than `N` come back**, i.e. all `N + 1`. Exactly `N` archived events folds
+  normally. The check runs on the raw rows, before the current event is appended, and the
+  count is already pointer-truncated because the pointer filter is inside the same query — a
+  restored or reset user's history starts at their pointer, which is the escape hatch.
+- Only **account-scoped** replays are capped. The unscoped no-account fallback reads across
+  every account the participant ever messaged, so its row count is not this conversation's
+  history; it keeps the old behaviour (fold the oldest `N` rows) and is documented as
+  degraded above.
+- On overflow `_getEvents` does not fold. `getState` returns the **capped state**:
+
+  ```js
+  { state: 'USER_BLOCKED', qa: [], forms: [],
+    error: { tag: 'HISTORY_LIMIT', message: 'history exceeds 10000 events', ts: <event ts> } }
+  ```
+
+  `USER_BLOCKED` because the machine already no-ops everything in it and dean already skips
+  it, so there are no new guard sites and no new dean query. No `md`, which is safe because
+  every event a blocked conversation can receive no-ops before `actionsResponses`, the only
+  place that dereferences `md` — including `WATERMARK`, which gained a `USER_BLOCKED` guard
+  for exactly this reason (`transition.test.js` pins it). The tag surfaces through the stored
+  column `states.error_tag`, so capped conversations are distinguishable from ordinary
+  blocked ones in SQL.
+- `index.js` publishes and caches the capped state like any other, so the `N + 1` read
+  happens **once per Redis miss**, not once per event. It is a returned state rather than a
+  thrown error because the processor's catch only logs: nothing would be persisted, and the
+  next event would repeat the oversized read.
+- Exactly one greppable line per overflow, tagged `HISTORY_LIMIT`, carrying the conversation
+  tuple and `N`. Same discipline as `CONVERSATION_TUPLE_MISSING`.
+
+A capped conversation stays quiet until a human `restore_state`s or resets it, which sets a
+pointer and cuts the history off. `documentation/states-debugging.md` § "`HISTORY_LIMIT`" has
+the queries.
 
 ## Archived event log client (`lib/chatbase`)
 

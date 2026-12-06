@@ -1,0 +1,55 @@
+Name:             gbv-messages-sentinel-prod-gate-2
+Namespace:        vprod
+Selector:         batch.kubernetes.io/controller-uid=2bba997e-4558-4338-aea5-0ddb52a9b5fa
+Labels:           app.kubernetes.io/instance=gbv
+                  app.kubernetes.io/managed-by=Helm
+                  app.kubernetes.io/name=messages-sentinel
+Annotations:      meta.helm.sh/release-name: gbv
+                  meta.helm.sh/release-namespace: vprod
+Parallelism:      1
+Completions:      1
+Completion Mode:  NonIndexed
+Suspend:          false
+Backoff Limit:    3
+Start Time:       Fri, 04 Dec 2026 14:43:12 +0100
+Completed At:     Fri, 04 Dec 2026 15:06:38 +0100
+Duration:         23m
+Pods Statuses:    0 Active (0 Ready) / 1 Succeeded / 0 Failed
+Pod Template:
+  Labels:  app.kubernetes.io/instance=gbv
+           app.kubernetes.io/name=messages-sentinel
+           batch.kubernetes.io/controller-uid=2bba997e-4558-4338-aea5-0ddb52a9b5fa
+           batch.kubernetes.io/job-name=gbv-messages-sentinel-prod-gate-2
+           controller-uid=2bba997e-4558-4338-aea5-0ddb52a9b5fa
+           job-name=gbv-messages-sentinel-prod-gate-2
+  Containers:
+   messages-sentinel:
+    Image:      ghcr.io/vlab-research/backfill:v0.3.0
+    Port:       <none>
+    Host Port:  <none>
+    Args:
+      --sql-dir=/app/sql
+      --yes
+      --mode=sentinel
+      --slices=1024
+      --write-batch=100
+      --as-of=-30s
+      --dry-run
+      --statement-timeout=10m
+      --cursor-key=prod-gate-2
+    Limits:
+      memory:  256Mi
+    Requests:
+      cpu:     50m
+      memory:  64Mi
+    Environment:
+      BACKFILL_DSN:  postgres://root@gbv-cockroachdb-public:26257/chatroach?sslmode=disable
+    Mounts:          <none>
+  Volumes:           <none>
+  Node-Selectors:    <none>
+  Tolerations:       <none>
+Events:
+  Type    Reason            Age   From            Message
+  ----    ------            ----  ----            -------
+  Normal  SuccessfulCreate  23m   job-controller  Created pod: gbv-messages-sentinel-prod-gate-2-bbvll
+  Normal  Completed         26s   job-controller  Job completed

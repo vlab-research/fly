@@ -841,8 +841,8 @@ describe('media.core', () => {
 
     it('creates a handle for every account of the asset owner', () => {
       planReconcile(NOW, [ASSET], [PAGE, NUMBER], [], POLICY).should.deep.equal([
-        { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
-        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'missing' },
       ]);
     });
 
@@ -852,11 +852,10 @@ describe('media.core', () => {
     });
 
     it('backfills only the newly connected account', () => {
-      // The researcher connected a second account after uploading. No
-      // credential-creation hook exists; the next tick is what fixes it.
+      // The researcher connected a second account after uploading.
       const actions = planReconcile(NOW, [ASSET], [PAGE, NUMBER], [handle('page-1')], POLICY);
       actions.should.deep.equal([
-        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'missing' },
+        { type: 'create', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'missing' },
       ]);
     });
 
@@ -871,7 +870,7 @@ describe('media.core', () => {
       // handle, so the reconciler must try again rather than leave it forever.
       const actions = planReconcile(NOW, [ASSET], [NUMBER], [handle('number-1', { platformMediaId: null })], POLICY);
       actions.should.deep.equal([
-        { type: 'refresh', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', reason: 'dead' },
+        { type: 'refresh', assetId: UUID, accountId: 'number-1', platform: 'whatsapp', provider: 'meta', reason: 'dead' },
       ]);
     });
 
@@ -970,7 +969,7 @@ describe('media.core', () => {
       const credential = { userid: USER, key: 'page-1', entity: 'facebook_page' };
       planReconcile(NOW, [ASSET], [credential], [], POLICY)
         .should.deep.equal([
-          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
+          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
         ]);
     });
 
@@ -1005,7 +1004,7 @@ describe('media.core', () => {
       it('can be turned off without affecting the other decisions', () => {
         const policy = { ...POLICY, prune: false };
         planReconcile(NOW, [ASSET], [PAGE], [handle('page-gone')], policy).should.deep.equal([
-          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', reason: 'missing' },
+          { type: 'create', assetId: UUID, accountId: 'page-1', platform: 'messenger', provider: 'meta', reason: 'missing' },
         ]);
       });
 
@@ -1063,5 +1062,68 @@ describe('media.core', () => {
     it('accepts the clock as epoch milliseconds', () => {
       planReconcile(nowMs, [ASSET], [PAGE], [handle('page-1')], POLICY).should.deep.equal([]);
     });
+  });
+});
+
+describe('media.core source URLs (SSRF guard)', () => {
+  const { expect } = require('chai');
+  const { isPublicAddress, checkSourceUrl, MAX_UPLOAD_BYTES } = require('./media.core');
+
+  it('derives the upload cap from the largest per-type limit', () => {
+    expect(MAX_UPLOAD_BYTES).to.equal(100 * 1024 * 1024);
+  });
+
+  it('knows a public address from a private one', () => {
+    ['8.8.8.8', '151.101.1.69', '2606:4700::1111', '::ffff:93.184.216.34'].forEach(ip => {
+      expect(isPublicAddress(ip), ip).to.equal(true);
+    });
+    [
+      '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254',
+      '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1',
+      '', undefined, 'not-an-ip',
+    ].forEach(ip => {
+      expect(isPublicAddress(ip), String(ip)).to.equal(false);
+    });
+    expect(isPublicAddress('172.32.0.1')).to.equal(true);
+  });
+
+  it('accepts a public http(s) URL', () => {
+    expect(checkSourceUrl('https://cdn.example.org/a/b.png?x=1').ok).to.equal(true);
+    expect(checkSourceUrl('http://93.184.216.34/file.mp4').ok).to.equal(true);
+  });
+
+  it('refuses schemes other than http and https', () => {
+    ['file:///etc/passwd', 'ftp://example.org/x', 'gopher://x', 'javascript:alert(1)'].forEach(u => {
+      const out = checkSourceUrl(u);
+      expect(out.ok, u).to.equal(false);
+      expect(out.error, u).to.match(/must be http or https/);
+    });
+  });
+
+  // From inside the cluster these names reach things the caller cannot. A
+  // bare Kubernetes service name ("alertmanager-operated.monitoring") is not
+  // distinguishable from a public two-label host by shape; it is caught by
+  // the address check after resolution (media.service.test.js).
+  it('refuses cluster-internal and loopback hosts by name or literal', () => {
+    [
+      'http://localhost:9093/api',
+      'http://alertmanager:9093/',
+      'http://kubernetes.default.svc/',
+      'http://cockroachdb.vprod.svc.cluster.local:8080/',
+      'http://127.0.0.1/',
+      'http://[::1]/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://10.0.0.5/',
+      'http://foo.internal/',
+    ].forEach(u => {
+      const out = checkSourceUrl(u);
+      expect(out.ok, u).to.equal(false);
+      expect(out.error, u).to.match(/not a public address/);
+    });
+  });
+
+  it('refuses garbage', () => {
+    expect(checkSourceUrl('not a url').ok).to.equal(false);
+    expect(checkSourceUrl(undefined).ok).to.equal(false);
   });
 });

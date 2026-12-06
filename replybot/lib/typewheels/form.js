@@ -4,11 +4,7 @@ const { hash } = require('./utils')
 const { translateTypeformField } = require('../generic-translator')
 const { parseNumber } = require('../generic-validator')
 const yaml = require('js-yaml')
-const phone = require('phone')
-
-function normalizePhone(number, country, mobile) {
-  return phone('' + number, country || '', !mobile)[0] || null
-}
+const { normalizePhone } = require('../phone')
 
 // Mistakes in the study's own form config, not platform faults. The `tag` is what
 // routes them: transition.js reads it, and everything downstream treats an
@@ -80,13 +76,33 @@ function getFromMetadata(ctx, key) {
 }
 
 const transforms = {
-  e164: v => normalizePhone(v, '', false) || v,
+  e164: (v, country) => normalizePhone(v, country) || v,
 }
 
-function _applyTransform(name, value) {
+function _applyTransform(name, value, country) {
   const fn = transforms[name]
   if (!fn) throw new InterpolationError(`Unknown interpolation transform: ${name}`)
-  return fn(value)
+  return fn(value, country)
+}
+
+// The country belongs to the question that collected the value, not to the
+// message being interpolated. Metadata values have no question, and the form
+// is not always in context, so a transform must still run without one.
+function _fieldCountry(ctx, loc, key) {
+  if (loc !== 'field') return undefined
+
+  // Validation sees the field with its Description merged into md; reading the
+  // same promoted field keeps the two from disagreeing about the country.
+  let field
+  try {
+    field = addCustomType(getField(ctx, key))
+  } catch (e) {
+    return undefined
+  }
+
+  const md = field.md || {}
+  return (md.validate && md.validate.country) ||
+    (field.properties || {}).default_country_code
 }
 
 function getDynamicValue(ctx, qa, v) {
@@ -103,7 +119,8 @@ function getDynamicValue(ctx, qa, v) {
     throw new InterpolationError(`Trying to interpolate a non-existent value: ${v}`)
   }
 
-  return transformNames.reduce((acc, name) => _applyTransform(name, acc), val)
+  const country = transformNames.length ? _fieldCountry(ctx, loc, key) : undefined
+  return transformNames.reduce((acc, name) => _applyTransform(name, acc, country), val)
 }
 
 function _zip(a, b) {
@@ -257,9 +274,23 @@ const funs = {
   'equal': (a, b) => a === b,
   'is_not': (a, b) => a !== b,
   'not_equal': (a, b) => a !== b,
-  'contains': (a, b) => a !== undefined && a.includes(b),
-  'not_contains': (a, b) => a === undefined || !a.includes(b),
+  'contains': _contains,
+  'not_contains': (a, b) => !_contains(a, b),
 }
+
+// Substring test on the answer's text. Takes the RAW values, not castValue'd
+// ones: castValue turns a short_text answer of "1" into the number 1, which has
+// no .includes (a real production crash on a form whose contains-jump guarded a
+// free-text field), and turns "1.0" into 1, changing what the text contains. A
+// missing answer (null from getFieldValue, undefined from metadata) contains
+// nothing.
+function _contains(a, b) {
+  if (a === undefined || a === null) return false
+  return String(a).includes(String(b))
+}
+
+// Operators that compare text rather than typed values; they skip castValue.
+const stringOps = new Set(['contains', 'not_contains'])
 
 
 function getCondition(ctx, qa, ref, { op, vars }) {
@@ -273,7 +304,7 @@ function getCondition(ctx, qa, ref, { op, vars }) {
 
   // wrap in castValue to perform type-casting from form data (strings)
   // to js native types. parseNumber handles unicode numerals correctly.
-  const fn = (a, b) => f(castValue(a), castValue(b))
+  const fn = stringOps.has(op) ? f : (a, b) => f(castValue(a), castValue(b))
 
   // getChoiceValue needs to ref from the "field" type,
   // which it is always paired with....

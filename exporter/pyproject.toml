@@ -8,12 +8,14 @@ readme = "README.md"
 [tool.poetry.dependencies]
 python = "^3.11"
 python-dotenv = "^1.0.0"
-pandas = "^2.1.4"
-vlab-prepro = "0.5.3"
+pandas = ">=2.2,<3"
+polars = "^1.30"
+vlab-prepro = "0.6.0"
 psycopg = {extras = ["binary"], version = "^3.1.16"}
 pydantic = "1.10.10"
 minio = "^7.2.0"
 google-cloud-storage = "^2.14.0"
+isal = "^1.7"
 
 
 [tool.pytest.ini_options]
@@ -25,3 +27,8 @@ markers = [
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
+
+[dependency-groups]
+dev = [
+    "pytest (>=9.1.1,<10.0.0)"
+]

@@ -20,6 +20,17 @@ exporterTopic: &exportertopic "vlab-exports"
 chatLogTopic: &chatlogtopic "vlab-prod-chat-log"
 commandsTopic: &commandstopic "vlab-prod-commands"
 
+# How each messaging provider addresses media (documentation/media.md,
+# planning/provider-media-build.md). ONE copy, aliased into message-worker.env
+# and dashboard.env (which the media reconciler CronJob reuses) as
+# MEDIA_PROVIDERS. modes: "handle" sends a cached id that provider issued,
+# "link" sends the public URL; handle-only means a miss fails the send to ERROR
+# for dean to retry once the reconciler has uploaded. handle_ttl is read by
+# dashboard-server only; absent means the platform's own TTL (Meta: Messenger
+# 90d, WhatsApp 30d). Turn and 360dialog values are live-probe assumptions
+# (planning/provider-media.md §8).
+mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"modes":["handle"],"handle_ttl":"30d"},"360dialog":{"modes":["link"],"handle_ttl":"30d"}}'
+
 # NOTE ON THE -wa SUFFIX. documentation/staging-tagging-and-deploy.md says a
 # -wa tag must never appear in this file, because the suffix is the guardrail
 # against promoting untested WhatsApp work. That rule was DELIBERATELY suspended
@@ -37,7 +48,27 @@ commandsTopic: &commandstopic "vlab-prod-commands"
 #
 # The remaining services below still carry -wa and were out of scope for both
 # changes; swap each to a clean tag as it next changes.
-versionDashboard: &vdashboard v0.0.72
+# v0.0.77 -> v0.0.78: creating a bail forwards `enabled` (VIR-58) and relays
+# exodus' 400 for a user list naming an account the caller does not own.
+# v0.0.78 -> v0.0.79: the Monitor tab's `awaiting-payment` finding counts
+# respondents parked on a payment for longer than dean's grace, the only place
+# a withheld payment failure is visible to the survey owner.
+# v0.0.79 -> v0.0.80: GET /api/v1/whatsapp/health and MCP get_whatsapp_health,
+# a live read of the caller's WhatsApp numbers' quality and sending status.
+# v0.0.80 -> v0.0.82: refuses export links outside the caller's owner prefix
+# (VIR-23; needs exporter v0.7.2, live first), and the MCP bail schema documents
+# conditions on user_list bails (VIR-111). v0.0.81 was staging-only.
+# v0.0.82 -> v0.0.83: POST /api/v1/whatsapp/register and MCP
+# register_whatsapp_number register a verified number with the Cloud API,
+# keeping a generated two-step PIN as a whatsapp_registration_pin credential.
+# v0.0.83 -> v0.0.84: the PIN insert conflicts on (userid, entity, key), the
+# only credentials unique index production has (#219).
+# v0.0.84 -> v0.0.85: MCP export text says .csv.gz, 24-hour links, 2-day
+#   retention, matching exporter v0.8.1.
+# v0.0.86 -> v0.0.87: 360dialog connect form, partner webhook tokens,
+#   media_handle.provider (VIR-124). REQUIRES MIGRATION 38 and the
+#   provider-webhook secret.
+versionDashboard: &vdashboard v0.0.88
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity
@@ -47,7 +78,10 @@ versionBotserver: &vbotserver v0.0.12
 # backfill racing its own writer). v0.0.5 is a clean descendant of v0.0.3-wa,
 # so the WhatsApp work is retained -- and it drops the -wa suffix, as the note
 # above asks. vstag has run v0.0.5 since 2026-08-23 with all 5.3 gates at zero.
-versionHermes: &vhermes v0.0.5
+# v0.0.7: Kafka producer linger 1000ms -> 5ms.
+# v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
+#   (VIR-124). REQUIRES the provider-webhook secret.
+versionHermes: &vhermes v0.0.9
 # ############################################################################
 # MUST be >= v0.0.221 -- this file no longer sets CHATBASE_BACKEND.
 #
@@ -65,7 +99,19 @@ versionHermes: &vhermes v0.0.5
 # If you ever need to roll replybot back below v0.0.221, you MUST restore
 # CHATBASE_BACKEND=@vlab-research/chatbase-postgres to replybot.env here.
 # ############################################################################
-versionReplybot: &vreplybot v0.0.221
+# v0.0.223: Kafka producer linger 1000ms -> 10ms.
+# v0.0.224: resolves the WhatsApp choice-list button label from the form's
+#   Messages (borrowed key block.dropdown.hint) into question metadata.
+#   Pairs with message-worker v0.1.25 -- neither half does anything alone.
+# v0.0.229: stamps state_json.lastInbound, the respondent's last own message
+#   (PR #180). Deploy BEFORE migration 33 and dean v0.0.48; harmless alone.
+# v0.0.230: a participant message during a wait no longer restarts the
+#   countdown; a wait's start lasts until the wait is fulfilled (PR #200).
+# v0.0.231: a tap on an earlier question's button is not recorded; the
+#   participant gets the stale-tap message and the current question again
+#   (VIR-113, PR #211). Also carries the VIR-46 payment fixes. Pairs with
+#   message-worker v0.1.31.
+versionReplybot: &vreplybot v0.0.232
 # Bumped v0.0.6 -> v0.0.9 together with the repository move below: ghcr holds
 # only v0.0.8/v0.0.9, so the registry change CANNOT ship without the version
 # change or the pull 404s. Behaviour change to announce: an *invalid*
@@ -76,7 +122,12 @@ versionLinksniffer: &vlinksniffer v0.0.9
 # PRODUCER (timeout events). An unstamped synthetic event triggers
 # assume-messenger, which is silently correct on Messenger and BLOCKS the
 # conversation on WhatsApp -- see versionDinersclub below for the incident.
-versionDean: &vdean v0.0.47
+# v0.0.48: FollowUps measures from states.last_inbound and only nudges
+#   someone who has answered (PR #180). REQUIRES MIGRATION 33 -- the query
+#   names the column -- and DEAN_FOLLOWUP_MAX of 23 hours below.
+# v0.0.49: follow-ups only on the platforms in DEAN_FOLLOWUP_PLATFORMS (PR
+#   #183). REQUIRES that variable below -- dean refuses to start without it.
+versionDean: &vdean v0.0.50
 # ############################################################################
 # DO NOT APPLY THIS VALUE BEFORE MIGRATION 28a HAS COMPLETED.
 #
@@ -92,7 +143,7 @@ versionDean: &vdean v0.0.47
 # Bumped v0.0.32 -> v0.0.34 together with the repository move below; ghcr holds
 # only v0.0.34, so the registry change cannot ship without the version change.
 # ############################################################################
-versionScribble: &vscribble v0.0.34
+versionScribble: &vscribble v0.0.36
 # v0.0.46 is the first image that reads DINERSCLUB_PROVIDER_TIMEOUT and exposes
 # /metrics. v0.0.45 was cut from bc0ec780 (2026-08-01), which PREDATES the
 # timeout work -- so the image and the env block below move together, never
@@ -102,7 +153,8 @@ versionScribble: &vscribble v0.0.34
 # The v0.0.45..v0.0.46 range is payment-recovery work only (classify.go,
 # metrics.go, the bounded provider client). dingconnect.go is untouched, so the
 # Generic Secrets concern that held dinersclub at v0.0.43-wa in PR #147 does
-# not apply here -- and dingconnect is not in DINERSCLUB_PROVIDERS anyway.
+# not apply here -- and dingconnect was not in DINERSCLUB_PROVIDERS at the time
+# of that bump. (It is now, as of 2026-09-02; see the env block below.)
 # v0.0.46 -> v0.0.48: carries 36808aa5, the envelope.
 #
 # WHY THIS IS NOT OPTIONAL -- reproduced on production 2026-08-25. dinersclub is
@@ -119,13 +171,87 @@ versionScribble: &vscribble v0.0.34
 # is exactly the W1 hazard in planning/multi-platform-plan.md: assume-messenger
 # is correct ONLY while Messenger is the only live transport. It passes on
 # Messenger and fails on WhatsApp, so a Messenger-only test cannot catch it.
-versionDinersclub: &vdinersclub v0.0.48
-versionFormcentral: &vformcentral v0.0.14-wa
-versionExporter: &vexporter v0.6.12
+# v0.0.48 -> v0.0.49: carries VIR-40 -- dingconnect payments are configured by
+# DELIVERED amount + tolerance, not by an authored (sku_code, send_value) pair,
+# with the resolution moved into go-dingconnect v0.3.0.
+#
+# Nothing in this rollout is required by an existing study: every payment block
+# in production today names sku_code/send_value, and that form is unchanged and
+# still resolves without touching the catalogue. The new path activates only for
+# a block that declares `amount`. So this is safe to roll ahead of the LAC
+# instrument that needs it, and carries no migration for anyone else.
+#
+# It also pins RateLimited as PERMANENT in classify.go. That was previously
+# reaching the unknown-code default, which happened to be the same answer -- the
+# layers agreed by accident. dinersclub never consults the client library's
+# Retryable(), which calls RateLimited retryable; retrying it re-sends to a
+# number that may have tripped a per-account fraud rule.
+#
+# v0.0.50 -> v0.0.51: go-dingconnect v0.3.1. On v0.3.0 EVERY real DingConnect
+# transfer was refused (ParameterInvalid / ValidateOnly): the client omitted
+# ValidateOnly when false, and DingConnect requires the field. Three further
+# wire facts fixed in the same release: E.164's leading "+" is stripped from
+# the account number, the completed state is "Complete" (a paid transfer read
+# as failed on v0.3.0), and transfer history decodes. Measured 2026-09-07 with
+# real sends on the Bolivia and Argentina corridors. No env or config change.
+#
+# v0.0.52 -> v0.0.53: go-dingconnect v0.3.2 (VIR-54). The discovery cascade
+# advances on AccountNumberInvalid as well as RechargeNotAllowed. GetAccountLookup
+# returns two operators for every Honduran number, so all of Honduras takes
+# discovery, and Claro refuses Tigo numbers with AccountNumberInvalid -- on
+# v0.3.1 the cascade stopped there and no Tigo number was ever paid. Single-send
+# paths are unchanged. No env or config change.
+#
+# v0.0.53 -> v0.0.54: a failure Result is delivered to the form only when a
+# different number could fix it (class `respondent`). Stale pins, RateLimited,
+# amount and configuration faults, malformed requests and unknown codes are
+# withheld and re-driven by dean, so the respondent is never asked for another
+# number for a fault that is ours. The metric label `recovery="permanent"`
+# becomes `recovery="respondent"`: the vlab-alerts chart and the live-traffic
+# dashboard at this commit read the new label, so upgrade vlab-alerts with it.
+# No env or config change.
+#
+# v0.0.55 -> v0.0.56: go-dingconnect v0.4.0. A failed account lookup on a
+# declared-amount DingConnect payment (revoked key, network fault, deadline,
+# RateLimited) is reported under its own code and recovery class, before any
+# transfer, instead of as COULD_NOT_AUTO_DETECT_OPERATOR, which released the
+# respondent and blamed their number. Adds resolution.lookup_reason. No env or
+# config change.
+versionDinersclub: &vdinersclub v0.0.56
+versionFormcentral: &vformcentral v0.0.15
+# v0.7.2: export objects are keyed under exports/<owner-hash>/ so researchers who
+#   share a survey name no longer overwrite each other (PR #185, VIR-23). Ship
+#   BEFORE dashboard v0.0.81, which refuses links outside the caller's prefix.
+# v0.8.0: exports are uploaded gzip-compressed as .csv.gz (application/gzip)
+#   and the MinIO lifecycle rule expires them after 1 day, not 3.
+# v0.8.1: presigned download links last 24h (was 7h); lifecycle rule
+#   expire-exports-2d keeps objects 2 days so they outlive the link.
+versionExporter: &vexporter v0.8.3
 # v0.2.3 -> v0.2.5: carries e2bdfae8 "fix(scribble,exodus): stop discarding a
 # second account's rows" -- multi-account specific, so it only manifests once a
 # participant exists on two accounts. Part of the same rollout stack.
-versionExodus: &vexodus v0.2.5
+# v0.2.5 -> v0.2.6: a bail id that does not exist now answers 404
+# bail_not_found instead of 500 database_error (PR #173). db/bails.go wrapped
+# pgx.ErrNoRows in a new error, so the handlers' equality check never matched.
+# API-only and read-shaped: the executor is untouched, no schema and no config
+# change, and the 500 -> 404 move only affects requests that were already
+# failing. dashboard-server relays anything under 500 verbatim, so this is what
+# makes the dashboard and an MCP agent say "Bail not found".
+# v0.2.6 -> v0.2.7: create, update and preview reject a malformed time_of_day,
+# timezone or datetime with 400 (a "Z"-suffixed datetime was stored and then
+# never fired), and a failed timing check now records its error event instead
+# of failing to encode it (VIR-57). A stored bail that is already malformed was
+# never going to run; it now records "invalid bail definition" each tick. No
+# schema and no config change.
+# v0.2.7 -> v0.2.8: both bail types take the conversation's platform from the
+# owner's messaging credential, so a bailout always names its conversation
+# (VIR-60, VIR-64). Conditions bails match only accounts the owner connected;
+# a user list naming any other account is refused at write and skipped, with a
+# recorded reason, at execution. No schema and no config change.
+# v0.2.8 -> v0.2.9: a user_list bail may carry conditions; each run moves only
+# the listed participants matching them then (VIR-111). Create/update refuse a
+# scheduled or immediate user_list without conditions. No schema/config change.
+versionExodus: &vexodus v0.2.10
 # v0.1.19 -> v0.1.21: same reason as versionHermes above -- both carry
 # 36808aa5, the producer-side envelope. Clean descendant. vstag has run v0.1.21
 # since 2026-08-23, zero CHAT_EVENTS_ENVELOPE_MISSING.
@@ -135,12 +261,23 @@ versionExodus: &vexodus v0.2.5
 # Blocked query keys on fb_error_code and a lookup miss has none. A production
 # conversation was stranded permanently on 2026-08-25. They now fall through to
 # STATE_ACTIONS -> ERROR, which dean's Errored query retries with backoff.
-versionMessageWorker: &vmessageworker v0.1.22
+# v0.1.23: bounds the synthetic POST to botserver, which had no timeout.
+# v0.1.24: WhatsApp list rows carry the option text as a row description,
+#   recovered from the question body. WhatsApp-only -- the Messenger
+#   translator is untouched, and the WhatsApp path is still dormant here.
+# v0.1.25: renders that list button from replybot's metadata, falling back to
+#   "Choose". Pairs with replybot v0.0.224.
+# v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
+# v0.1.32: chat-events partitioner matches hermes (murmur2_random).
+# v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
+# v0.1.34: Turn and 360dialog send paths; MEDIA_PROVIDERS replaces
+#   MEDIA_HANDLE_USE (VIR-124). REQUIRES MIGRATION 38.
+versionMessageWorker: &vmessageworker v0.1.34
 versionMediaProxy: &vmediaproxy v0.0.1
 # One-shot, not a service: the Phase 1.5 messages backfill
 # (planning/backfill-in-cluster-job.md). Kept here anyway so its image is
 # pinned and reviewable exactly like every other image this file deploys.
-versionBackfill: &vbackfill v0.1.0
+versionBackfill: &vbackfill v0.3.0
 
 # Kafka consumer-group lag/health alerting is NOT defined here anymore. The
 # Kafka cluster, Prometheus and kminion are singletons shared by prod+staging,
@@ -199,6 +336,8 @@ dinersclub:
       memory: 16Mi
   envFrom: gbv-bot-envs
   env:
+    - name: PGAPPNAME
+      value: "dinersclub"
     - name: CACHE_TTL
       value: "1h"
     - name: CACHE_NUM_COUNTERS
@@ -218,7 +357,14 @@ dinersclub:
     - name: CHATBASE_PORT
       value: "26257"
     - name: CHATBASE_USER
-      value: "chatroach"
+      value: "dinersclub"
+    - name: CHATBASE_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dinersclub
+    - name: CHATBASE_SSLMODE
+      value: "require"
     - name: CHATBASE_MAX_CONNECTIONS
       value: "1"
     - name: KAFKA_BROKERS
@@ -281,8 +427,20 @@ dinersclub:
       value: "15s"
     - name: DINERSCLUB_POOL_SIZE
       value: "2"
+    # dingconnect enabled 2026-09-02. Config-only, no image change: the
+    # provider has shipped compiled since v0.0.45 and prod already runs v0.0.48,
+    # but getProvider refuses any name absent from this list, so the code was
+    # unreachable. Construction is lazy and the credential is a per-user Generic
+    # Secret read at payout (secrets.go), so adding the name cannot crash-loop
+    # the pod, and no study pays through it until one sets payment.provider.
+    #
+    # NOTE: DINERSCLUB_PROVIDER_TIMEOUT below does NOT bound this provider --
+    # dingconnect.go builds its own 90s context from dingconnect.DefaultTimeout.
+    # That is deliberate for transfers (a 15s cut risks money moving after we
+    # stop listening), but it means one hung transfer holds a worker for 90s
+    # against DINERSCLUB_POOL_SIZE=2.
     - name: DINERSCLUB_PROVIDERS
-      value: "fake,reloadly,giftcard,http"
+      value: "fake,reloadly,giftcard,http,dingconnect"
     # Must match dinersclub.metrics.port below -- the Service targets the
     # container port by name, but the process binds whatever this says.
     - name: DINERSCLUB_METRICS_PORT
@@ -307,12 +465,19 @@ dean:
     tag: *vdean
     pullPolicy: IfNotPresent
   env:
+  - name: PGAPPNAME
+    value: "dean"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "dean"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: dean
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -340,8 +505,33 @@ dean:
     value: "NETWORK,INTERNAL,STATE_ACTIONS"
   - name: DEAN_ERROR_INTERVAL
     value: "48 hours"
+  # WhatsApp rate-limit / throttling codes, added 2026-09-03 (131056) and
+  # 2026-09-04 (the rest). All are transient by definition. The send fails,
+  # replybot marks the participant BLOCKED with a null next_retry, and without
+  # an entry here nothing ever resumes them. Unlike the FIELD_NOT_FOUND case
+  # noted above, none of these can be permanent, so they cannot burn
+  # DEAN_RETRY_MAX_ATTEMPTS against something that can never succeed. The
+  # blocked sweep runs inside the `respondings` CronJob below, every 30 min.
+  #
+  #      4  App-level Graph API throttle, "Application request limit reached".
+  #  80007  WhatsApp Business Account rate limit. Companion to 80006, already here.
+  # 130429  Cloud API message throughput exceeded -- our own send rate, not a
+  #         property of the recipient, so it can strand many participants at once.
+  # 131048  Spam rate limit: sending restricted because previous messages were
+  #         blocked or flagged. Lifts when quality recovers. Retrying costs
+  #         nothing extra -- a restricted send never reaches a recipient, so it
+  #         cannot itself be flagged -- and picks the participant back up when
+  #         the restriction clears.
+  # 131056  (Business Account, Consumer Account) pair rate limit: WhatsApp
+  #         throttling one business number to one consumer number. Seen in
+  #         production on the LAC Healthy Diets pilot; cleared in a few minutes.
+  # 131057  Business Account in maintenance mode, e.g. a throughput upgrade.
+  #
+  # Deliberately NOT here: 133016 (registration attempt limit -- applies to
+  # registering a number, never to a send), and 368 / 131031 / 130497, which are
+  # policy restrictions rather than throttles and are not self-clearing.
   - name: DEAN_FB_CODES
-    value: "2022,613,-1,190,80006,551"
+    value: "2022,613,-1,190,80006,551,4,80007,130429,131048,131056,131057"
   - name: DEAN_BLOCKED_INTERVAL
     value: "120 hours"
   - name: DEAN_RESPONDING_INTERVAL
@@ -360,10 +550,17 @@ dean:
     value: "5"
   - name: DEAN_SEND_DELAY
     value: "3s"
+  # Measured from states.last_inbound, the respondent's last message. MAX is
+  # under the platforms' 24-hour window so the hourly cron never lands on its
+  # edge.
   - name: DEAN_FOLLOWUP_MIN
     value: "12 hours"
   - name: DEAN_FOLLOWUP_MAX
-    value: "24 hours"
+    value: "23 hours"
+  # Allowlist of platforms that get follow-up nudges. Off on WhatsApp, where a
+  # second message from an unknown business number invites a spam report.
+  - name: DEAN_FOLLOWUP_PLATFORMS
+    value: "messenger"
   - name: DEAN_TIMEOUT_BLACKLIST
     value: "bebborsbaseserb,bebbobg2basebul,nciaim2followup2pay,nciaim2followup1pay,nciaim2baselinepay"
   - name: DEAN_TIMEOUT_MAX_PAST
@@ -418,12 +615,19 @@ scribble:
       cpu: 15m
       memory: 64Mi
   env:
+  - name: PGAPPNAME
+    value: "scribble"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "scribble"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: scribble
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -502,12 +706,19 @@ formcentral:
     repository: ghcr.io/vlab-research/formcentral
     tag: *vformcentral
   env:
+  - name: PGAPPNAME
+    value: "formcentral"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "formcentral"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: formcentral
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -570,33 +781,26 @@ dashboard:
 
   envFrom: *botenvs
   env:
+    - name: PGAPPNAME
+      value: 'dashboard-server'
     - name: FAKE
       value: 'nope'
     - name: TYPEFORM_URL
       value: 'https://api.typeform.com'
-    - name: CUBEJS_API_SECRET
-      value: 'notasecret'
-    - name: CUBEJS_DB_TYPE
-      value: 'postgres'
     - name: DB_DATABASE
       value: 'chatroach'
-    - name: CUBEJS_DB_NAME
-      value: 'chatroach'
     - name: DB_USER
-      value: 'chatroach'
-    - name: CUBEJS_DB_USER
-      value: 'chatroach'
+      value: 'dashboard'
     - name: DB_PASSWORD
-      value: ''
-    - name: CUBEJS_DB_PASS
-      value: ''
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: dashboard
+    - name: PGSSLMODE
+      value: "no-verify"
     - name: DB_HOST
       value: *host
-    - name: CUBEJS_DB_HOST
-      value: *host
     - name: DB_PORT
-      value: '26257'
-    - name: CUBEJS_DB_PORT
       value: '26257'
     - name: FORMCENTRAL_URL
       value: 'http://gbv-formcentral'
@@ -633,6 +837,29 @@ dashboard:
     - name: ALERTMANAGER_URL
       value: 'http://alertmanager-operated.monitoring:9093'
 
+    # ---- WhatsApp providers (documentation/360dialog-dashboard.md) --
+    # 360dialog's Messaging API, for whatsapp_business rows with
+    # details.provider "360dialog"; each number's key is in credentials.
+    - name: D360_BASE_URL
+      value: 'https://waba-v2.360dialog.io'
+    # Turn's API, which the media reconciler and upload fan-out call to
+    # pre-upload media for details.provider "turn" numbers.
+    - name: TURN_BASE_URL
+      value: 'https://whatsapp.turn.io'
+    # Where a connected 360dialog number's webhook points: hermes' public origin
+    # (hermes serves POST /360dialog/<phone_number_id>). The token key must be
+    # the one hermes derives X-Vlab-Webhook-Token from; it lives in the
+    # `provider-webhook` secret (dashboard-server/.env-provider-webhook-example).
+    # Unset, the 360dialog connect form answers 503 and nothing else changes.
+    - name: PROVIDER_WEBHOOK_BASE_URL
+      value: 'https://fly-providers.vlab.digital'
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
+      valueFrom:
+        secretKeyRef:
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
+          optional: true
+
     # ---- Media object storage (planning/media-abstraction.md §4.7) -----------
   # The two S3 credentials are NOT here and must never be: they live in the
   # `dashboard-media` secret, applied by devops/secrets.sh from the gitignored
@@ -648,6 +875,9 @@ dashboard:
       # throws at boot on any other value rather than silently writing objects
       # the proxy can never serve.
       value: 'a/'
+    - name: MEDIA_PROVIDERS
+      # The shared mediaProviders value at the top of this file.
+      value: *mediaproviders
     - name: MEDIA_PUBLIC_BASE
       # The origin a researcher pastes into a survey. A SEPARATE ORIGIN from
       # fly.vlab.digital by design (§4.6), so an uploaded HTML/SVG has no
@@ -714,14 +944,21 @@ replybot:
       cpu: 15m
       memory: 100Mi
   env:
+  - name: PGAPPNAME
+    value: "replybot"
   - name: FAKE
     value: "NOTHING"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "replybot"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: replybot
+  - name: PGSSLMODE
+    value: "no-verify"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -775,7 +1012,7 @@ replybot:
   - name: MOVIEHOUSE_URL
     value: "https://virtuallab-videos.netlify.app"
   - name: STATE_STORE_LIMIT
-    value: "30000"
+    value: "10000"
   - name: NUM_SPINES
     value: "6"
   - name: REDIS_HOST
@@ -888,6 +1125,17 @@ hermes:
         secretKeyRef:
           name: gbv-bot-envs
           key: FACEBOOK_APP_SECRET
+    # The one key partner-provider webhook tokens are derived from (Turn,
+    # 360dialog): each number's token is hex(HMAC-SHA256(key, account_id)).
+    # The same `provider-webhook` secret dashboard-server reads to set tokens
+    # (dashboard-server/.env-provider-webhook-example). Optional so hermes
+    # starts without it; then every /turn and /360dialog request is 503.
+    - name: PROVIDER_WEBHOOK_TOKEN_KEY
+      valueFrom:
+        secretKeyRef:
+          name: provider-webhook
+          key: PROVIDER_WEBHOOK_TOKEN_KEY
+          optional: true
     # WHATSAPP_VERIFY_TOKEN comes from the gbv-bot-envs secret via envFrom.
     # It is NOT yet present in the vprod secret — GET /whatsapp verification
     # returns 401 until it is added. Messenger ingest is unaffected.
@@ -897,36 +1145,24 @@ hermes:
     # planning/conversation-identity.md §7.3.1.
     #
     # "false": hermes accepts a synthetic POST that is missing account_id or
-    # platform, stamps whatever it can derive, and logs the gap. "true": it
-    # returns 400 and produces nothing.
+    # platform, stamps whatever it can derive, and logs
+    # [INCOMPLETE_CONVERSATION]. "true" (here): it returns 400, logs
+    # [NO_CONVERSATION] with the poster, and produces nothing — so every
+    # [NO_CONVERSATION] line is a lost event (a tracked-link click, a video
+    # event, a bail, a payment, a timeout) and a non-zero count is an incident.
     #
-    # This MUST stay "false" until every synthetic poster is deployed with the
-    # triple AND the canary has read zero missing components for 24h. Flipping
-    # it early 400s in-flight posters mid-rollout — message-worker posts a
-    # machine_report on every send failure and replybot on every report, so the
-    # blast radius is the whole error-reporting path, not an edge case.
+    # The synthetic posters are dean, dinersclub, exodus, linksniffer,
+    # message-worker, replybot (grep BOTSERVER_URL in this file) and moviehouse,
+    # which posts from the browser. All send the triple; linksniffer and
+    # moviehouse assume "messenger" when a legacy URL carries no platform, so
+    # this gate checks presence only — a wrong platform still passes it (W2 in
+    # planning/multi-platform-plan.md).
     #
-    # There are SIX posters, not the four named in the plan. Grep the
-    # BOTSERVER_URL values in this file to enumerate them:
-    #   dean, dinersclub, message-worker, replybot  — shipped with the triple
-    #   linksniffer, exodus                         — NOT YET COMPLIANT
-    #
-    # linksniffer (linksniffer/eventer.go) cannot currently comply at all: its
-    # `id` and `pageid` come from researcher-authored query params in each
-    # survey's webview `url` object (documentation/questions.md "Links"), and
-    # there is no platform param and no place to put one without threading the
-    # conversation into replybot's translateWebview/makeUrl. exodus
-    # (exodus/sender/sender.go) can comply — `states.platform` exists — but its
-    # UserTarget carries no Platform field yet.
-    #
-    # Flipping this to "true" before both are fixed silently kills every tracked
-    # link click (linksniffer:click waits stop resolving) and every bail.
-    #
-    # It is declared here explicitly, rather than left to hermes' default, so
-    # step 4 of the rollout is a one-line edit to this file plus a rollout
-    # restart — never a `kubectl set env` against live state.
+    # Declared explicitly rather than left to hermes' default so changing it is
+    # an edit to this file plus a rollout restart, never a `kubectl set env`
+    # against live state.
     - name: SYNTHETIC_REQUIRE_CONVERSATION
-      value: "false"
+      value: "true"
 
   resources:
     requests:
@@ -938,15 +1174,36 @@ hermes:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       kubernetes.io/ingress.class: nginx
+    # Partner-provider webhooks (Turn, 360dialog) get their own host, carrying
+    # only their routes, so they can move to a separate hermes release without
+    # every connected number's webhook URL changing. PROVIDER_WEBHOOK_BASE_URL
+    # (dashboard) names this host.
     hosts:
+      # Only the routes outside callers use. /synthetic is for in-cluster
+      # posters and must not be listed here.
       - host: fly-botserver.vlab.digital
         paths:
-          - path: '/'
+          - path: '/webhooks'
+            pathType: Prefix
+          - path: '/whatsapp'
+            pathType: Prefix
+          - path: '/video-events'
+            pathType: Prefix
+          - path: '/health'
+            pathType: Prefix
+      - host: fly-providers.vlab.digital
+        paths:
+          - path: '/turn'
+            pathType: Prefix
+          - path: '/360dialog'
             pathType: Prefix
     tls:
       - secretName: fly-botserver-cert
         hosts:
           - fly-botserver.vlab.digital
+      - secretName: fly-providers-cert
+        hosts:
+          - fly-providers.vlab.digital
 
   service:
     type: ClusterIP
@@ -960,9 +1217,34 @@ exporter:
     repository: "ghcr.io/vlab-research/exporter"
     pullPolicy: Always
     tag: *vexporter
+  # Exports run in batches of users, so one peaks at a few hundred Mi whatever
+  # the survey's size (exporter/README.md, "Memory"). The limit keeps a runaway
+  # export from taking the node, and the cockroach replicas on it, down with it.
+  resources:
+    requests:
+      memory: 512Mi
+    limits:
+      memory: 2Gi
   env:
     - name: "APP_NAME"
       value: "exporter"
+    # Every worker thread shares the pod's memory limit, so this bounds how
+    # many large exports can pile into one pod.
+    - name: "WORKER_THREADS"
+      value: "2"
+    - name: "POLL_INTERVAL_SECONDS"
+      value: "30"
+    - name: "PGAPPNAME"
+      value: "exporter"
+    # Overrides DATABASE_URL from the `exporter` secret (explicit env wins over
+    # envFrom), so the exporter connects as its own user rather than root.
+    - name: "DB_PASSWORD"
+      valueFrom:
+        secretKeyRef:
+          name: cockroach-users
+          key: exporter
+    - name: "DATABASE_URL"
+      value: "postgresql://exporter:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=require"
   envSecrets:
     - exporter
 
@@ -972,12 +1254,19 @@ exodus:
     tag: *vexodus
     pullPolicy: IfNotPresent
   env:
+  - name: PGAPPNAME
+    value: "exodus"
   - name: CHATBASE_DATABASE
     value: "chatroach"
   - name: CHATBASE_USER
-    value: "chatroach"
+    value: "exodus"
   - name: CHATBASE_PASSWORD
-    value: ""
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: exodus
+  - name: CHATBASE_SSLMODE
+    value: "require"
   - name: CHATBASE_HOST
     value: *host
   - name: CHATBASE_PORT
@@ -1011,16 +1300,14 @@ message-worker:
   # not throughput. A node failure, eviction or crashloop must never leave
   # production with zero senders. Do not lower this to save a pod.
   #
-  # Throughput comes from NUM_WORKERS (8, see below), not from replicas.
-  # Sending is IO-bound — the pod waits on graph.facebook.com, it does not
-  # compute — so capacity is concurrent in-flight HTTP calls. 2 x 8 = 16,
-  # against a 7-day peak command rate of 6.3/sec. Observed CPU is ~6m of a
-  # 500m limit. Raising NUM_WORKERS is the cheap lever if that ever changes;
-  # more pods buy availability, not speed.
+  # Throughput comes from NUM_WORKERS (48, see below), not from replicas.
+  # Sending is IO-bound, so capacity is concurrent in-flight calls:
+  # 48 x 3 pods = 144.
   #
-  # Both levers preserve ordering as of burrow v0.1.5. Commands are keyed by
-  # user_id (replybot/lib/index.js), so a user sits on one partition, owned by
-  # one pod; key-affinity dispatch then pins that user to one worker inside it.
+  # Both levers preserve ordering as of burrow v0.2.0. Commands are keyed by
+  # user_id (replybot/lib/index.js), and burrow processes a key on at most one
+  # worker at a time, so a user's messages stay in order however many workers
+  # or pods are running.
   #
   # The useful ceiling is 6 (the partition count of vlab-prod-commands) — a 7th
   # pod would idle. This ran at 6 for three days after the incident below and
@@ -1030,7 +1317,7 @@ message-worker:
   # utility-message campaign drove ~520 commands of lag and multi-minute
   # delivery delays for live surveys in other studies, because ONE serial
   # consumer (1 pod x 1 worker) drained a six-partition topic.
-  replicaCount: 2
+  replicaCount: 3
   image:
     repository: ghcr.io/vlab-research/message-worker
     tag: *vmessageworker
@@ -1062,24 +1349,23 @@ message-worker:
     # topic through hermes, this one guards events message-worker writes to it
     # directly.
     #
-    #   "false" (here) -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
-    #   "true"         -> refuse to publish an event lacking account_id/platform
+    #   "false"       -> log CHAT_EVENTS_ENVELOPE_MISSING at Error, publish anyway
+    #   "true" (here) -> log, then refuse to publish an event lacking
+    #                    account_id/platform
     #
-    # MUST STAY "false" IN PRODUCTION FOR NOW. Refusing cannot break message
-    # delivery — the message is sent before the echo is emitted, and the echo's
-    # error is already logged and swallowed — but it DOES drop the echo, and on
-    # WhatsApp the echo is the only thing that advances the conversation. So
-    # "true" converts a producer bug into a full stall of every WhatsApp survey,
-    # whereas "false" degrades replybot to an unscoped replay, which still
-    # advances the conversation. Degraded-but-moving beats stopped.
+    # A refusal cannot break message delivery — the message is sent before the
+    # echo is emitted, and the echo's error is logged and swallowed — but it
+    # DOES drop the echo, and on WhatsApp the echo is the only thing that
+    # advances the conversation. So any CHAT_EVENTS_ENVELOPE_MISSING line here
+    # (it carries strict=true) is a stalled WhatsApp participant, not a warning:
+    # treat a non-zero count as an incident. Turning it back to "false" degrades
+    # replybot to an unscoped replay instead, which still advances.
     #
-    # Rollout: flip it in staging.yaml first, confirm
-    # CHAT_EVENTS_ENVELOPE_MISSING reads zero for 24h, then flip it here.
-    #
-    # Declared explicitly rather than left to config.go's default so turning it
-    # on is a reviewable committed diff plus a rollout restart — never a
-    # `kubectl set env` against live state.
-    value: "false"
+    # Declared explicitly rather than left to config.go's default so changing it
+    # is a reviewable committed diff plus a rollout restart — never a
+    # `kubectl set env` against live state. Rationale and rollout record:
+    # planning/multi-platform-plan.md Phase 2.1.
+    value: "true"
   - name: KAFKA_GROUP_ID
     # Env-scoped: the Kafka cluster is shared with staging. Mirrors the
     # vlab-<env>-* topic convention. See documentation/kafka-consumer-lag-alerting.md
@@ -1089,8 +1375,15 @@ message-worker:
     # abandoned trial; "earliest" would replay legacy `native` commands, which
     # worker.go rejects with a plain error -> burrow FatalOnError -> crashloop.
     value: "latest"
+  - name: DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: cockroach-users
+        key: message_worker
   - name: DATABASE_URL
-    value: "postgresql://chatroach@gbv-cockroachdb-public:26257/chatroach?sslmode=disable"
+    value: "postgresql://message_worker:$(DB_PASSWORD)@gbv-cockroachdb-public:26257/chatroach?sslmode=require"
+  - name: PGAPPNAME
+    value: "message-worker"
   - name: BOTSERVER_URL
     value: "http://gbv-hermes"
   - name: FACEBOOK_GRAPH_URL
@@ -1103,43 +1396,114 @@ message-worker:
     # means every WhatsApp send fails while Messenger keeps working.
     value: "https://graph.facebook.com/v25.0"
   - name: NUM_WORKERS
-    # The burrow pool's goroutine count (code default 100).
+    # Burrow's worker count for this pod. Pool-wide as of burrow v0.2.0; it was
+    # briefly per-partition in v0.1.6.
     #
-    # Raising this was UNSAFE before burrow v0.1.5: dispatch went through one
-    # shared channel with no key affinity, so N>1 let two commands for the SAME
-    # user send concurrently and arrive out of order — a survey question before
-    # its own preamble. v0.1.5 routes by hash(user_id) to a fixed worker, so
-    # same-user commands stay FIFO while different users run in parallel, and
-    # message-worker sets KeyAffinity unconditionally.
+    # 48, raised from 24, to hold fleet-wide send concurrency where v0.1.6 put
+    # it. The unit changed, not the intent:
     #
-    # 8 as of 2026-08-20, after smoke testing the concurrent path in vstag
-    # (v0.1.19, NUM_WORKERS=8, sends delivered in order on one partition).
-    # With 6 replicas that is 48-way outbound concurrency against a
-    # 6-partition topic — far more headroom than the lag incident needed.
+    #   v0.1.5   24 per pod                            x 3 pods =  72 in flight
+    #   v0.1.6   24 per partition x 2 partitions/pod   x 3 pods = 144 in flight
+    #   v0.2.0   48 per pod                            x 3 pods = 144 in flight
     #
-    # Not higher, despite the code default of 100: per-worker queues are
-    # JobQueueSize / NumWorkers, and burrow's poll loop is single-threaded, so
-    # a backed-up worker stalls the whole pod's polling — including workers
-    # sitting idle. See KEY_AFFINITY.md in the burrow repo. Raise only against
-    # a measured send rate.
-    value: "8"
-  - name: MAX_RETRY_ATTEMPTS
-    value: "3"
-  - name: INITIAL_BACKOFF_MS
-    value: "100"
-  - name: MAX_BACKOFF_MS
-    value: "1000"
-
-  # ---- Media handle layer (planning/media-abstraction.md §8.5, §9.2) --------
-  # When off, the worker never queries media_handle: legacy attachment_id
-  # passthrough, everything else by URL. Every message under this flag has a URL
-  # fallback beneath it (§13), so rollback is this line back to "false" plus a
-  # rollout restart, with no state to unwind.
+    # The increase from 72 is deliberate. A worker is occupied for as long as
+    # its send takes, and the WhatsApp retry ladder parks one for tens of
+    # seconds; headroom is what stops a parked user costing everyone else their
+    # throughput.
+    #
+    # It does not widen 131056 exposure. That error is a
+    # (business account, consumer account) PAIR rate limit -- scoped to one
+    # recipient, so sends to different users never contend for it. Commands are
+    # keyed by user_id and burrow processes a key on at most one worker at a
+    # time, so a single user is already serialized; more workers add
+    # parallelism only across DIFFERENT users. The trigger is one user
+    # generating events faster than the cooldown, not the fleet sending faster
+    # in aggregate.
+    #
+    # Unlike v0.1.6 this no longer moves with partition assignment: workers are
+    # pool-wide, so a scale-down no longer concentrates concurrency onto one
+    # pod. It is exactly this number, per pod, always.
+    #
+    # Ordering is inherent in v0.2.0 and needs no configuration. Nothing is
+    # bound to a worker, so changing this value cannot change which worker sees
+    # which key -- the old "only change NUM_WORKERS on a planned restart"
+    # hazard is gone.
+    value: "48"
+  # Retry ladder. These four are read together; changing one without the
+  # others usually changes nothing, because whichever bound is tightest wins.
   #
-  # Note there is no per-account gate — this is a single boolean read at worker
-  # startup, so enablement is all-or-nothing for the namespace.
-  - name: MEDIA_HANDLE_USE
-    value: "true"
+  # Sized against the measured WhatsApp 131056 cooldown of <= 88.6s. Under a
+  # doubling delay the attempt count is a poor proxy for elapsed time, so the
+  # ladder is bounded by MAX_RETRY_ELAPSED and the attempt count is set high
+  # enough not to bind. Each delay is jittered to between half and all of its
+  # ladder value, so the attempts land somewhere between these two rows:
+  #
+  #   attempt            1  2    3    4    5    6    7     8     9     10   ...  25
+  #   at (s), full delays 0  0.2  0.6  1.4  3.0  6.2  12.6  25.4  40.4  55.4  (budget ends ~115s)
+  #   at (s), half delays 0  0.1  0.3  0.7  1.5  3.1  6.3   12.7  20.2  27.7  ... 140
+  #
+  # Either way the last attempts land after the cooldown, which is the point,
+  # and the 120s budget binds before 25 attempts do. A shorter budget looks
+  # reasonable and never succeeds: cap 30s / budget 95s gives 10 attempts
+  # ending at 81s, entirely inside the cooldown.
+  #
+  # A parked worker costs one worker of NUM_WORKERS and delays no other
+  # recipient -- burrow v0.2.0 processes a key on one worker at a time, so a
+  # rate-limited user cannot contend with themselves or block anyone else.
+  # That is what makes a ladder this long affordable.
+  - name: MAX_RETRY_ATTEMPTS
+    value: "25"
+  - name: INITIAL_BACKOFF_MS
+    value: "200"
+  - name: MAX_BACKOFF_MS
+    value: "15000"
+  - name: MAX_RETRY_ELAPSED
+    # Total time budget across all attempts. The real bound; see above.
+    value: "120s"
+  - name: MESSENGER_RETRY_CODES
+    # Graph API error codes retried in the worker, for Messenger. 1200 is a
+    # temporary send failure, 551 is "recipient unavailable right now"; both
+    # clear on their own.
+    #
+    # 10 ("outside of allowed window") is retried for the ad-click race: Meta
+    # sends a bare OPEN_THREAD referral before the person taps the ad's quick
+    # reply, and a first question that beats the tap is refused until the tap
+    # opens the window, about a second later. A window that is really closed
+    # costs one MAX_RETRY_ELAPSED before the participant is BLOCKED as before.
+    #
+    # Separate from WHATSAPP_RETRY_CODES on purpose: the two platforms use
+    # different code spaces, and whatsapp_client.go used to borrow this list,
+    # which is why no WhatsApp rate limit was ever retried.
+    value: "1200,551,10"
+  # Partner provider API roots, for whatsapp_business accounts whose
+  # details.provider is turn or 360dialog. Their per-number rate limits are
+  # handled by retrying a 429 on the retry ladder above (Retry-After when
+  # given). See documentation/turn-whatsapp.md, documentation/360dialog-whatsapp.md.
+  - name: TURN_BASE_URL
+    value: "https://whatsapp.turn.io"
+  - name: D360_BASE_URL
+    value: "https://waba-v2.360dialog.io"
+  - name: WHATSAPP_RETRY_CODES
+    # Cloud API error codes retried in the worker. Comma-separated; empty
+    # disables in-worker code retries entirely.
+    #
+    # 131056 only -- the (business account, consumer account) PAIR rate limit,
+    # scoped to one recipient.
+    #
+    # The account-wide limits (4, 80007, 130429) are deliberately excluded:
+    # retrying those per message across every worker is a thundering herd, as
+    # each backs off independently and they all return together to re-trip the
+    # limit. Those, and the long-lived ones (131048 spam, 131057 maintenance),
+    # belong to dean's blocked sweep via DEAN_FB_CODES, which retries on a
+    # schedule instead.
+    value: "131056"
+
+  # ---- Media: per-provider modes (documentation/media.md) ------------------
+  # The shared mediaProviders value at the top of this file. Rollback for one
+  # provider is its modes set to ["link"] there, plus a helm upgrade and a
+  # rollout restart of message-worker and dashboard.
+  - name: MEDIA_PROVIDERS
+    value: *mediaproviders
 
 # media-proxy — the sole public read path for media assets (§4.4).
 #
@@ -1274,13 +1638,25 @@ mediaReconciler:
 #
 # AFTER IT COMPLETES: set this back to false, delete the Job, and record the
 # result in planning/multi-platform-plan.md. It must not be left armed.
+#
+# ALL OF THE ABOVE IS NOW HISTORICAL. The run completed 2026-08-29; this is
+# disarmed below and re-arming is inert (the cursor records done=t). The text
+# is kept because the `--set` trap and the Job-immutability trap apply to any
+# future one-shot Job added to this chart.
 # ###########################################################################
 messagesBackfill:
-  # ARMED 2026-08-26. The bounded first pass is done; this is the FULL RUN,
-  # ~44.6 hours. See maxBatches below. Capture the final log lines BEFORE
-  # setting this back to false -- the flip makes helm prune the Job and its
-  # pod, taking the logs with it.
-  enabled: true
+  # DISARMED 2026-09-04. The full run COMPLETED 2026-08-29 00:20:53 UTC:
+  # 5,351 batches, 106,931,189 rows, chatroach.backfill_cursor done=t.
+  #
+  # Safe to flip because the logs are already captured. They are committed at
+  # devops/backfill-logs/ (three surviving pods, the Job YAML and `describe`).
+  # Applying this prunes the Job and its pods and takes any remaining pod logs
+  # with it -- which is why the capture came first. See
+  # planning/backfill-in-cluster-job.md "YOU ARE HERE -- close-out, 2026-09-04".
+  #
+  # Re-arming would be inert anyway: the cursor row records done=t, so the tool
+  # exits immediately with ALREADY DONE rather than re-walking the table.
+  enabled: false
   image:
     repository: ghcr.io/vlab-research/backfill
     tag: *vbackfill
@@ -1322,10 +1698,29 @@ messagesBackfill:
     limits:
       memory: 256Mi
 
+# Phase 3.2 sentinel pass: devops/backfill --mode=sentinel. Defaults and the
+# meaning of each key are in devops/vlab/values.yaml; the runbook is
+# planning/multi-platform-phase3-execution.md. Off except for the run in hand.
+messagesSentinel:
+  enabled: false
+  dryRun: true
+  image:
+    repository: ghcr.io/vlab-research/backfill
+    tag: *vbackfill
+  cursorKey: ""
+
 cockroachdb:
   image:
     tag: v24.1.28
   statefulset:
+    # Clients may still connect without TLS; their authentication is governed
+    # by host-based auth. Remove once every client sets sslmode=require.
+    args:
+      - --accept-sql-without-tls
+    # Insecure and secure nodes cannot talk to each other, so a rolling restart
+    # across a mode change never converges: pods are restarted together by hand.
+    updateStrategy:
+      type: OnDelete
     replicas: 4
     resources:
       requests:
@@ -1333,6 +1728,15 @@ cockroachdb:
         memory: 8000Mi
     budget:
       maxUnavailable: 1
+    # One CRDB pod per node. At 4 pods / RF3, two pods on one node put 2 of 3
+    # replicas of about half the ranges on one machine, so losing it is quorum
+    # loss. With no spare node, a lost node leaves its pod Pending; that is
+    # expected and must not be "fixed" by going back to soft. The zone-keyed
+    # topologySpreadConstraints do not cover this: the pool is single-zone.
+    # See documentation/cockroachdb-topology.md.
+    podAntiAffinity:
+      type: hard
+      topologyKey: kubernetes.io/hostname
     serviceAccount:
       create: true
       annotations:
@@ -1341,8 +1745,12 @@ cockroachdb:
     cache: 3500Mi
     max-sql-memory: 3000Mi
     max-disk-temp-storage: 24GiB
+  # Secure mode. The chart's self-signer creates and rotates the CA, node and
+  # root client certificates (Secrets gbv-cockroachdb-{ca,node,client}-secret).
+  # Root needs a client certificate or a password; who else may log in, and how,
+  # is the host-based-auth setting in migrations/40-hba-application-users.sql.
   tls:
-    enabled: no
+    enabled: true
   storage:
     persistentVolume:
       size: 240Gi

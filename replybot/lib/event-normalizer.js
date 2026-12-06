@@ -17,6 +17,12 @@ function parsePayload(payload) {
   return payload
 }
 
+// The question ref a button was sent with, when its payload carries one.
+function _payloadRef(payload) {
+  const p = parsePayload(payload)
+  return (p && typeof p === 'object' && typeof p.ref === 'string') ? p.ref : ''
+}
+
 function categorizeMessengerEvent(data) {
   // Messenger delivers quick_reply/postback payloads as JSON STRINGS, so these
   // must be parsed BEFORE testing for `.referral` -- reading `.referral` off
@@ -440,6 +446,29 @@ function categorizeWhatsAppEvent(data) {
     }
   }
 
+  // A failed status is Meta's asynchronous send rejection: the Cloud API
+  // accepts the POST and reports failure (131047 re-engagement window,
+  // 131026 undeliverable, 131031 account locked, ...) only here. It is the
+  // WhatsApp counterpart of a synchronous Graph error, so it carries the same
+  // FB-tagged error shape and must never be read as a delivery watermark.
+  if (data.status === 'failed') {
+    const err = (Array.isArray(data.errors) && data.errors[0]) || {}
+    return {
+      event_type: 'bot_message_failed',
+      payload: {
+        type: 'bot_message_failed',
+        error: {
+          tag: 'FB',
+          code: err.code,
+          message: err.title || err.message || 'WhatsApp send failed'
+        },
+        errors: data.errors,
+        watermark: data.timestamp,
+        status_at: data.timestamp
+      }
+    }
+  }
+
   // Delivery/read/sent receipts (statuses[]) → watermarks, like Messenger.
   if (data.status) {
     const statusMap = {
@@ -470,7 +499,7 @@ function categorizeWhatsAppEvent(data) {
 
   // Interactive replies (button_reply / list_reply). The machine validates
   // choice answers against the field's option LABELS, so value = the reply
-  // title (the visible label); the reply id is kept as source_message_id.
+  // title (the visible label); the reply id's ref is kept as source_message_id.
   if (data.type === 'interactive' && data.interactive) {
     const reply = data.interactive.button_reply || data.interactive.list_reply || {}
     const label = reply.title || ''
@@ -480,7 +509,7 @@ function categorizeWhatsAppEvent(data) {
         type: 'user_interaction',
         value: label,
         label,
-        source_message_id: reply.id || '',
+        source_message_id: _payloadRef(reply.id),
         interaction_type: 'quick_reply'
       }
     }
@@ -495,7 +524,7 @@ function categorizeWhatsAppEvent(data) {
         type: 'user_interaction',
         value: label,
         label,
-        source_message_id: data.button.payload || '',
+        source_message_id: _payloadRef(data.button.payload),
         interaction_type: 'quick_reply'
       }
     }

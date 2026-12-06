@@ -13,15 +13,33 @@ image:
   tag: "0.24.3"
   pullPolicy: IfNotPresent
 
-# CockroachDB connection for study health metrics.
-# READ-ONLY — sql_exporter only runs SELECTs. Uses the existing chatroach user.
+# CockroachDB connection for study health metrics. Connects as `sql_exporter`,
+# which can only SELECT the tables the collectors read
+# (devops/migrations/41-service-db-grants.sql).
 database:
-  # Postgres wire protocol DSN: gbv-cockroachdb-public svc in vprod namespace,
-  # reachable from monitoring namespace at the FQDN below.
-  # sslmode=disable matches the CockroachDB insecure cluster setup.
-  dataSourceName: "postgres://chatroach@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=disable"
+  # gbv-cockroachdb-public in vprod, reached from the monitoring namespace by
+  # FQDN. The password comes from passwordSecret: the deployment passes this DSN
+  # as --config.data-source-name, and Kubernetes substitutes $(DB_PASSWORD), so
+  # the password is in neither this file nor the ConfigMap.
+  dataSourceName: "postgres://sql_exporter:$(DB_PASSWORD)@gbv-cockroachdb-public.vprod.svc.cluster.local:26257/chatroach?sslmode=require&application_name=sql-exporter"
+  # Populated from devops/cockroach/.env-production:
+  #   bash devops/secrets.sh monitoring cockroach-users devops/cockroach/.env-production
+  passwordSecret:
+    name: cockroach-users
+    key: sql_exporter
   # Protect the DB: run collectors at most every 60s (even if Prometheus scrapes faster).
   minInterval: 60
+  # The payment_results collector reads state_json for every row updated in 24h
+  # and no index can serve it. It feeds only instant tables on the live-traffic
+  # dashboard; no alert reads it.
+  paymentResultsMinInterval: 900
+
+# ---- survey_payment_waiting_overdue: which waits count as overdue ----------
+# A payment wait counts when it started between minMs and maxMs ago. It feeds
+# the PaymentWaitingOverdue alert (devops/alerts).
+paymentWaitOverdueThresholds:
+  minMs: 900000      # 15 minutes
+  maxMs: 1209600000  # 14 days, the same span survey_payment_waiting's "14d" uses
 
 # ---- Media handle health (planning/media-abstraction.md §2, §8.5, §11.2) -----
 # Feeds the `media_health` collector. See the long comment above it in

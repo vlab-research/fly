@@ -12,6 +12,8 @@
 package mediaresolve
 
 import (
+	"net/url"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -31,16 +33,20 @@ import (
 func Resolve(now time.Time, url string, h *types.MediaHandle, margin time.Duration) types.MediaSendable {
 	byURL := types.MediaSendable{Kind: types.MediaByURL, URL: url}
 
-	if h == nil || h.PlatformMediaID == "" {
-		return byURL
-	}
-	// Treat "expires at or before now+margin" as already expired. The boundary
-	// falls to ByURL deliberately: sending by URL is always correct, so the
-	// conservative side of an off-by-one costs nothing.
-	if h.ExpiresAt != nil && !h.ExpiresAt.After(now.Add(margin)) {
+	if !usable(now, h, margin) {
 		return byURL
 	}
 	return types.MediaSendable{Kind: types.MediaByID, ID: h.PlatformMediaID}
+}
+
+// usable reports whether a handle can be sent by id now. "Expires at or before
+// now+margin" counts as already expired: the boundary falls on the side of not
+// using the handle. A NULL expires_at means the handle never expires.
+func usable(now time.Time, h *types.MediaHandle, margin time.Duration) bool {
+	if h == nil || h.PlatformMediaID == "" {
+		return false
+	}
+	return h.ExpiresAt == nil || h.ExpiresAt.After(now.Add(margin))
 }
 
 // assetPath matches the one path shape we serve: /a/<uuid>, optionally followed
@@ -88,4 +94,26 @@ func ParseAssetID(rawURL string) (string, bool) {
 	}
 	// Normalise: gen_random_uuid() emits lowercase, so the column is lowercase.
 	return strings.ToLower(m[1]), true
+}
+
+// Filename is the name a recipient should see for a document sent from rawURL:
+// the URL's last path segment, percent-decoded, or "" when there is none.
+//
+// A WhatsApp document send carries no name of its own -- neither a cached media
+// id nor a link supplies one -- so without this the recipient sees "untitled".
+// Dashboard asset URLs end in the uploaded file's name for exactly this reason.
+// A bare /a/<uuid> asset URL has no name segment, and the uuid is not a name.
+func Filename(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	name := path.Base(u.Path)
+	if name == "." || name == "/" {
+		return ""
+	}
+	if id, ok := ParseAssetID(rawURL); ok && strings.EqualFold(name, id) {
+		return ""
+	}
+	return name
 }

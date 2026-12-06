@@ -1,10 +1,22 @@
 loki:
   enabled: true
+  # PodSecurityPolicy was removed in Kubernetes 1.25; the chart still renders one by default.
+  rbac:
+    pspEnabled: false
   persistence:
     enabled: true
     accessModes:
       - ReadWriteOnce
-    size: 100Gi
+    size: 50Gi
+  # Loki is the only store of container logs (Cloud Logging excludes them), so
+  # it must delete old logs itself or the disk fills and ingestion stops.
+  # At ~0.7 GB/day, 60 days is ~41 GB of the 50Gi volume; 90 days would not fit.
+  config:
+    compactor:
+      retention_enabled: true
+      retention_delete_delay: 2h
+    limits_config:
+      retention_period: 1440h
 
 
 promtail:
@@ -19,7 +31,6 @@ promtail:
             group_id: loki
             topics:
             - vlab-prod-payment
-            - vlab-prod-response
             - ^promtail.*
             labels:
               job: kafka

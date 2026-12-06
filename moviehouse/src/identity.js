@@ -4,7 +4,7 @@
 // synthetic producer.
 //
 // Every event on `chat-events` must carry the conversation triple
-// `(platform, account_id, user_id)`. moviehouse POSTs to hermes' `/synthetic`
+// `(platform, account_id, user_id)`. moviehouse POSTs to hermes' `/video-events`
 // endpoint on every video event AND a heartbeat every 30 seconds, so it is a
 // producer under that contract like any other. See
 // `../documentation/event-envelope.md` and `../moviehouse/README.md`.
@@ -81,6 +81,18 @@
   // Pure. The Vimeo video. Canonical `vlab_video`, legacy `id`.
   function resolveVideoId(params) {
     return pick(params, [PARAM_VIDEO, 'id']);
+  }
+
+  // Pure. Which params this page load runs on. script.js strips the query string
+  // from the address bar, so a reload arrives with none; the params saved from
+  // the first load (`stored`) stand in for it. A URL that names a video is a
+  // fresh open of a link and always wins, so opening a second video in the same
+  // tab never plays the first one. `stored` is whatever came out of storage and
+  // may be anything.
+  function chooseParams(urlParams, stored) {
+    if (resolveVideoId(urlParams) !== '') return urlParams;
+    var isObject = stored !== null && typeof stored === 'object' && !Array.isArray(stored);
+    return isObject ? stored : (urlParams || {});
   }
 
   // Pure. Resolve the conversation identity out of moviehouse's own query params.
@@ -160,7 +172,7 @@
     };
   }
 
-  // Pure. Build the `/synthetic` POST body for one moviehouse event.
+  // Pure. Build the `/video-events` POST body for one moviehouse event.
   //
   // `page` is retained alongside `account_id` as a deliberate deprecated alias:
   // the historical `messages` backfill reads the account out of archived
@@ -202,6 +214,7 @@
     PARAM_VIDEO: PARAM_VIDEO,
     resolveUser: resolveUser,
     resolveVideoId: resolveVideoId,
+    chooseParams: chooseParams,
     resolveConversation: resolveConversation,
     buildSyntheticBody: buildSyntheticBody
   };
