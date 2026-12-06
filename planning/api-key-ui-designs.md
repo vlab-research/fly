@@ -1,11 +1,15 @@
 # API keys page — UI/UX design options
 
-Status: **DECIDED — Option C** (2026-12-06). Research + design only; no code
-changed. Designs the **API-keys half** of `planning/credentials-and-api-keys.md`
-Phase 1 (§1.4, §1.5, findings H1/H2/L2). Connected services / credentials UI
-is out of scope except where an option says how it would later be
-accommodated — under C, the services card ships at today's fidelity and is
-replaced by the Phase 2 management plane.
+Status: **DECIDED — Option C, BUILT** (2026-12-06). Designs the **API-keys
+half** of `planning/credentials-and-api-keys.md` Phase 1 (§1.4, §1.5,
+findings H1/H2/L2), now shipped on `feature/credentials-phase0`. Two things
+changed at the kickoff after this doc was written: §1.4's preset mappings are
+**superseded by the role structure** (plan §4.5 — Full study management /
+Read-only / Custom / Full access, everything-but-auth as the default), and
+every §7 open question is decided (see there). Connected services /
+credentials UI is out of scope except where an option says how it would
+later be accommodated — under C, the services card ships at today's fidelity
+and is replaced by the Phase 2 management plane.
 
 Decisions folded in since drafting: no reveal-modal acknowledgement checkbox
 (copy + one-time warning only); roll renamed **rotate** with no grace period;
@@ -530,19 +534,25 @@ Phase 1/2 review cycles. The decision accepts both tradeoffs knowingly:
 
 ## 7. Open questions for the human
 
-1. **Revoked keys by default** — hide behind a toggle (designed here), or
-   show dimmed inline? Soft revoke keeps history; do researchers ever want
-   to see it, or is it audit-only (Phase 4's history view)?
-2. **Preset scope definitions** — the §1.4 mappings proposed in §1.4 here
-   ("Agent — surveys", "Read-only") are guesses at what agents actually need.
-   Confirm the exact scope lists, and whether `auth:*` should be reachable
-   via Custom for power users (currently excluded everywhere but
-   Full access).
-3. **Rotate on an expired key** — allowed (treated here as a normal
-   rotate), or should expired keys only be revocable/re-created?
-4. **`/connect/api-keys` backwards compat** — old deep links and the agent
-   docs page: is a redirect to `/#api-keys` enough, or do external docs
-   need updating in the same phase?
+All decided 2026-12-06 (Phase 1 kickoff; recorded in
+`planning/credentials-and-api-keys.md` §4.5–6):
+
+1. **Revoked keys by default — RESOLVED**: hidden behind a "Show revoked"
+   text toggle, revealed as dimmed rows with no actions. The list endpoint
+   returns revoked rows; the client filters.
+2. **Preset scope definitions — SUPERSEDED**: the "Agent — surveys" and
+   "Read-only" mappings above were guesses and are replaced by the role
+   structure (plan §4.5): *Full study management* = read+write on all nine
+   non-auth resources (the default), *Read-only* = the nine reads, *Custom…*
+   with `auth:*` excluded, *Full access* = `["*"]`. The table's Scopes cell
+   additionally badges the study set as one tag.
+3. **Rotate on an expired key — RESOLVED**: allowed, and rotate re-arms the
+   same row for a fresh 365 days. Revoked keys refuse every mutation except
+   revoke.
+4. **`/connect/api-keys` backwards compat — RESOLVED**: the redirect to
+   `/#api-keys` is enough for in-repo links, and the external docs
+   (`vlab.digital/docs/agents/`, `…/api/authentication.md`) are updated in
+   the same phase.
 5. **Expiry-policy echo — resolved** (plan §4, 2026-12-06): one fixed
    365-day lifetime, shown as text, so there is no UI copy to keep in step
    with a policy.

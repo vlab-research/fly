@@ -129,17 +129,18 @@ Do not delete anything in this cluster before Phase 3 lands;
 
 When this migration finishes, delete this section.
 
-### Credentials & API keys migration — Phase 0 done, Phase 1 next
+### Credentials & API keys migration — Phases 0–1 built, deploy pending
 
 `planning/credentials-and-api-keys.md` is AUTHORITATIVE for phases, status and
-the security invariants. Phase 0 (registry-allowlist redaction, generic-writer
-guard, one error shape) shipped on `feature/credentials-phase0` — §3 Phase 0
-records the deltas. Phase 1 — the `api_keys` table, `fly_`-prefixed v2 keys,
-the clean break that deletes every legacy `api_token` row, and the Access page
-(UI decided: `planning/api-key-ui-designs.md`, Option C) — is next, unblocked:
-§4's questions were decided 2026-12-06 (one fixed 365-day key lifetime, no
-disconnect dependency check, no `auth:*` MCP tools). The loose `secrets`
-credential entity is a feature, not debt — read §1.2 before "fixing" it.
+the security invariants; its status header names the reading order. Phase 0
+(registry-allowlist redaction, generic-writer guard, one error shape) and
+Phase 1 (the `api_keys` table, `fly_` v2 keys, the `/auth/api-keys` routes,
+the clean break that deletes every legacy `api_token` row, and the Access
+page — Option C, role presets) are both built on `feature/credentials-phase0`;
+§3 Phase 1's build record holds the deltas and decisions. What remains is
+deploy-sequenced: the pre-deploy announcement, the production run of
+migration 46, the release. The loose `secrets` credential entity is a
+feature, not debt — read §1.2 before "fixing" it.
 
 ## Documentation Locations
 

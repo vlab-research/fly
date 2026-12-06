@@ -10,94 +10,91 @@ Backend service to serve data to dashboard client.
 
 ### Authentication
 
-Everything under `/api/v1` goes through `middleware/auth.js`, which tries two
-verifiers in order and stops at the first that accepts the bearer token:
+Everything under `/api/v1` goes through `middleware/auth.js`, which accepts
+three token shapes and stops at the first that accepts the bearer token:
 
-1. **Auth0 RS256** (`config.JWT`) — the dashboard SPA's token, verified against
-   Auth0's JWKS. Nothing below applies to it: it is unscoped and always full
-   access for the account it names.
-2. **HS256 against `AUTH0_DASHBOARD_SECRET`** (`config.SERVER_JWT`) — everything
-   else. This is the API-key path, and `checkServerToken` runs afterwards.
+1. **`fly_` opaque API keys** — the researcher API-key path. A
+   `fly_<public_id>_<secret>` token is verified against the `api_keys` row its
+   public id names: constant-time SHA-256 compare of the secret, then expiry
+   and revocation checked against the clock on every request. Scopes come from
+   the row and nowhere else.
+2. **Auth0 RS256** (`config.JWT`) — the dashboard SPA's token, verified against
+   Auth0's JWKS. Unscoped: always full access for the account it names.
+3. **HS256 against `AUTH0_DASHBOARD_SECRET`** (`config.SERVER_JWT`) — internal
+   service JWTs only (replybot signs `{}`, hermes `{iat, exp}`). No lookup,
+   unrestricted. A JWT carrying a `jti`, the token-name claim or the scopes
+   claim is a retired researcher key — every `api_token` row is gone
+   (migration 46) — and is refused with a message pointing at the Access page
+   rather than falling through to the internal branch.
 
 The functional core of the API-key half is `api/auth/auth.core.js` — pure,
 clock-injected, no IO. `middleware/auth.js` is the verification shell and
-`api/auth/auth.routes.js` the minting/revoking shell. Schema:
-`devops/migrations/32-api-token-hardening.sql`.
+`api/auth/auth.routes.js` the management shell. Schema:
+`devops/migrations/46-api-keys.sql`.
 
-#### Three kinds of HS256 token
+#### The API-key model
 
-They are all signed with the same secret and are distinguishable only by their
-claims. Every rule below exists because of one of them.
+A key is an opaque token plus an `api_keys` row; the token itself is never
+stored. Validity is POSITIVE — a key is live iff its row exists, is unrevoked
+and unexpired — so revocation is a row update, not a denylist.
 
-| Kind | Claims | Lookup | Scopes |
-|---|---|---|---|
-| **API key** (minted after migration 32) | `email`, `https://vlab.digital/token-name`, `jti`, optional `https://vlab.digital/scopes`, `exp` | `credentials` row by `jti` | honoured |
-| **Legacy API key** (minted before it) | `email`, token-name, **no** `jti`, no scopes, no `exp` | `credentials` row by `(email, name)` | none → unrestricted |
-| **Internal service JWT** (replybot, hermes) | replybot signs `{}`, hermes signs `{iat, exp}` | none — no name, no jti | none → unrestricted |
+- **Format**: `fly_` + an 8-char base62 public id + `_` + a 43-char base62
+  secret (~256 bits). The prefix makes leaked keys greppable; the public id is
+  the handle the UI shows and every management route addresses, and it is not
+  secret.
+- **Storage**: `SHA-256(secret)`. The secret is 256-bit random, so there is
+  no offline brute-force to slow down and no slow hash is needed.
+- **Lifetime**: 365 days, fixed, at mint and re-armed on rotate. No "never",
+  no menu.
+- **Scopes**: required at mint — "full access" is the explicit `["*"]`, never
+  the absence of a list. They narrow in place via PATCH and never widen;
+  there is no generic writer that can touch key rows, which is what closes
+  the C1 escalation class.
+- **Soft revoke** (`revoked_at`): history survives, and the partial unique
+  index frees the name for reuse the moment a key is revoked.
+- **Rotate**: a new secret on the same row — public id, name and scopes
+  unchanged. No grace period on the old secret.
+- **`last_used_at`**: written by the verifier at most once per key per hour,
+  fire-and-forget, bounded entirely in SQL.
+- **Audit**: every management mutation inserts a `credential_events` row
+  (actor: `dashboard` when a browser did it, `api:<public_id>` when a key did).
 
-The third row is why two things that look like bugs are deliberate and must not
-be "fixed":
+**Management** — all under `/auth/api-keys`, scoped to the caller's email in
+SQL:
 
-- **`exp` is not required by the verifier.** Internal service JWTs carry none.
-- **An absent scopes claim means UNRESTRICTED, not "no permissions."** Internal
-  JWTs carry none, and neither does any key minted before VIR-37.
-
-> **The signing secret is shared with replybot and hermes.**
-> `AUTH0_DASHBOARD_SECRET` is deployed to all three, so anything holding it can
-> mint a token this server treats as an unscoped internal service call.
-> Splitting it is the real fix and was deliberately deferred: separating the
-> secrets is a cross-service deploy-coordination problem, not a code change.
-> Until it happens, scoping is a control on *researcher* keys, not a trust
-> boundary against the other services.
-
-#### Validity is positive: the row is the credential
-
-The token is never stored, so there is nothing to compare it against and no
-denylist. Instead **a key is live iff its `credentials` row is live**, and the
-`jti` claim is what ties the two together. Revocation is a `DELETE` of the row
-(which is why migration 32 had to add a `DELETE` grant).
-
-`credentials.api_token_jti` is a `STORED` computed column over `details->>'jti'`
-with a partial unique index, so the verifier's lookup is an index-only seek
-rather than a JSONB scan. It is derived — the application only ever writes
-`details`.
-
-Because the jti is fresh per mint, revoking a key and creating a new one with
-the same name does **not** resurrect the old token. That guarantee does not hold
-for legacy keys, which match on `(email, name)`: reusing a revoked legacy key's
-name re-validates the old token. Reissuing the key is the fix.
-
-**Minting** — `POST /api/v1/auth/api-token` with `{name, scopes?}`, returning
-`{name, token, scopes, expiresAt}` with `201`. The token is shown once and never
-again. New keys get a **90-day `exp`** (`API_TOKEN_TTL_SECONDS`); existing keys
-are untouched and never expire. Name collisions are `400` — key names are
-unique **per user** in production (`unique_entity_key_per_user`; only the local
-test database also carries a global `UNIQUE(entity, key)`).
-
-**Revocation** — `DELETE /api/v1/auth/api-token?name=<name>` (the name may also
-be sent in the body). By name rather than by token, because the name is the only
-handle a researcher durably has — and a `?token=` parameter would put the secret
-in a URL that morgan logs. The delete is scoped to the caller's email in SQL, so
-a key name can only ever be revoked by its owner. `404` if no
-such key.
+| Route | Purpose |
+|---|---|
+| `GET /auth/api-keys` | list own keys (revoked ones included; the UI filters) |
+| `POST /auth/api-keys` `{name, scopes}` | mint; the secret appears once, in the 201 body |
+| `PATCH /auth/api-keys/:public_id` `{name?, scopes?}` | rename and/or **narrow only** |
+| `POST /auth/api-keys/:public_id/rotate` | new secret, fresh 365 days; the secret appears once |
+| `DELETE /auth/api-keys/:public_id` | soft revoke; idempotent |
 
 **Attenuation** — a key may only mint a key no more powerful than itself
-(`canGrantScopes`). Requesting *no* scopes is a request for full access, so it
-is checked as `*`; otherwise any key holding `auth:write` could mint an unscoped
-one and the scheme would be decoration.
+(`canGrantScopes`), and minting at all needs `auth:write`, which no preset or
+Custom selection in the Access page offers: only a human in the browser or a
+deliberate Full-access key can mint.
 
-#### The 30-second credential cache
+> **The HS256 signing secret is still shared with replybot and hermes.**
+> `AUTH0_DASHBOARD_SECRET` is deployed to all three, so anything holding it can
+> mint a token this server treats as an unscoped internal service call.
+> Researcher keys left that space with v2; splitting the secret itself is
+> Phase 3 of `planning/credentials-and-api-keys.md` — a cross-service
+> deploy-coordination problem, not a code change.
 
-`middleware/auth.js` holds a process-local TTL cache (`CREDENTIAL_CACHE_TTL_MS`,
-30s) of cache-key → `{email, scopes}`, caching **misses as well as hits** so that
-replaying random jtis is not one database read per request.
+#### The 30-second key cache
 
-Consequences:
+`middleware/auth.js` holds a process-local TTL cache (`API_KEY_CACHE_TTL_MS`,
+30s) of public id → row snapshot, caching **misses as well as hits** so that
+replaying random public ids is not one database read per request.
 
-- Revocation takes effect **immediately on the replica that served the DELETE**
-  (it evicts both the jti and the name key) and **within 30 seconds everywhere
-  else**. In a multi-replica deployment a revoked key stays usable on the other
-  pods for up to that window.
+The cache saves the database round trip, never the compare: the secret's hash
+is checked on every request, so a rotated or wrong secret is refused the
+moment the route that changed it evicts the entry — and within the TTL on
+other replicas. Revocation and narrowing evict the same way. Consequences:
+
+- A revoked, rotated or narrowed key takes effect **immediately on the replica
+  that served the change** and **within 30 seconds everywhere else**.
 - A database error during lookup **fails closed** with `503`, not `401`.
 
 #### Scopes
@@ -140,10 +137,10 @@ because a typo like `surveys:reed` that silently denied everything would be
 indistinguishable from a broken key. A `403` response names the required scope
 and the scopes the key actually holds.
 
-The `credentials` row wins over the token's claim when it has scopes
-(`effectiveScopes`), so a key can be *narrowed* by editing its row without
-reissuing it. The mint path writes both sides identically, so they only diverge
-if someone edits the row by hand.
+Scopes live on the `api_keys` row and nowhere else, so narrowing a key
+(`PATCH /auth/api-keys/:public_id`) takes effect without reissuing it —
+immediately on the serving replica, within the cache TTL elsewhere. The PATCH
+refuses any widening, so a key can never grow its own power.
 
 #### `/mcp` and delegated authorization
 
@@ -215,7 +212,7 @@ pre-filter so the lateral version-resolution join does not scan the whole
 | `/typeform` | Typeform integration |
 | `/credentials` | Credential management. **Messaging entities dual-write the account registry — see "Credentials and the messaging account registry"** |
 | `/facebook` | Facebook integration |
-| `/auth` | API key minting (`POST /auth/api-token`) and revocation (`DELETE /auth/api-token?name=`); see "Authentication" |
+| `/auth` | API key management (`GET/POST /auth/api-keys`, `PATCH /auth/api-keys/:public_id`, `POST .../rotate`, `DELETE .../:public_id`); see "Authentication" |
 | `/mcp` | MCP server — `POST` only, Streamable HTTP, thirty tools (five survey, five monitoring, three data, four template, two media, seven bail, four account). Authorization is **delegated** to `TOOL_SCOPES`; see "MCP server" below |
 | `/users/:userId/bails` | User-scoped bail-out system management (list, create, get, update, delete, preview); access controlled via `validateUserAccess` middleware. Bail definitions are JSON objects with `type` (default `"conditions"`), a condition tree or user list, execution timing, action, and optional destination form. See `documentation/bail-systems.md` §4–5 for the complete grammar: condition types (form, state, error_code, current_question, elapsed_time, question_response, surveyid), logical operators (and, or, not), and user list structure. |
 | `/users/:userId/bail-events` | All bail events for a user. Both bail routes are also the seven bail MCP tools, which resolve the user id from the caller's email instead of taking it in the path. See "Bail systems" below for what this server does and does not decide about a bail |
@@ -234,8 +231,8 @@ connect flows go through it — `dashboard-client` `FacebookPages.js` and
 "connect" endpoint distinct from a generic one, which is worth knowing before adding
 entity-specific behaviour here. The generic `POST`/`PUT` reject `api_token` and
 `whatsapp_registration_pin` (`400 forbidden_entity`): both are written by their
-own dedicated routes (`/auth/api-token`, `/whatsapp/register`), and a generic
-writer that could touch `api_token` rows would let a key unscope itself.
+own dedicated routes (`/auth/api-keys`, `/whatsapp/register`), and a generic
+writer that could write key-shaped rows would let a key unscope itself.
 
 **Secret redaction is an allowlist** (`CREDENTIAL_REGISTRY` in
 `api/credentials/credentials.core.js`): the name — entity and key — is public,

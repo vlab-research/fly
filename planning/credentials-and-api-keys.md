@@ -1,20 +1,18 @@
 # Credentials & API keys: end state and migration plan
 
-Status: **IN PROGRESS — Phase 0 shipped.** Phase 0 lives on branch
-`feature/credentials-phase0` (worktree `../fly-credentials-phase0`, cut from
-`origin/main` @ `5dbb0e7e`); §3 Phase 0 records what landed and the deltas a
-continuing agent needs. **Phase 1 is next** — unblocked: §4's questions 1–3 were decided 2026-12-06
-(one 365-day lifetime, no disconnect dependency check, no `auth:*` MCP tools),
-and the Phase 1 UI is already decided
-(`planning/api-key-ui-designs.md`, Option C, 2026-12-06).
+Status: **IN PROGRESS — Phase 1 built on this branch, not yet deployed.**
+Phase 0 and Phase 1 both live on `feature/credentials-phase0` (worktree
+`../fly-credentials-phase0`): what landed is recorded in §3 Phase 0 and in
+§3 Phase 1's build record — migration 46, the three-shape verifier, the
+`/auth/api-keys` routes with audit events, the Access page (Option C) and
+the docs passes, in-repo and external. The remaining Phase 1 work is
+deploy-sequenced: the pre-deploy announcement (§3 Phase 1's cutover
+paragraph), the production migration run, and the release itself.
 
-**Phase 1 kickoff, in order:** this status header → §1.4 (API keys v2
-contract) and §1.5 (the Access page) → §3 Phase 1 (the build, including the
-migration SQL, verifier change and legacy cutover) →
-`planning/api-key-ui-designs.md` (Option C — the decided UI for the
-API-keys half; its §0 is the endpoint contract the UI is designed against).
-Continue in the Phase 0 worktree/branch; migration `46` is the next free
-number.
+**Next agent's reading, in order:** this status header → §3 Phase 1's build
+record (what landed, and the deltas and decisions a continuing agent needs)
+→ `planning/api-key-ui-designs.md` §7 (every open question is now decided).
+Continue in this worktree/branch.
 
 This document
 replaces the earlier draft of this plan wholesale — same verified audit facts,
@@ -409,6 +407,54 @@ verifier acceptance of the surviving token kinds (v2, Auth0, internal
 constant-time compare; cache expiry by injected clock; narrow-only PATCH;
 rotate preserving `public_id`, name, and scopes.
 
+**Built on `feature/credentials-phase0`** (2026-12-06; all of the above,
+server then client): migration 46 applied cleanly to the local test DB, the
+verifier, the routes with audit events, **1056 passing server tests**
+(lint clean), the Access page (client tests green, production build clean),
+and the docs passes — `documentation/agent-api.md`, the Authentication
+section of `dashboard-server/README.md`, `dashboard-client/README.md`,
+`staging.md`, and the external docs in the `vlab.digital` repo
+(`docs/fly/reference/api/authentication.md` rewritten for v2;
+`docs/agents.md` points at Access → + New key). Deltas and decisions a
+continuing agent needs:
+
+- **The role presets were reframed at the kickoff** (§4.5): the create modal
+  offers *Full study management* (read+write on all nine non-auth
+  resources, the default), *Read-only*, *Custom…* and *Full access*. The
+  draft §1.4 "Agent — surveys" mapping was a guess at what agents need and
+  is superseded — the everything-but-auth cut gives one explainable line:
+  an ordinary key can do everything except mint and revoke keys, which is
+  the H1 hazard this phase exists to close. `format.js`'s `STUDY_SCOPES` /
+  `READONLY_SCOPES` are the source of truth for the lists.
+- **Former researcher JWTs are refused by claim shape** (`isFormerApiKey` in
+  auth.core.js): a jti, token-name claim or scopes claim on an HS256 token
+  is a dead credential and gets a 401 pointing at the Access page.
+  Email-only HS256 JWTs (the `makeAPIToken({email})` convention the whole
+  test suite authenticates with) remain valid as internal tokens — no
+  production caller uses that shape, so ~1000 pre-existing tests passed
+  untouched.
+- **PATCH narrows and evicts the key cache** (rotate and revoke always did):
+  narrowing lands immediately on the serving replica, within the TTL
+  elsewhere. The tests caught the missing eviction.
+- **Rotate re-arms the 365 days**; expired keys rotate fine, revoked keys
+  refuse every mutation except revoke; revoke is idempotent (`200` on an
+  already-revoked key).
+- **`last_used_at`'s hourly bound is enforced in SQL with a computed cutoff
+  parameter** — `$n - INTERVAL '1 hour'` resolves its parameter as an
+  interval on CockroachDB and the comparison is refused outright.
+- **`GET /auth/api-keys` returns revoked rows too**; the client filters
+  behind the "Show revoked" toggle.
+- Client notes: `fetcher.js` now stringifies PATCH bodies (it only handled
+  POST/PUT before); `src/setupTests.js` mocks `window.matchMedia` so antd
+  mounts under jsdom; the Access page reads the deep-link hash off
+  `window.location` because the App smoke test renders without Router
+  context; the client's `npm run lint` has ~580 pre-existing errors outside
+  this work — the new files are lint-clean, the rest was left alone.
+- **Still open, deploy-sequenced**: the pre-deploy announcement (a banner on
+  the CURRENT surface before this branch deploys, plus whatever channel
+  reaches key owners), the production run of migration 46 (the destructive
+  cutover — run it WITH the release, never before), and the deploy itself.
+
 ### Phase 2 — the credentials management plane
 
 Everything from §1.2/§1.5 that isn't key-shaped. Still no usage-plane
@@ -489,6 +535,17 @@ sunset. What remains:
    zero and removes a one-call path from every agent's context.
 4. **Phase 4 encryption**: is a DB/backup leak in the threat model? — still
    open; decides nothing before Phase 4.
+5. **Preset roles (2026-12-06, Phase 1 kickoff).** The create modal offers
+   four roles, not scope lists: *Full study management* (read+write on all
+   nine non-auth resources — the default), *Read-only*, *Custom…*, and
+   *Full access* (`["*"]`, badged). The one line the scheme draws: an
+   ordinary key can do everything except mint and revoke keys.
+6. **`auth:*` stays out of Custom (2026-12-06).** The only mint-capable key
+   is the badged Full access one — escalation has to say "full access" out
+   loud. With it: rotate on an expired key is allowed and re-arms the 365
+   days; revoked keys refuse every mutation except revoke; revoked keys are
+   hidden behind a "Show revoked" toggle in the UI; the external agent docs
+   are updated in the same phase as the cutover.
 
 ## 5. Doc corrections owed (from the audit — land with Phase 0)
 
