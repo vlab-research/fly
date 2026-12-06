@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useHistory } from 'react-router-dom';
-import { Input } from 'antd';
+import { Alert, Input } from 'antd';
 import api from '../../services/api';
 import KVLinkModal from '../../components/KVLinkModal'
 
@@ -70,6 +70,13 @@ const ApiKeys = () => {
 
   const description = (
     <>
+      <Alert
+        type="warning"
+        showIcon
+        message="Heads-up: API keys are changing"
+        description="Existing API keys — including one created today — stop working when Fly's new key system deploys in the coming days. When that happens, this screen is replaced by an Access page: create a fresh key there and update any script or agent that used the old one. Nothing changes until then."
+        style={{ marginBottom: 16, textAlign: 'left' }}
+      />
       To create a new API Key. To connect an AI agent such as Claude Code or Codex
       over MCP, give it this key — see{' '}
       <a href="https://vlab.digital/docs/agents/" target="_blank" rel="noopener noreferrer">
