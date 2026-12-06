@@ -476,11 +476,22 @@ at all — it is paid. See `documentation/phone-numbers.md`.
    cheapest `SendValue` whose delivered value lands in
    `[amount, amount + tolerance]`. A fixed SKU qualifies only if its single value
    lands in the window; a range SKU is solved for and clamped to its bounds.
-4. **Detection inconclusive** (lookup failed, returned nothing, or returned
-   several operators) **and pins present** → *discovery*: try the pinned
+4. **Lookup inconclusive** **and pins present** → *discovery*: try the pinned
    candidates until one accepts the number. Exactly one of them is the number's
    operator; sending is what settles it.
-5. **Detection inconclusive and no pins** → `COULD_NOT_AUTO_DETECT_OPERATOR`.
+5. **Lookup inconclusive and no pins** → `COULD_NOT_AUTO_DETECT_OPERATOR`.
+
+"Inconclusive" means the lookup **succeeded** without naming exactly one
+operator. `resolution.lookup_reason` records which way: `NoOperator` (no Items),
+`SeveralOperators` (more than one, routine in Honduras and Morocco), or
+`NearestMatch`.
+
+**A lookup that failed is not inconclusive.** A revoked key, a network fault,
+a deadline or `RateLimited` returns the lookup's own code (`AuthenticationFailed`,
+`HTTP_REQUEST_FAILED`, `RateLimited`, ...) before any catalogue fetch or
+transfer, with or without pins, and is classified by that code. None of these
+become `COULD_NOT_AUTO_DETECT_OPERATOR`, which would release the respondent and
+blame their number.
 
 Nothing that satisfies the window → `IMPOSSIBLE_AMOUNT`, naming the window and
 what was available. **The delivered amount is never outside the window.**
@@ -637,7 +648,7 @@ value space:
 | `PinOutOfWindow` | the pin no longer delivers inside the window | `PIN_DRIFT` |
 | `CurrencyMismatch` | the product's `ReceiveCurrencyIso` is not `amount_currency` | `AMOUNT_CURRENCY_MISMATCH` |
 | `NoPinForOperator` | an operator was detected but is not in `operators` | `NO_PIN_FOR_OPERATOR` |
-| `OperatorNotDetermined` | no operator resolved and nothing pinned to try | `COULD_NOT_AUTO_DETECT_OPERATOR` |
+| `OperatorNotDetermined` | the lookup succeeded but named no single operator, and nothing is pinned to try | `COULD_NOT_AUTO_DETECT_OPERATOR` |
 | `ImpossibleAmount` | nothing in the catalogue delivers inside the window | `IMPOSSIBLE_AMOUNT` |
 | `InvalidRequest` | the payment block itself is not coherent | `INVALID_PAYMENT_DETAILS` |
 
@@ -650,7 +661,10 @@ withheld (see "Recovery classes") and the code is visible only in dinersclub's
 logs and metrics.
 
 The rest of the resolution block is available too:
-`e_payment_dingconnect_resolution_{path,operator,country,sku_code,send_value,expected_delivered,delivered,currency}`.
+`e_payment_dingconnect_resolution_{path,lookup_reason,operator,country,sku_code,send_value,expected_delivered,delivered,currency}`.
+`lookup_reason` (`NoOperator`, `SeveralOperators`, `NearestMatch`) is set when
+the lookup did not settle the operator: on every `COULD_NOT_AUTO_DETECT_OPERATOR`,
+and on a discovery payment.
 
 **`expected_delivered` vs `delivered`** is worth branching on or auditing:
 `expected_delivered` is what the catalogue predicted, `delivered` is what the
@@ -669,7 +683,7 @@ Codes produced by resolution itself, before any transfer is sent:
 | `AMOUNT_CURRENCY_MISMATCH` | The product's `ReceiveCurrencyIso` is not `amount_currency` |
 | `NO_PIN_FOR_OPERATOR` | An operator was detected but the block pins no entry for it |
 | `IMPOSSIBLE_AMOUNT` | Nothing in the catalogue delivers inside the window |
-| `COULD_NOT_AUTO_DETECT_OPERATOR` | No operator resolved and nothing pinned to try |
+| `COULD_NOT_AUTO_DETECT_OPERATOR` | The lookup named no single operator and nothing is pinned to try (never a failed lookup) |
 
 **Explicit SKU (the escape hatch)**: `sku_code` + `send_value` still works
 exactly as before and is sent as authored, with no intent to verify against.

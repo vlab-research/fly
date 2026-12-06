@@ -159,15 +159,19 @@ type DingConnectResolution struct {
 	//
 	// Lands in state as e_payment_dingconnect_resolution_reason. Value space is
 	// the library's, listed in README.md.
-	Reason    string           `json:"reason,omitempty"`
-	Operator  string           `json:"operator,omitempty"`
-	Country   string           `json:"country,omitempty"`
-	SkuCode   string           `json:"sku_code,omitempty"`
-	SendValue float64          `json:"send_value,omitempty"`
-	Expected  float64          `json:"expected_delivered,omitempty"`
-	Delivered float64          `json:"delivered,omitempty"`
-	Currency  string           `json:"currency,omitempty"`
-	Attempts  []DingAttemptLog `json:"attempts,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// LookupReason says why the account lookup did not settle the operator
+	// (NoOperator, SeveralOperators, NearestMatch), passed through from the
+	// library. Set on discovery and on COULD_NOT_AUTO_DETECT_OPERATOR.
+	LookupReason string           `json:"lookup_reason,omitempty"`
+	Operator     string           `json:"operator,omitempty"`
+	Country      string           `json:"country,omitempty"`
+	SkuCode      string           `json:"sku_code,omitempty"`
+	SendValue    float64          `json:"send_value,omitempty"`
+	Expected     float64          `json:"expected_delivered,omitempty"`
+	Delivered    float64          `json:"delivered,omitempty"`
+	Currency     string           `json:"currency,omitempty"`
+	Attempts     []DingAttemptLog `json:"attempts,omitempty"`
 }
 
 // DingAttemptLog is one candidate's outcome on the discovery path.
@@ -411,14 +415,15 @@ func (p *DingConnectProvider) checkDelivered(event *PaymentEvent, res dingconnec
 // lands in the respondent's state metadata.
 func toDingResolution(r dingconnect.Resolution) *DingConnectResolution {
 	out := &DingConnectResolution{
-		Path:      string(r.Path),
-		Operator:  r.Operator,
-		Country:   r.CountryIso,
-		SkuCode:   r.SkuCode,
-		SendValue: r.SendValue,
-		Expected:  r.Expected,
-		Delivered: r.Delivered,
-		Currency:  r.Currency,
+		Path:         string(r.Path),
+		LookupReason: string(r.LookupReason),
+		Operator:     r.Operator,
+		Country:      r.CountryIso,
+		SkuCode:      r.SkuCode,
+		SendValue:    r.SendValue,
+		Expected:     r.Expected,
+		Delivered:    r.Delivered,
+		Currency:     r.Currency,
 	}
 	for _, a := range r.Attempts {
 		code := ""
