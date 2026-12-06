@@ -130,6 +130,12 @@ own — otherwise one payment point would inflate the metrics and the
 > `INVALID_RESPONSE`, `HTTP_REQUEST_FAILED`, `PAYMENT_FAILED`); everything else
 > is the provider's, so check `go-dingconnect/errors.go` before adding a row.
 
+**A failed operator lookup is classified by its own code.** On a declared-amount
+DingConnect payment, a lookup that errors (`AuthenticationFailed`, `RateLimited`,
+a transport fault as `HTTP_REQUEST_FAILED`) is returned as that code and never
+becomes `COULD_NOT_AUTO_DETECT_OPERATOR`, which is `respondent` class and
+reserved for a lookup that succeeded without naming one operator.
+
 **An unrecognised code is `precondition`**, i.e. it is withheld. A code nobody
 has looked at says nothing about the respondent's number, so asking them for
 another one would be a guess made in their chat. The cost of being wrong is a

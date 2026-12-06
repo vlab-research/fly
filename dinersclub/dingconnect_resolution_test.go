@@ -29,10 +29,14 @@ import (
 
 // dingStub is a stub DingConnect that records what it was asked for.
 type dingStub struct {
-	products  []dingconnect.Product
-	lookup    string // GetAccountLookup body; empty means "no operator resolved"
-	transfers map[string]stubResp
-	fallback  *stubResp
+	products []dingconnect.Product
+	lookup   string // GetAccountLookup body; empty means "no operator resolved"
+	// lookupResp, when set, replaces lookup with any status and body.
+	lookupResp *stubResp
+	// lookupFault closes the lookup's connection without a response.
+	lookupFault bool
+	transfers   map[string]stubResp
+	fallback    *stubResp
 
 	sends       []dingconnect.SendTransferRequest
 	productCall int
@@ -72,6 +76,17 @@ func (s *dingStub) provider(t *testing.T) *DingConnectProvider {
 
 		case strings.HasSuffix(r.URL.Path, "/GetAccountLookup"):
 			s.lookupCall++
+			if s.lookupFault {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					conn.Close()
+				}
+				return
+			}
+			if s.lookupResp != nil {
+				w.WriteHeader(s.lookupResp.status)
+				fmt.Fprint(w, s.lookupResp.body)
+				return
+			}
 			w.WriteHeader(200)
 			if s.lookup == "" {
 				fmt.Fprint(w, `{"CountryIso":"AR","Items":[],"ResultCode":1,"ErrorCodes":[]}`)
@@ -357,7 +372,7 @@ func TestDingResolutionFailuresMapToResultCodes(t *testing.T) {
 			details: `{"account_number":"5491112345678","distributor_ref":"ar_p1",
 				"amount":1000,"amount_currency":"ARS","tolerance":200}`,
 			wantCode: codeCouldNotDetectOperator,
-			wantMsg:  "could not determine the operator",
+			wantMsg:  "the lookup found no operator",
 		},
 		{
 			// Validation the library performs, surfaced under vlab's code.
@@ -392,6 +407,88 @@ func TestDingResolutionFailuresMapToResultCodes(t *testing.T) {
 			assert.True(t, known, "%s must be pinned in classify.go", tt.wantCode)
 		})
 	}
+}
+
+const declaredNoPins = `{"account_number":"5491112345678","distributor_ref":"ar_p1",
+	"amount":1000,"amount_currency":"ARS","tolerance":200}`
+
+// TestDingLookupFailureIsNotAnUndetectableOperator: a lookup that FAILED is
+// reported under its own code and recovery class, never as
+// COULD_NOT_AUTO_DETECT_OPERATOR. That code is respondent-class: it releases
+// the respondent and tells them their number is the problem, which for a
+// revoked key or a network fault is false and unfixable by them.
+func TestDingLookupFailureIsNotAnUndetectableOperator(t *testing.T) {
+	authFailed := &stubResp{401, `{"ResultCode":4,"ErrorCodes":[{"Code":"AuthenticationFailed","Context":null}]}`}
+	rateLimited := &stubResp{200, `{"Items":[],"ResultCode":5,"ErrorCodes":[{"Code":"RateLimited","Context":null}]}`}
+
+	tests := []struct {
+		name         string
+		details      string
+		lookupResp   *stubResp
+		lookupFault  bool
+		wantCode     string
+		wantRecovery Recovery
+	}{
+		{"revoked key, no pins", declaredNoPins, authFailed, false, dingconnect.CodeAuthenticationFailed, RecoveryPrecondition},
+		{"revoked key, pinned", arPinnedDetails, authFailed, false, dingconnect.CodeAuthenticationFailed, RecoveryPrecondition},
+		{"rate limited, pinned", arPinnedDetails, rateLimited, false, dingconnect.CodeRateLimited, RecoveryPrecondition},
+		{"transport fault, no pins", declaredNoPins, nil, true, "HTTP_REQUEST_FAILED", RecoveryTransient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := newDingStub()
+			stub.products = arProducts()
+			stub.lookupResp = tt.lookupResp
+			stub.lookupFault = tt.lookupFault
+			stub.fallback = &stubResp{200, dingOK("X", 1000, "ARS").body}
+
+			res, err := stub.provider(t).Payout(dingEvent(tt.details))
+
+			assert.Nil(t, err)
+			assert.False(t, res.Success)
+			assert.Equal(t, tt.wantCode, res.Error.Code)
+			assert.Empty(t, stub.sends, "no transfer may follow a failed lookup")
+			assert.Zero(t, stub.productCall, "nor a catalogue fetch")
+
+			recovery, known := ClassifyResult(res)
+			assert.True(t, known)
+			assert.Equal(t, tt.wantRecovery, recovery)
+		})
+	}
+}
+
+// TestDingLookupReasonReachesTheResult: an inconclusive lookup records which
+// kind it was, both when it ends in COULD_NOT_AUTO_DETECT_OPERATOR and when
+// discovery goes on to pay.
+func TestDingLookupReasonReachesTheResult(t *testing.T) {
+	twoOps := `{"CountryIso":"AR","Items":[
+		{"ProviderCode":"CLAR","SkuCodes":["X"]},
+		{"ProviderCode":"TFAR","SkuCodes":["Y"]}],"ResultCode":1,"ErrorCodes":[]}`
+
+	t.Run("not determined", func(t *testing.T) {
+		stub := newDingStub()
+		stub.products = arProducts()
+		stub.lookup = twoOps
+
+		res, err := stub.provider(t).Payout(dingEvent(declaredNoPins))
+		assert.Nil(t, err)
+		assert.Equal(t, codeCouldNotDetectOperator, res.Error.Code)
+		assert.Contains(t, res.Error.Message, "2 operators (CLAR, TFAR)")
+		assert.Equal(t, string(dingconnect.LookupSeveralOperators), res.Resolution.LookupReason)
+	})
+
+	t.Run("discovery paid", func(t *testing.T) {
+		stub := newDingStub()
+		stub.products = arProducts()
+		stub.lookup = "" // zero Items
+		stub.transfers["CLAR5046"] = dingOK("CLAR5046", 1000, "ARS")
+
+		res, err := stub.provider(t).Payout(dingEvent(arPinnedDetails))
+		assert.Nil(t, err)
+		assert.True(t, res.Success)
+		assert.Equal(t, "discovery", res.Resolution.Path)
+		assert.Equal(t, string(dingconnect.LookupNoOperator), res.Resolution.LookupReason)
+	})
 }
 
 // TestDingEveryResolutionReasonIsMapped guards the seam against upstream drift.
