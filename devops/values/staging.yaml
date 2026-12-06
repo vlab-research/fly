@@ -43,7 +43,11 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
 # v0.0.87: 360dialog connect form, partner webhook tokens, media_handle.provider
 #   (VIR-124). REQUIRES MIGRATION 38 and the provider-webhook secret.
-versionDashboard: &vdashboard v0.0.88
+# v0.0.89: API keys v2 -- api_keys + credential_events tables, opaque fly_ keys,
+#   the /auth/api-keys routes, the Access page (feature/credentials-phase0,
+#   PR #284). REQUIRES MIGRATION 46, run WITH this release: it deletes every
+#   legacy api_token row, so old-style JWT keys 401 from deploy time onward.
+versionDashboard: &vdashboard v0.0.89
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in

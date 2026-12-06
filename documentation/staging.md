@@ -217,18 +217,24 @@ a referenced secret changed.
 
 ## Current Versions
 
-Recorded 2026-07-26 (Helm revision 70), sourced from `devops/values/staging.yaml`
-**on the `staging` branch**. Update this table when versions change.
+Recorded 2026-12-06, sourced from `devops/values/staging.yaml` **on the
+`staging` branch** and reconciled with the live release (`helm get values gbv
+-n vstag`); the previous recording (2026-07-26, revision 70) had drifted badly
+because values were meanwhile maintained in main's copy. Update this table
+when versions change.
 
 | Service | Staging Version | Notes |
 |---------|----------------|-------|
-| replybot | v0.0.210-wa | Includes handoff wait guard (`_isHandoffWait`) and message-worker integration |
-| message-worker | v0.1.16-wa | Native passthrough + `pass_thread_control` support |
-| dashboard | v0.0.68-wa | |
+| replybot | v0.0.232 | |
+| message-worker | v0.1.34 | |
+| dashboard | v0.0.89 | API keys v2 (`feature/credentials-phase0`, PR #284); requires migration 46 |
 | botserver | v0.0.12 | Disabled in `vstag` — hermes serves the host |
-| hermes | v0.0.3-wa | |
-| exodus | v0.2.3 | |
-| dean | v0.0.44-wa | |
-| dinersclub | v0.0.43-wa | |
-| formcentral | v0.0.14-wa | |
-| exporter | v0.6.10 | v0.6.9 lacked `_ensure_lifecycle`, so exports never expired |
+| hermes | v0.0.9 | |
+| exodus | v0.2.10 | |
+| dean | v0.0.50 | |
+| dinersclub | v0.0.56 | |
+| formcentral | v0.0.15 | |
+| exporter | v0.8.3 | |
+| scribble | v0.0.36 | |
+| linksniffer | v0.0.9 | |
+| media-proxy | v0.0.1 | |
