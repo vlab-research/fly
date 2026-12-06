@@ -1,110 +1,128 @@
-import React, { useEffect, useState } from 'react';
-import { useLocation, useHistory } from 'react-router-dom';
-import { Input } from 'antd';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Card, Button, Typography, Alert, message,
+} from 'antd';
 import api from '../../services/api';
-import KVLinkModal from '../../components/KVLinkModal'
+import KeyTable from './KeyTable';
+import CreateKeyModal from './CreateKeyModal';
+import RevealKeyModal from './RevealKeyModal';
+import RotateModal from './RotateModal';
+import { parseApiError, sortKeys, visibleKeys } from './format';
+import './ApiKeys.css';
 
+const { Text } = Typography;
+
+/*
+ * The API-keys card of the Access page (planning/api-key-ui-designs.md,
+ * Option C). All decisions live in format.js (pure) and the modals; this is
+ * the imperative shell: it fetches, holds the list, and wires the actions.
+ *
+ * Page-load failure is a persistent Alert with Retry (the Tickets pattern),
+ * not a toast — the researcher is about to act on this card.
+ */
 const ApiKeys = () => {
-  const history = useHistory();
-  const location = useLocation();
-  const query = new URLSearchParams(location.search);
-  const key = query.get('key');
+  const [keys, setKeys] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [showRevoked, setShowRevoked] = useState(false);
+  const [createVisible, setCreateVisible] = useState(false);
+  const [rotateRow, setRotateRow] = useState(null);
+  const [reveal, setReveal] = useState(null);
 
-  const [items, setItems] = useState([])
-
-  const [token, setToken] = useState(null)
-
-  const getCredentials = async () => {
-    let value = '';
-    let disabled = false;
-
-    if (key) {
-      value = key;
-      disabled = true;
-
-      // don't allow this...
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const res = await api.fetcher({ path: '/auth/api-keys' });
+      const data = await res.json();
+      setKeys(data.keys || []);
+    } catch (err) {
+      setLoadError(parseApiError(err, 'Could not load your API keys'));
     }
-
-    const items = [
-      { name: 'name', label: 'Name of API Key', initialValue: value, input: <Input disabled={disabled} /> },
-    ]
-
-    setItems(items)
-  }
-
-  useEffect(() => {
-    getCredentials();
   }, []);
 
-  const handleCreate = async ({ name }) => {
-    if (!name) {
-      alert('You must provide a name to create an API key');
-      return;
+  useEffect(() => { load(); }, [load]);
+
+  const revoke = async (row) => {
+    try {
+      await api.fetcher({ path: `/auth/api-keys/${row.public_id}`, method: 'DELETE' });
+      message.success(`${row.name} revoked`);
+      await load();
+    } catch (err) {
+      message.error(parseApiError(err, 'Could not revoke the key'));
     }
+  };
 
-    if (key) {
-      alert('Nothing to do here for now...');
-      return;
+  // A mint or a rotate hands back the row plus the secret's one appearance.
+  const showReveal = (body, source) => {
+    const { token, ...key } = body;
+    setReveal({ token, key, source });
+  };
+
+  const onRevealDone = () => {
+    if (reveal && reveal.source === 'create') {
+      message.success(`API key ${reveal.key.name} created`);
     }
+    setReveal(null);
+    load();
+  };
 
-    const body = { name };
-    const res = await api.fetcher({
-      path: '/auth/api-token', method: 'POST', body, raw: true
-    });
-
-    if (!res.ok) {
-      const { error } = await res.json();
-      return alert(`Sorry: ${(error && error.message) || 'could not create the key'}`)
-    }
-
-    const b = await res.json();
-    const { token } = b;
-
-    setToken(token)
-  }
-
-  const onFinish = () => {
-    console.log("how's this? now finish")
-    history.go(-1);
-  }
-
-  const description = (
-    <>
-      To create a new API Key. To connect an AI agent such as Claude Code or Codex
-      over MCP, give it this key — see{' '}
-      <a href="https://vlab.digital/docs/agents/" target="_blank" rel="noopener noreferrer">
-        Connecting an Agent
-      </a>.
-    </>
-  );
-
-
-  if (token) {
-    return (
-      <KVLinkModal
-        items={[]}
-        title="Your new token (keep it safe)"
-        description={token}
-        successText={"OK"}
-        handleCreate={() => true}
-        back={onFinish}
-      />
-    )
-  }
+  const now = Date.now();
+  const rows = keys ? sortKeys(visibleKeys(keys, showRevoked), now) : [];
 
   return (
-    <>
-      <KVLinkModal
-        items={items}
-        title="Create new API key"
-        description={description}
-        successText={"Create"}
-        handleCreate={handleCreate}
-        loading={items === []} 
-        back={() => true}
-      />
-    </> 
+    <Card
+      title="API keys"
+      loading={keys === null && !loadError}
+      extra={(
+        <Button type="primary" onClick={() => setCreateVisible(true)}>+ New key</Button>
+      )}
+    >
+      {loadError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="Could not load your API keys"
+          description={loadError}
+          action={(
+            <Button size="small" danger onClick={load}>Retry</Button>
+          )}
+        />
+      ) : (
+        <>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+            <Text type="secondary">
+              Keys that need attention are listed first: full-access, expiring, unused.
+            </Text>
+            {keys && keys.some(k => k.revoked_at) && (
+              <Button type="link" size="small" onClick={() => setShowRevoked(!showRevoked)}>
+                {showRevoked ? 'Hide revoked' : 'Show revoked'}
+              </Button>
+            )}
+          </div>
+          <KeyTable
+            keys={rows}
+            now={now}
+            loading={keys === null}
+            onRotate={setRotateRow}
+            onRevoke={revoke}
+            onCreateFirst={() => setCreateVisible(true)}
+          />
+        </>
+      )}
 
+      <CreateKeyModal
+        visible={createVisible}
+        onClose={() => setCreateVisible(false)}
+        onCreated={body => showReveal(body, 'create')}
+      />
+
+      <RotateModal
+        keyRow={rotateRow}
+        onClose={() => setRotateRow(null)}
+        onRotated={(body) => { setRotateRow(null); showReveal(body, 'rotate'); }}
+      />
+
+      <RevealKeyModal reveal={reveal} onDone={onRevealDone} />
+    </Card>
   );
 };
 

@@ -9,7 +9,7 @@ const Navbar = ({ auth }) => {
   return (
     <Menu mode="horizontal" selectedKeys={[]} style={{ lineHeight: '64px' }}>
       <Menu.Item>
-        <Link to="/">Home</Link>
+        <Link to="/">Access</Link>
       </Menu.Item>
       <Menu.Item>
         <Link to="/surveys">Surveys</Link>
