@@ -30,10 +30,11 @@ POST /api/v1/auth/api-token
 ```
 
 **The token is shown once and never stored**, so there is no endpoint that reads
-it back — losing it means minting another. Names are unique, and uniqueness is
-*global* rather than per user, so a name already taken by anyone is a `400`.
-Newly minted keys **expire after 90 days**; keys minted before this scheme
-existed never expire and are unaffected.
+it back — losing it means minting another. Names are unique **per user** in
+production (`unique_entity_key_per_user`; only the local test database also
+carries a global `UNIQUE(entity, key)`), so a `400` means *you* already have a
+key with that name. Newly minted keys **expire after 90 days**; keys minted
+before this scheme existed never expire and are unaffected.
 
 Minting itself needs the `auth:write` scope, and a key can only grant scopes it
 already holds — so an agent's key normally cannot mint more keys, which is the
@@ -76,8 +77,8 @@ DELETE /api/v1/auth/api-token?name=hpv-agent
 
 By **name**, not by token: the name is the only handle that survives the token
 being shown once, and a token in a URL is a token in the access log. Scoped to
-the caller's email, so a globally-unique name is still only revocable by its
-owner. `404` if there is no such key.
+the caller's email, so a key can only ever be revoked by its owner. `404` if
+there is no such key.
 
 Revocation is a delete of the underlying credential row, and validity is
 positive — a key is live only while its row is. There is a **30-second
@@ -428,11 +429,24 @@ survey id. Do not read a `404` here as "the survey was deleted".
 ## 6. Credentials
 
 `GET /api/v1/credentials` returns the caller's credentials, deduped to the
-newest row per `(entity, key)`, as `{entity, key, details, created}`
-(`dashboard-server/queries/credentials/credentials.queries.js` `get`).
+newest row per `(entity, key)`, as `{entity, key, created}` plus whatever
+`details` the entity's registry entry declares public
+(`dashboard-server/api/credentials/credentials.core.js`). **The name is public;
+everything not declared public never leaves the server.** `secrets`,
+`typeform_token`, `api_token` and any unregistered entity return no `details`
+at all.
+
 `POST /api/v1/credentials` takes `{entity, key, details}` and always inserts —
-it never updates. `PUT` updates in place and returns `404` if no
-`(entity, key)` row matches.
+it never updates. `PUT` updates in place and returns `404` if no `(entity,
+key)` row matches. Both verbs **reject `api_token` and
+`whatsapp_registration_pin`** (`400 forbidden_entity`) — those rows are written
+by their own dedicated routes, `/auth/api-token` and `/whatsapp/register`, and
+a generic writer that could touch `api_token` rows would let a key unscope
+itself. On `PUT`, a secret field that is absent or empty keeps the stored
+value; anything sent overwrites it. Secret material crosses the API exactly
+once, on the write that stores it: create and update responses are redacted
+like the list. Errors are one shape — `{error: {message, code}}` — and never
+echo the request body or a driver error.
 
 Credentials are **append-mostly**: readers everywhere take the newest row per
 `(entity, key)`, so re-POSTing an entity is how rotation works.
@@ -648,10 +662,11 @@ order. Steps 1–3 are one-time per researcher; 4–6 are per survey.
 
 1. **Connect Typeform.** A `typeform_token` credential must exist for your
    email under the key `<email>:typeform`. It is created by the OAuth callback
-   `GET /api/v1/typeform/auth/:code`, which is a browser flow. Check it exists
-   with `GET /api/v1/typeform/form` — a `401 Do not have Typeform Token for
-   user` means it does not, and **no agent-only path creates it**; a human has
-   to complete the OAuth flow in the dashboard once.
+   `POST /api/v1/typeform/auth` with `{code}` in the body, which is a browser
+   flow. Check it exists with `GET /api/v1/typeform/form` — a `401` (`No
+   Typeform token for this account`) means it does not, and **no agent-only
+   path creates it**; a human has to complete the OAuth flow in the dashboard
+   once.
 
 2. **Connect a messaging account.** A `facebook_page` or `whatsapp_business`
    credential whose `key` is the page id / phone_number_id. Without one,

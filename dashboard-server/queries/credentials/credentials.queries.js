@@ -114,9 +114,9 @@ async function getApiTokenByName ({email, name}) {
 }
 
 /*
- * Revocation. Scoped to the owner's email so that a key name — which
- * UNIQUE(entity, key) makes globally unique across ALL users — can never be
- * revoked by anyone but its owner.
+ * Revocation. Scoped to the owner's email so that a key name — unique per
+ * user in production (unique_entity_key_per_user) — can never be revoked by
+ * anyone but its owner.
  *
  * Deleting rather than flagging frees the name for reuse; migration 32 explains
  * why that is safe, and why it needed a DELETE grant.

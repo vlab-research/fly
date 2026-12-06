@@ -21,12 +21,12 @@ async function createApiToken(req, res) {
   const { name, scopes: requested } = req.body;
 
   if (!name) {
-    return res.status(400).json({ error: 'You must provide a name for the API Key' })
+    return res.status(400).json({ error: { message: 'You must provide a name for the API Key', code: 'invalid_request' } })
   }
 
   const validated = validateScopes(requested)
   if (!validated.ok) {
-    return res.status(400).json({ error: validated.error })
+    return res.status(400).json({ error: { message: validated.error, code: 'invalid_scopes' } })
   }
 
   // Attenuation: a key may only mint a key no more powerful than itself.
@@ -39,7 +39,7 @@ async function createApiToken(req, res) {
   // minting at its original breadth.
   const callerScopes = req.apiScopes !== undefined ? req.apiScopes : scopesFromClaims(req.user)
   if (!canGrantScopes(callerScopes, validated.scopes)) {
-    return res.status(403).json({ error: 'You cannot grant scopes beyond those of the key you are using' })
+    return res.status(403).json({ error: { message: 'You cannot grant scopes beyond those of the key you are using', code: 'scope_escalation' } })
   }
 
   const jti = crypto.randomUUID()
@@ -61,11 +61,12 @@ async function createApiToken(req, res) {
       expiresAt: cred.details.expires_at,
     })
   } catch (e) {
+    console.error(e);
 
     if (e.code === '23505') {
-      res.status(400).json({ error: 'Sorry, there is already an API Key with that name' })
+      res.status(400).json({ error: { message: 'You already have an API key with that name', code: 'duplicate' } })
     } else {
-      res.status(500).json({ error: e })
+      res.status(500).json({ error: { message: 'Could not create the API key', code: 'internal' } })
     }
   }
 
@@ -87,13 +88,13 @@ async function revokeApiToken(req, res) {
   const name = req.query.name || (req.body && req.body.name);
 
   if (!name) {
-    return res.status(400).json({ error: 'You must provide the name of the API Key to revoke' })
+    return res.status(400).json({ error: { message: 'You must provide the name of the API Key to revoke', code: 'invalid_request' } })
   }
 
   const deleted = await Credential.deleteApiToken({ email, name })
 
   if (!deleted) {
-    return res.status(404).json({ error: 'No API Key with that name' })
+    return res.status(404).json({ error: { message: 'No API Key with that name', code: 'not_found' } })
   }
 
   const details = deleted.details || {}

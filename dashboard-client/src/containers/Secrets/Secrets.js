@@ -9,51 +9,46 @@ const Secrets = () => {
   const query = new URLSearchParams(location.search);
   const key = query.get('key');
 
+  const [editing] = useState(!!key);
   const [items, setItems] = useState([])
 
-  const getCredentials = async () => {
-    let variable = '';
-    let value = '';
-    let disabled = false;
-
-    if (key) {
-      const res = await api.fetcher({
-        path: '/credentials', method: 'GET',
-      });
-      const allCreds = await res.json();
-      const secrets = allCreds.filter(e => e.entity === 'secrets');
-      const secret = secrets.find(c => c.key === key);
-      if (!secret) {
-        throw new Error("Attempting to update a secret that doesn't exist!");
-      }
-
-      variable = key;
-      value = secret.details.value;
-      disabled = true;
-    }
-
-    const items  = [
-      {name: 'variable', label: 'Variable Name', initialValue: variable, input: <Input disabled={disabled}/>},
-      {name: 'value', label: 'Value', initialValue: value, input: <Input.Password />},
+  // A secret's value is never returned by the server, so the form can only
+  // ever replace it, never read it back.
+  useEffect(() => {
+    const items = [
+      {name: 'variable', label: 'Variable Name', initialValue: key, input: <Input disabled={editing}/>},
+      {
+        name: 'value',
+        label: 'Value',
+        initialValue: '',
+        input: <Input.Password placeholder={editing ? 'Leave blank to keep the current value' : ''} />,
+        required: !editing,
+      },
     ]
 
     setItems(items)
-  }
-
-  useEffect(() => {
-    getCredentials();
   }, []);
 
   const handleCreate = async ({variable, value}) => {
-    if (!variable || !value) {
+    if (!variable || (!editing && !value)) {
       alert('You must provide both a variable and a value to create a secret.');
-      return;
+      return false;
     }
 
-    const body = { entity: 'secrets', key: variable, details: { value }};
-    await api.fetcher({
-      path: '/credentials', method: key ? 'PUT' : 'POST', body, raw: true,
+    const details = value ? { value } : {};
+
+    const res = await api.fetcher({
+      path: '/credentials', method: editing ? 'PUT' : 'POST',
+      body: { entity: 'secrets', key: variable, details }, raw: true,
     });
+
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      alert((e.error && e.error.message) || 'Saving the secret failed.');
+      return false;
+    }
+
+    return true;
   }
 
   const description = `To add generic secrets provide the variable name and value here.`
@@ -63,7 +58,7 @@ const Secrets = () => {
       items={items}
       title="Add Generic Secrets"
       description={description}
-      successText={ !key ? "Create" : "Update" }
+      successText={ !editing ? "Create" : "Update" }
       handleCreate={ handleCreate }
       loading={ items.length === 0 }
     />

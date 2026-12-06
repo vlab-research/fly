@@ -70,14 +70,15 @@ name re-validates the old token. Reissuing the key is the fix.
 **Minting** — `POST /api/v1/auth/api-token` with `{name, scopes?}`, returning
 `{name, token, scopes, expiresAt}` with `201`. The token is shown once and never
 again. New keys get a **90-day `exp`** (`API_TOKEN_TTL_SECONDS`); existing keys
-are untouched and never expire. Name collisions are `400` (`UNIQUE(entity, key)`
-on `credentials`, and that uniqueness is *global*, not per user).
+are untouched and never expire. Name collisions are `400` — key names are
+unique **per user** in production (`unique_entity_key_per_user`; only the local
+test database also carries a global `UNIQUE(entity, key)`).
 
 **Revocation** — `DELETE /api/v1/auth/api-token?name=<name>` (the name may also
 be sent in the body). By name rather than by token, because the name is the only
 handle a researcher durably has — and a `?token=` parameter would put the secret
 in a URL that morgan logs. The delete is scoped to the caller's email in SQL, so
-a globally-unique key name can still only be revoked by its owner. `404` if no
+a key name can only ever be revoked by its owner. `404` if no
 such key.
 
 **Attenuation** — a key may only mint a key no more powerful than itself
@@ -231,15 +232,29 @@ pre-filter so the lateral version-resolution join does not scan the whole
 connect flows go through it — `dashboard-client` `FacebookPages.js` and
 `WhatsAppEmbedded.js` each POST `entity` themselves — so there is no separate
 "connect" endpoint distinct from a generic one, which is worth knowing before adding
-entity-specific behaviour here.
+entity-specific behaviour here. The generic `POST`/`PUT` reject `api_token` and
+`whatsapp_registration_pin` (`400 forbidden_entity`): both are written by their
+own dedicated routes (`/auth/api-token`, `/whatsapp/register`), and a generic
+writer that could touch `api_token` rows would let a key unscope itself.
+
+**Secret redaction is an allowlist** (`CREDENTIAL_REGISTRY` in
+`api/credentials/credentials.core.js`): the name — entity and key — is public,
+and a `details` field is returned only when the entity's registry entry declares
+it public. `secrets` rows, `typeform_token` rows, `api_token` rows and any
+entity not registered return no `details` at all, so a new entity type is
+invisible to the API surface until it is registered. This holds for every
+response, create and update included: secret material crosses the API exactly
+once, on the write that stores it. The Reloadly and Secrets edit forms are
+replace-style as a consequence — a secret input left blank on `PUT` keeps the
+stored value (`mergeSecrets`). Errors are one shape, `{error: {message, code}}`,
+and never echo the request body or a driver error. Internal callers (MCP tools,
+media reconcile, message-templates service) read the rows directly through the
+queries layer, which is not redacted.
 
 Embedded Signup verifies a WhatsApp number but does not register it with the Cloud
 API; `POST /whatsapp/register` (MCP `register_whatsapp_number`) does, storing the
 number's two-step PIN as a `whatsapp_registration_pin` credential that `GET
-/credentials` never returns. `GET /credentials` also leaves out the access token
-or API key of every `facebook_page` and `whatsapp_business` row
-(`api/credentials/credentials.core.js`): the browser never uses them. Reloadly
-and Secrets rows keep their values, which their forms read back to edit. See `documentation/agent-api.md` §6.
+/credentials` never returns. See `documentation/agent-api.md` §6.
 
 A `whatsapp_business` row may be reached through a provider instead of Meta
 (`details.provider`: `360dialog`, `turn`). `utils/providers` reads that field

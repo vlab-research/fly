@@ -54,7 +54,7 @@ const ApiKeys = () => {
 
     if (!res.ok) {
       const { error } = await res.json();
-      return alert(`Sorry: ${error}`)
+      return alert(`Sorry: ${(error && error.message) || 'could not create the key'}`)
     }
 
     const b = await res.json();

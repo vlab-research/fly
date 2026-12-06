@@ -1,0 +1,177 @@
+'use strict';
+
+const request = require('supertest');
+const { Pool } = require('pg');
+const chai = require('chai');
+const should = chai.should(); // eslint-disable-line no-unused-vars
+const { expect } = chai;
+
+const { DATABASE_CONFIG } = require('../../config');
+const { User, Credential } = require('../../queries');
+const { AuthUtil } = require('../../utils');
+
+const app = require('../../server');
+const authMiddleware = require('../../middleware/auth');
+const { makeAPIToken } = AuthUtil;
+
+// A separate account from auth.test.js, so the two files cannot see each
+// other's rows in the one mocha process.
+const email = 'credentials-test@vlab.com';
+
+const bearer = token => ({ Authorization: `Bearer ${token}`, Accept: 'application/json' });
+
+describe('generic /credentials writer', () => {
+  let unscoped;
+  let pool;
+
+  before(async () => {
+    unscoped = await makeAPIToken({ email });
+    pool = new Pool(DATABASE_CONFIG);
+    await User.create({ email });
+  });
+
+  beforeEach(() => authMiddleware.clearCredentialCache());
+
+  afterEach(async () => {
+    await pool.query(
+      `DELETE FROM credentials WHERE userid = (SELECT id FROM users WHERE email = $1)`,
+      [email],
+    );
+  });
+
+  /*
+   * THE C1 PIN. A key scoped to credentials:write must not be able to
+   * rewrite api_token rows — its own least of all, or it could unscope
+   * itself. The write is refused and the key's scopes are untouched.
+   */
+  it('refuses a credentials:write key rewriting its own api_token row, and leaves its scopes alone', async () => {
+    const created = await request(app)
+      .post('/api/v1/auth/api-token')
+      .set(bearer(unscoped))
+      .send({ name: 'self-escalator', scopes: ['credentials:write'] })
+      .expect(201);
+    const { token } = created.body;
+
+    const res = await request(app)
+      .put('/api/v1/credentials')
+      .set(bearer(token))
+      .send({ entity: 'api_token', key: 'self-escalator', details: { name: 'self-escalator', scopes: ['*'] } })
+      .expect(400);
+    res.body.error.code.should.equal('forbidden_entity');
+
+    await request(app)
+      .post('/api/v1/credentials')
+      .set(bearer(token))
+      .send({ entity: 'api_token', key: 'brand-new', details: { scopes: ['*'] } })
+      .expect(400);
+
+    // Unchanged scopes: still refused everywhere except credentials.
+    await request(app).get('/api/v1/surveys').set(bearer(token)).expect(403);
+    await request(app).get('/api/v1/credentials').set(bearer(token)).expect(200);
+  });
+
+  it('refuses the write-once whatsapp_registration_pin entity on both verbs', async () => {
+    for (const method of ['post', 'put']) {
+      const res = await request(app)[method]('/api/v1/credentials')
+        .set(bearer(unscoped))
+        .send({ entity: 'whatsapp_registration_pin', key: '123', details: { pin: '123456' } })
+        .expect(400);
+      res.body.error.code.should.equal('forbidden_entity');
+    }
+  });
+
+  it('refuses a write with no entity, key or details', async () => {
+    await request(app).post('/api/v1/credentials').set(bearer(unscoped)).send({}).expect(400);
+    await request(app).post('/api/v1/credentials').set(bearer(unscoped))
+      .send({ entity: 'reloadly', details: {} }).expect(400);
+    await request(app).post('/api/v1/credentials').set(bearer(unscoped))
+      .send({ entity: 'reloadly', key: 'k' }).expect(400);
+  });
+
+  /*
+   * THE C2 PIN. Every read is an allowlist: the reloadly secret, the secrets
+   * value, the page token and the whole typeform response never leave the
+   * server, and an unregistered entity returns no details at all.
+   */
+  it('redacts every response, including create and update', async () => {
+    await Credential.create({ entity: 'facebook_page', key: '9', details: { name: 'P', id: '9', access_token: 'page-tok' }, email });
+    await Credential.create({ entity: 'secrets', key: 'V', details: { value: 'the-value' }, email });
+    await Credential.create({ entity: 'typeform_token', key: `${email}:typeform`, details: { access_token: 'tf-tok' }, email });
+    await Credential.create({ entity: 'a_future_entity', key: 'x', details: { whatever: 'z' }, email });
+
+    const created = await request(app)
+      .post('/api/v1/credentials')
+      .set(bearer(unscoped))
+      .send({ entity: 'reloadly', key: 'r', details: { id: 'i', secret: 'rl-secret' } })
+      .expect(201);
+    created.body.details.should.deep.equal({ id: 'i' });
+
+    const rows = {};
+    (await request(app).get('/api/v1/credentials').set(bearer(unscoped)).expect(200))
+      .body.forEach(r => { rows[r.entity] = r; });
+
+    rows.facebook_page.details.should.deep.equal({ name: 'P', id: '9' });
+    rows.reloadly.details.should.deep.equal({ id: 'i' });
+    rows.typeform_token.details.should.deep.equal({});
+    expect(rows.secrets.details).to.equal(undefined);
+    expect(rows.a_future_entity.details).to.equal(undefined);
+    expect(rows.a_future_entity.key).to.equal('x');
+  });
+
+  it('keeps the stored secret when an update leaves it blank', async () => {
+    await Credential.create({ entity: 'reloadly', key: 'r', details: { id: 'i', secret: 'stored' }, email });
+
+    const res = await request(app)
+      .put('/api/v1/credentials')
+      .set(bearer(unscoped))
+      .send({ entity: 'reloadly', key: 'r', details: { id: 'i2', secret: '' } })
+      .expect(200);
+    res.body.details.should.deep.equal({ id: 'i2' });
+
+    const row = await Credential.getOne({ email, entity: 'reloadly', key: 'r' });
+    row.details.should.deep.equal({ id: 'i2', secret: 'stored' });
+  });
+
+  it('replaces the stored secret when an update provides one', async () => {
+    await Credential.create({ entity: 'secrets', key: 'V', details: { value: 'old' }, email });
+
+    await request(app)
+      .put('/api/v1/credentials')
+      .set(bearer(unscoped))
+      .send({ entity: 'secrets', key: 'V', details: { value: 'new' } })
+      .expect(200);
+
+    const row = await Credential.getOne({ email, entity: 'secrets', key: 'V' });
+    row.details.should.deep.equal({ value: 'new' });
+  });
+
+  /*
+   * THE M3 PIN. The 404 must not echo the request body (which has just
+   * carried a secret), and the duplicate must not leak the driver's detail.
+   */
+  it('answers a missing credential with 404 and never echoes the body', async () => {
+    const res = await request(app)
+      .put('/api/v1/credentials')
+      .set(bearer(unscoped))
+      .send({ entity: 'reloadly', key: 'never-existed', details: { id: 'i', secret: 'sent-secret' } })
+      .expect(404);
+
+    res.body.error.code.should.equal('not_found');
+    res.text.should.not.contain('sent-secret');
+    res.text.should.not.contain('never-existed');
+  });
+
+  it('answers a duplicate create with 400 and no driver detail', async () => {
+    await Credential.create({ entity: 'reloadly', key: 'r', details: { id: 'i', secret: 's' }, email });
+
+    const res = await request(app)
+      .post('/api/v1/credentials')
+      .set(bearer(unscoped))
+      .send({ entity: 'reloadly', key: 'r', details: { id: 'i', secret: 's2' } })
+      .expect(400);
+
+    res.body.error.code.should.equal('duplicate');
+    res.text.should.not.contain('SQLSTATE');
+    res.text.should.not.contain('Key (');
+  });
+});

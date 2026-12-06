@@ -14,8 +14,10 @@ const KVLinkModal = ({ items, title, description, successText, handleCreate, loa
 
   const success = async () => {
     const vals = items.reduce((a, i) => ({ ...a, [i.name]: form.getFieldValue(i.name) }), {});
-    await handleCreate(vals);
-    localBack();
+    // handleCreate returns false to stay on the form after showing the error
+    // itself; anything else navigates back.
+    const stay = await handleCreate(vals);
+    if (stay !== false) localBack();
   }
 
   const content = <>
@@ -32,7 +34,7 @@ const KVLinkModal = ({ items, title, description, successText, handleCreate, loa
           key={i.name}
           label={i.label}
           name={i.name}
-          rules={[{ required: true, message: 'Please provide a valid value' }]}
+          rules={i.required === false ? [] : [{ required: true, message: 'Please provide a valid value' }]}
         >
           {i.input}
         </Form.Item>

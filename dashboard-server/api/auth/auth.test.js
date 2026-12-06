@@ -134,7 +134,7 @@ describe('POST /auth/api-token', () => {
 
   it('rejects an unknown scope rather than minting a key that denies everything', async () => {
     const res = await mint(authToken, { name: 'typo', scopes: ['surveys:reed'] }).expect(400);
-    res.body.error.should.match(/unknown scope/)
+    res.body.error.message.should.match(/unknown scope/)
   })
 
   it('refuses to let a scoped key mint a more powerful one', async () => {
