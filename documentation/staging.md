@@ -227,7 +227,7 @@ when versions change.
 |---------|----------------|-------|
 | replybot | v0.0.232 | |
 | message-worker | v0.1.34 | |
-| dashboard | v0.0.89 | API keys v2 (`feature/credentials-phase0`, PR #284); requires migration 46 |
+| dashboard | v0.0.90 | API keys v2 (`feature/credentials-phase0`, PR #284); requires migration 46 |
 | botserver | v0.0.12 | Disabled in `vstag` — hermes serves the host |
 | hermes | v0.0.9 | |
 | exodus | v0.2.10 | |

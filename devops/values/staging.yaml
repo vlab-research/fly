@@ -47,7 +47,9 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 #   the /auth/api-keys routes, the Access page (feature/credentials-phase0,
 #   PR #284). REQUIRES MIGRATION 46, run WITH this release: it deletes every
 #   legacy api_token row, so old-style JWT keys 401 from deploy time onward.
-versionDashboard: &vdashboard v0.0.89
+# v0.0.90: create-key dialog closes itself after minting (create wiring now
+#   matches rotate's). No schema or API change.
+versionDashboard: &vdashboard v0.0.90
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
