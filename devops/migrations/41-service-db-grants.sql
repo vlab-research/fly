@@ -7,11 +7,14 @@
  * grant below is the set of tables and verbs the service's code executes, as
  * found by reading every query and checked against system.statement_statistics.
  * A service that hits a table not listed here fails with SQLSTATE 42501
- * (insufficient privilege): add the grant here and re-run, rather than
- * re-granting `chatroach`.
+ * (insufficient privilege): grant it in a new migration rather than
+ * re-granting `chatroach`. This migration is applied and is not re-run.
  *
  * CockroachDB needs SELECT alongside INSERT for ON CONFLICT, alongside UPDATE
- * and DELETE that filter with WHERE, and alongside UPSERT.
+ * and DELETE that filter with WHERE, and alongside UPSERT. It enforces foreign
+ * keys as the writing user: writing a child table needs SELECT on its parent,
+ * and deleting from a parent needs SELECT on each child (UPDATE or DELETE for
+ * an ON DELETE SET NULL or CASCADE).
  *
  * `credentials` holds platform tokens and API keys; it is readable only by the
  * services that send, pay or authenticate with them.
