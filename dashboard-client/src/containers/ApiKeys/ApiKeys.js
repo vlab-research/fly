@@ -112,7 +112,7 @@ const ApiKeys = () => {
       <CreateKeyModal
         visible={createVisible}
         onClose={() => setCreateVisible(false)}
-        onCreated={body => showReveal(body, 'create')}
+        onCreated={(body) => { setCreateVisible(false); showReveal(body, 'create'); }}
       />
 
       <RotateModal
