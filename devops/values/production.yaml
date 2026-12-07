@@ -1758,6 +1758,8 @@ cockroachdb:
 
 redis:
   enabled: true
+  commonAnnotations:
+    helm.sh/resource-policy: keep
   image:
     registry: docker.io
     repository: bitnamilegacy/redis
