@@ -14,7 +14,3 @@ use (
 	./system
 )
 
-// Workspace mode still reads the go.mod of each required version. This
-// supplies it for a logging version not yet tagged; remove it once the tag
-// is fetchable (logging/README.md, "Releasing").
-replace github.com/vlab-research/fly/logging v0.1.0 => ./logging
