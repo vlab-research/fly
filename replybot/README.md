@@ -99,6 +99,86 @@ scratch manifests that still name the deleted entrypoints —
 applied by anything in `devops/`, and none can start now that the JS is gone.
 `kube-scratch-dev/debugger.yaml` stays — `debugger.js` stays.
 
+## Logging
+
+replybot writes **one JSON object per line** to stdout through `lib/log.js` (pino, pinned).
+The standard it follows, and why, is `planning/logging-normalization.md` §3.
+
+```json
+{"level":"info","ts":"2026-12-08T19:22:57.996Z","service":"replybot","user_id":"200000000000002","account_id":"100000000000001","platform":"messenger","source":"messenger","event_kind":"TEXT","event_ts":1796126397000,"state_from":"QOUT","state_to":"RESPONDING","action":"RESPOND","shortcode":"exampleform","question":"q2","published":true,"command_ids":["474aec6b5b971634"],"response_count":1,"duration_ms":66,"msg":"event processed"}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts`, `level`, `service`, `msg` | every line. `level` is `debug`/`info`/`warn`/`error`; `msg` is a constant per kind of line |
+| `tag` | the greppable tag on an anomaly line, unchanged from before (`EVENT_PLATFORM_GUESSED`, `EVENT_ACCOUNT_MISSING`, `CONVERSATION_TUPLE_MISSING`, `HISTORY_LIMIT`, `MISSING_CONVERSATION_ON_REPORT`, `FIRST_PARTY_URL_INCOMPLETE`), so `\|= "TAG"` still matches |
+| `err`, `stack` | on errors: the message's first line (at most 300 chars), and the stack frames as one string |
+
+**One `event processed` line per event**, built by the pure `summarize()` in
+`lib/log-summary.js` from an allow-list: `user_id`, `account_id`, `platform`, `source`,
+`event_kind` (`categorizeEvent`), `event_ts`, `event_id` (only a producer's own id),
+`state_from`/`state_to`, `action`, `shortcode`, `question`, `wait` (its type),
+`published`, `command_ids`, `response_count`, `payment` (the provider, or `true`),
+`error_tag`/`error_code`/`err`, `duration_ms`. It is `warn` when the event produced an
+error (the report's own, or a new one on the state; an error carried over from the
+previous state is not repeated) and `info` otherwise. `action` comes from the report `Machine.run`
+returns; `publishedReport()` removes it before the report is posted as `machine_report`,
+because the exporter copies that value whole into researchers' exports. It is written after the
+publishes succeed. If anything throws, the event gets one `error` line,
+`event processing failed`, with `user_id`, `account_id`, `platform`, `event_ts`, `err`
+and `stack` instead.
+
+`platform` and `account_id` are the envelope's. When the envelope lacks one, the
+summary falls back to what the machine used (`report.platform`, `report.page`), so a
+guessed platform shows as the guess; the `EVENT_PLATFORM_GUESSED` line says it was one.
+
+**`LOG_LEVEL`** (default `info`) gates the output. `debug` adds two step-trace lines per
+event (`state loaded`, `machine ran`) with ids, the action and counts. An unknown level
+fails at startup.
+
+**Never logged, at any level:** state, report or event payloads, `md`, `qa`, response
+rows, payment details, message text, webhook bodies. The rule is ids, kinds, counts and
+error codes only. Two mechanisms enforce it:
+
+- `summarize()` copies allow-listed **scalar** fields only, so a payload in an
+  allow-listed slot is dropped rather than printed.
+- pino's `redact` removes the keys `md`, `qa`, `state_json`, `newState`, `responses`,
+  `payment.details`, `text`, `body` and `message` from every line. Its `*` matches one
+  level and `**` does nothing, so the keys are listed at each depth down to four levels
+  below the top (`REDACT_DEPTH` in `log.js`). Do not name a log field after one of these
+  keys: it will vanish (which is why the count is `response_count`).
+
+`user_id` is logged raw; for WhatsApp it is the participant's phone number
+(`planning/logging-normalization.md` §7 decision 1).
+
+**To see one event's payload**, read it from the database, not the logs: the summary's
+`(user_id, event_ts)` is the key into `chatroach.messages` (`userid`, `timestamp`). The
+state it produced is in `states`, and an error's full context is on its `machine_report`
+event.
+
+```sql
+-- event_ts is epoch ms; messages.timestamp is a TIMESTAMPTZ
+SELECT content FROM chatroach.messages
+WHERE userid = '<user_id>'
+  AND timestamp BETWEEN to_timestamp(<event_ts> / 1000.0) - INTERVAL '1 second'
+                    AND to_timestamp(<event_ts> / 1000.0) + INTERVAL '1 second';
+```
+
+**Queries** (Grafana Explore, or the `query_range` recipe in `devops/LOGGING.md`). Put a
+`|=` line filter before `| json`; it is much cheaper.
+
+```logql
+{namespace="vprod",container="replybot"} |= "<user_id>" | json                 # one participant
+{namespace="vprod",container="replybot"} | json | level="warn" | error_tag="FB"  # errors by tag
+sum(count_over_time({namespace="vprod",container="replybot"} |= "HISTORY_LIMIT" [1h]))
+```
+
+`kubectl logs ... | grep` still works on the JSON lines, but reads only the pods it is
+pointed at; LogQL covers all of them.
+
+`lib/responses/debugger.js` still prints whole states with `console.log`. It is a local
+CLI that replays one participant from the database and never runs in the cluster.
+
 ## Event Normalization (UniversalEvent)
 
 All events entering the replybot are normalized by `lib/event-normalizer.js`
@@ -116,12 +196,12 @@ name `publishCommands` suggests. For every event that produces a report, the seq
 fully serial and fully awaited, **in this order**:
 
 ```
-publishReport (HTTP POST to hermes /synthetic)   -- index.js:98
-  → publishState (Kafka produce, state topic)    -- index.js:101
-  → stateStore.updateState (Redis SETEX)         -- index.js:102
-  → publishResponses (Kafka produce)             -- index.js:105, conditional
-  → publishPayment (Kafka produce)                -- index.js:108, conditional
-  → publishCommands (Kafka produce, commands topic) -- index.js:111
+publishReport (HTTP POST to hermes /synthetic)   -- index.js:102
+  → publishState (Kafka produce, state topic)    -- index.js:105
+  → stateStore.updateState (Redis SETEX)         -- index.js:106
+  → publishResponses (Kafka produce)             -- index.js:109, conditional
+  → publishPayment (Kafka produce)                -- index.js:112, conditional
+  → publishCommands (Kafka produce, commands topic) -- index.js:115
 ```
 
 `publishCommands` runs **last**, not first — every send-message/handoff command sits
@@ -981,7 +1061,7 @@ An empty canonical param does not shadow a legacy one — `firstNonEmpty` skips 
 
 The impure shell is **`serviceBase(envVar, fieldType, ref)`** — reads the env var, validates it has a scheme, throws with tags `[MISSING_SERVICE_URL]` or `[INVALID_SERVICE_URL]` if not, returns the base.
 
-All identity extraction and URL building is pure. The log tag for incomplete identity (missing participant, account, or platform) is **`[FIRST_PARTY_URL_INCOMPLETE] type=<field_type> ref=<field_ref> missing components: <names>`** — a warn, never throws.
+All identity extraction and URL building is pure. The log line for incomplete identity (missing participant, account, or platform) is a `warn` with **`tag: "FIRST_PARTY_URL_INCOMPLETE"`** and the fields `field_type`, `ref` and `missing` (the component names) — it never throws.
 
 ### Unchanged: validator and machine.js wiring
 

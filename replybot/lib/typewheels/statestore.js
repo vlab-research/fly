@@ -2,6 +2,7 @@ const Redis = require('ioredis')
 const parse = require('parse-duration')
 const { getState, _initialState } = require('./machine')
 const { parseEvent } = require('../event-normalizer')
+const { log } = require('../log')
 
 // Greppable tag for "we could not name this conversation". Emitted exactly once
 // per event -- from getState, never also from updateState -- so the count is a
@@ -97,7 +98,7 @@ class StateStore {
     
     // Allow 0 TTL (no expiration) but warn about it
     if (seconds === 0) {
-      console.warn(`Warning: TTL "${ttl}" results in 0 seconds expiration. State will not expire.`)
+      log.warn({ ttl }, 'state cache TTL is zero seconds, states will not expire')
     }
     
     return seconds
@@ -126,12 +127,13 @@ class StateStore {
     const res = await this.db.get({ userid: user, account }, limit ? limit + 1 : limit)
 
     if (isCapped(res, limit, account)) {
-      console.warn(HISTORY_LIMIT_TAG, 'history exceeds cap, not folding; returning capped USER_BLOCKED state', JSON.stringify({
-        user,
+      log.warn({
+        tag: HISTORY_LIMIT_TAG,
+        user_id: user,
         platform: (conv && conv.platform) || null,
-        account,
+        account_id: account,
         limit
-      }))
+      }, 'history exceeds cap, not folding; returning capped USER_BLOCKED state')
       return { capped: true, limit }
     }
 
@@ -159,12 +161,13 @@ class StateStore {
       // account, so for a heavy two-account participant the window can be consumed
       // by the other conversation entirely. It does not merely interleave, it can
       // silently truncate.
-      console.warn(TUPLE_MISSING_TAG, 'cache bypassed, computing from the event log', JSON.stringify({
-        user,
+      log.warn({
+        tag: TUPLE_MISSING_TAG,
+        user_id: user,
         platform: (conv && conv.platform) || null,
-        account: (conv && conv.account) || null,
+        account_id: (conv && conv.account) || null,
         replay: (conv && conv.account) ? 'account-scoped' : 'unscoped'
-      }))
+      }, 'cache bypassed, computing from the event log')
       return this._replay(conv, user, event)
     }
 

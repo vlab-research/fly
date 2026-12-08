@@ -31,7 +31,8 @@
     "lodash": "^4.17.11",
     "mustache": "^4.0.0",
     "parse-duration": "^0.4.4",
-    "pg": "^8.11.3"
+    "pg": "^8.11.3",
+    "pino": "10.4.0"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

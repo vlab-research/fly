@@ -1,10 +1,11 @@
-const util = require('util')
-
 const { BotSpine } = require('@vlab-research/botspine')
 
 const { producer, producerReady } = require('./producer')
 const { SpineSupervisor } = require('./spine-supervisor/spine-supervisor')
 const { conversationFromRawEvent } = require('./typewheels/utils')
+const { publishedReport } = require('./typewheels/transition')
+const { log, errFields } = require('./log')
+const { summarize, summaryLevel, eventIdentity } = require('./log-summary')
 const KAFKA_COMMANDS_TOPIC = process.env.KAFKA_COMMANDS_TOPIC || 'commands'
 
 // TODO: Add /ready endpoint that has await producerReady
@@ -24,17 +25,17 @@ async function publishReport(report, conv) {
   // Log warnings when components are missing, so they surface in pod logs
   // during the rollout window before the 400 gate is turned on.
   if (!account_id) {
-    console.warn('MISSING_CONVERSATION_ON_REPORT account_id missing for user', report.user)
+    log.warn({ tag: 'MISSING_CONVERSATION_ON_REPORT', user_id: report.user, missing: 'account_id' }, 'report posted without account_id')
   }
   if (!platform) {
-    console.warn('MISSING_CONVERSATION_ON_REPORT platform missing for user', report.user)
+    log.warn({ tag: 'MISSING_CONVERSATION_ON_REPORT', user_id: report.user, missing: 'platform' }, 'report posted without platform')
   }
 
   const json = {
     user: report.user,
     account_id,
     platform,
-    event: { type: 'machine_report', value: report }
+    event: { type: 'machine_report', value: publishedReport(report) }
   }
 
   // TODO: secure!!
@@ -79,9 +80,8 @@ function publishCommands(commands) {
 // Does all the work
 function processor(machine, stateStore) {
   return async function _processor({ key: userId, value: event }) {
+    const started = Date.now()
     try {
-      console.log('EVENT: ', event)
-
       // The conversation this event belongs to -- (platform, account_id) from
       // the envelope, user id from the Kafka key. This parses the event a second
       // time (machine.run parses it again below) and that is deliberate: it
@@ -90,9 +90,14 @@ function processor(machine, stateStore) {
       const conv = conversationFromRawEvent(event)
 
       const state = await stateStore.getState(conv, userId, event)
-      console.log('STATE: ', state)
+      log.debug({ user_id: userId, state_from: state.state }, 'state loaded')
       const report = await machine.run(state, userId, event)
-      console.log('REPORT: ', report)
+      log.debug({
+        user_id: userId,
+        action: report.action,
+        publish: !!report.publish,
+        commands: (report.commands || []).length,
+      }, 'machine ran')
 
       if (report.publish) {
         await publishReport(report, conv)
@@ -111,12 +116,11 @@ function processor(machine, stateStore) {
         await publishCommands(report.commands)
       }
 
+      const summary = summarize(event, state, report, Date.now() - started)
+      log[summaryLevel(summary)](summary, 'event processed')
     }
     catch (e) {
-      console.error('Error from ReplyBot: \n',
-        e.message,
-        '\n Error occured during event: ', util.inspect(JSON.parse(event), null, 8))
-      console.error(e.stack)
+      log.error({ ...eventIdentity(event, userId), ...errFields(e) }, 'event processing failed')
     }
   }
 }

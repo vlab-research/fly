@@ -863,16 +863,24 @@ Capture a baseline before each task ships. All queries: vprod, read-only.
 
 Task B changes an emission, so verify the emission, not the table.
 
-```bash
+```logql
 # A Dean sweep must never stamp 'messenger' on an account whose credential
 # is whatsapp_business. Target: zero.
-kubectl logs -n vprod -l app.kubernetes.io/name=replybot --since=1h \
-  --max-log-requests=12 --tail=-1 \
-  | grep '"source":"synthetic"' \
-  | grep '"account_id":"1203867182815254"' \
-  | grep -c '"platform":"messenger"'
-# baseline 2026-09-05: non-zero (every 30 min sweep)
+sum(count_over_time({namespace="vprod",container="replybot"} |= "1203867182815254" | json
+  | source="synthetic" and account_id="1203867182815254" and platform="messenger" [1h]))
+# baseline 2026-09-05: non-zero (every 30 min sweep), measured on the old dumps
 ```
+
+These gates read replybot's one-line-per-event `"event processed"` summary
+(`replybot/README.md` § Logging; `planning/logging-normalization.md` §3.5,
+step B). Before step B they grepped the `EVENT:`/`REPORT:` dumps, which no
+longer exist. Run them in Grafana Explore or with the `query_range` recipe in
+`devops/LOGGING.md`. `kubectl logs | grep` still works on the JSON lines, but
+only for the pods it reads; LogQL covers every replybot pod.
+
+The summary's `platform` is the envelope's; when the envelope has none it is
+the platform the machine fell back to. Either way a `messenger` here is the
+failure G1 exists to catch.
 
 Unit-level, and cheaper: `dean`'s own tests, coverage items 1–4 in Task B, run
 for **all seven** queries.
@@ -941,22 +949,27 @@ surfaces as `token not found for platform account`. That string IS the gate --
 after Task B it must go to zero and stay there. If it returns, a **new** producer
 is asserting a platform it guessed; find that producer, do not soften the error.
 
-```bash
-kubectl logs -n vprod -l app.kubernetes.io/name=replybot --since=1h \
-  --max-log-requests=12 --tail=-1 | grep -c "token not found for platform account"
+```logql
+sum(count_over_time({namespace="vprod",container="replybot"} |= "token not found for platform account"
+  | json | err=~"token not found for platform account.*" [1h]))
 ```
 
 ### G5 — the raw log volume (both bugs)
 
-```bash
-kubectl logs -n vprod -l app.kubernetes.io/name=replybot --since=3h \
-  --max-log-requests=12 --tail=-1 > rb.log
-grep -c "User without metadata"                   rb.log   # baseline 09-05 00:25: 561
-grep -c "token not found for platform account"    rb.log   # baseline 09-05 00:25: 310
+```logql
+sum(count_over_time({namespace="vprod",container="replybot"} |= "User without metadata"
+  | json | err=~"User without metadata.*" [3h]))                 # old-dump baseline 09-05 00:25: 561
+sum(count_over_time({namespace="vprod",container="replybot"} |= "token not found for platform account"
+  | json | err=~"token not found for platform account.*" [3h]))  # old-dump baseline 09-05 00:25: 310
 ```
 
 Moving baseline, and it has escalated: `token not found` was **110 per 3h** on
-09-03 and **298–310 per 3h** on 09-04/05. Re-measure before comparing.
+09-03 and **298–310 per 3h** on 09-04/05. **The old baselines are not
+comparable with these queries.** The dumps printed the error in every `STATE:`
+and `REPORT:` of a participant already in ERROR; the summary line carries
+`err` only on the event that set the error, so each failure counts once (twice
+for replybot's own errors: once on the event, once when its `machine_report`
+comes back). Re-measure a baseline with these queries before comparing.
 
 ### G6 — alerts
 

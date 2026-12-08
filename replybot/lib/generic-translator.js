@@ -1,3 +1,5 @@
+const { log } = require('./log')
+
 // ---------------------------------------------------------------------------
 // First-party service URLs
 //
@@ -423,7 +425,7 @@ function serviceBase(envVar, fieldType, ref) {
 
 function warnIncomplete(fieldType, ref, missing) {
   if (missing.length > 0) {
-    console.warn(`[FIRST_PARTY_URL_INCOMPLETE] type=${fieldType} ref=${ref} missing components: ${missing.join(', ')}`)
+    log.warn({ tag: 'FIRST_PARTY_URL_INCOMPLETE', field_type: fieldType, ref, missing }, 'first-party url is missing components')
   }
 }
 
