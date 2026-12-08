@@ -27,13 +27,19 @@ func Example() {
 		"threshold": 300,
 	}
 
-	// Send bailouts with rate limiting
-	ids, err := s.SendBailouts(ctx, users, metadata)
+	// Send bailouts with rate limiting, seeing each outcome as it happens
+	bailed := 0
+	err := s.SendBailouts(ctx, users, metadata, func(a sender.Attempt) error {
+		if a.Err == nil {
+			bailed++
+		}
+		return nil
+	})
 	if err != nil {
-		log.Printf("Bailout completed with errors: %v", err)
+		log.Printf("Stopped before every user was attempted: %v", err)
 	}
 
-	log.Printf("Successfully bailed %d users", len(ids))
+	log.Printf("Successfully bailed %d users", bailed)
 }
 
 // Example_dryRun demonstrates using dry run mode for testing
@@ -48,12 +54,16 @@ func Example_dryRun() {
 	}
 
 	// This will log what would be sent without actually sending
-	ids, err := s.SendBailouts(ctx, users, nil)
+	attempted := 0
+	err := s.SendBailouts(ctx, users, nil, func(sender.Attempt) error {
+		attempted++
+		return nil
+	})
 	if err != nil {
 		log.Fatalf("Dry run failed: %v", err)
 	}
 
-	log.Printf("Dry run: would have bailed %d users", len(ids))
+	log.Printf("Dry run: would have bailed %d users", attempted)
 }
 
 // Example_singleBailout demonstrates sending a single bailout

@@ -22,6 +22,7 @@ exodus/
     db.go              # Connection pool, generic Query method
     bails.go           # CRUD for chatroach.bails table (GetBailsByUser, CreateBail, UpdateBail, DeleteBail)
     events.go          # Insert/query for chatroach.bail_events table (user-scoped)
+    attempts.go        # Run writes: StartRun, RecordAttempts (chatroach.bail_attempts), FinishRun
     credentials.go     # GetMessagingCredentials: account id -> {entity, owner} from chatroach.credentials
   platform/platform.go # Pure account -> transport resolution: entity mapping, Valid, Resolve, UnresolvedPageIDs, skip reasons. No IO
   query/builder.go     # Translates bail conditions into parameterized SQL against states, joined to the owner's credentials
@@ -86,12 +87,27 @@ platform it sends on, and to the researcher who connected it. See "Platform reso
 | `user_id` | UUID | Owning user context |
 | `bail_name` | TEXT | Bail name at time of event |
 | `event_type` | TEXT | `"execution"` or `"error"` |
-| `timestamp` | TIMESTAMPTZ | Auto-set on insert |
-| `users_matched` | INT | Conversations resolved to a reachable account (skipped targets are not counted) |
-| `users_bailed` | INT | Users successfully bailed |
+| `timestamp` | TIMESTAMPTZ | Auto-set on insert; for an execution, the start of the run |
+| `users_matched` | INT | Conversations resolved to a reachable account (skipped targets are not counted), after de-duplicating `(userid, pageid)` |
+| `users_targeted` | INT | Of those, how many the run will send to after the `EXODUS_MAX_BAIL_USERS` cap. Null on runs before migration 49 |
+| `users_bailed` | INT | Successful sends, set when the run finishes (0 until then) |
+| `finished_at` | TIMESTAMPTZ | Set when every targeted conversation has been attempted; null while running and on an interrupted run |
 | `definition_snapshot` | JSONB | Bail definition at time of execution |
 | `error` | JSONB | Error details (null for successful executions) |
-| `execution_results` | JSONB | `{"user_ids": [...]}`, plus `"skipped": [{"userid","pageid","reason"}]` when a user list named accounts that did not resolve |
+| `execution_results` | JSONB | `{"skipped": [{"userid","pageid","reason"}]}` when a user list named accounts that did not resolve, else null. Runs before migration 49 also carry `"user_ids": [...]`, the ids bailed; later runs keep that in `bail_attempts` |
+
+### `chatroach.bail_attempts`
+
+One row per conversation a run tried to send to, written in batches while the run goes
+(`executor/attempts.go`): saved every 50 rows and at least every 10 seconds, so a killed run
+loses at most that much.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `run_id` | UUID | FK to `bail_events.id` |
+| `userid`, `pageid` | STRING | The conversation; with `run_id`, the primary key |
+| `attempted_at` | TIMESTAMPTZ | When the send started |
+| `error` | STRING | Null on success, else why the send failed |
 
 ### `chatroach.credentials` (read-only)
 
@@ -310,17 +326,44 @@ PostgreSQL interval format: `"<number> <unit>"` where unit is one of: `seconds`,
         `resolveUserList` collects the distinct pageids, loads one credential each via
         `GetMessagingCredentials`, and calls `platform.Resolve` to split the entries into
         targets and skips.
-   d. Apply `MaxBailUsers` limit
-   e. Send bailout events to botserver via HTTP POST with rate limiting, including the
-      conversation triple
-   f. Record a `bail_events` row with `user_id` (execution or error), carrying the bailed user
-      ids and any skipped targets in `execution_results`
+   d. De-duplicate targets by `(userid, pageid)`, keeping the first, then apply the
+      `MaxBailUsers` limit
+   e. `StartRun`: insert the run's `bail_events` row (`users_matched`, `users_targeted`, any
+      skipped targets) before the first send
+   f. Send bailout events to botserver via HTTP POST with rate limiting, including the
+      conversation triple. Every send, failed or not, goes to a batcher that saves it to
+      `bail_attempts` (`RecordAttempts`)
+   g. `FinishRun`: once every target has been attempted, set `finished_at` and `users_bailed`
 3. Individual bail failures are logged and recorded but do not stop processing of other bails
 
 A run that resolves nobody and skipped nobody records nothing — there is no news in it. A run
 in which **every** target was skipped does record an execution event, with `users_matched: 0`,
-`"user_ids": []` and the full `skipped` list: the skips are the entire story of that run, and
-without an event the bail's history would be indistinguishable from one that never fired.
+`finished_at` set at insert and the full `skipped` list: the skips are the entire story of
+that run, and without an event the bail's history would be indistinguishable from one that
+never fired.
+
+### Interrupted runs
+
+Because the run row exists from the first send, `GetLastSuccessfulExecution` sees it even if
+the run never finishes: an `absolute` bail is not run again, and a `scheduled` bail's
+same-day check uses the run's start time. Conditions bails pick up the leftover next time,
+since whoever was moved no longer matches.
+
+A run stops early, leaving `finished_at` null, when:
+
+- **the context is cancelled.** `main.go` cancels it on SIGTERM or SIGINT. Sending stops and
+  buffered attempts are saved on a fresh 5-second context, tried once.
+- **attempts cannot be saved.** A failed save is retried once (not at all once the context
+  is cancelled); if it still fails, sending stops, since a send with no record is what this
+  table exists to prevent, and an error event is recorded.
+- **the bail panics.** Buffered attempts are saved, then the error event is recorded.
+
+Error events are written on their own context, so they are recorded during shutdown too.
+Shutdown work is bounded by a save in progress, one final save and the error event, each at
+most 5 s, which fits the default 30 s `terminationGracePeriodSeconds`.
+
+A run whose every target was attempted and every attempt saved is finished, even if an
+earlier save failed along the way or the context was cancelled after the last send.
 
 ## Sender
 
@@ -561,5 +604,5 @@ TEST_DATABASE_URL=postgres://root@myhost:5433/chatroach make test
 
 ### External Services
 
-- **CockroachDB**: Primary data store. Uses the `chatroach` schema: writes `bails` and `bail_events`, reads `states`, `responses`, `surveys` and `credentials`.
+- **CockroachDB**: Primary data store. Uses the `chatroach` schema: writes `bails`, `bail_events` and `bail_attempts`, reads `states`, `responses`, `surveys` and `credentials`.
 - **Botserver**: Receives bailout events at `/synthetic` endpoint. Botserver then redirects the user to the destination form in their next interaction.

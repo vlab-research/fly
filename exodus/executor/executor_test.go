@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,12 +26,28 @@ import (
 type mockBailStore struct {
 	bails            []*db.Bail
 	lastExecution    *time.Time
-	recordedEvents   []*db.BailEvent
 	credentials      map[string]platform.Credential
 	credentialsError error
 	getBailsError    error
 	getLastExecError error
 	recordEventError error
+	startRunError    error
+	finishRunError   error
+	// recordAttemptsFailures is how many RecordAttempts calls fail before
+	// they start succeeding; -1 fails every call.
+	recordAttemptsFailures int
+	// recordAttemptsHook, when set, decides each RecordAttempts call instead:
+	// call counts from 1, and a non-nil error fails the call.
+	recordAttemptsHook func(ctx context.Context, call int) error
+
+	// RecordAttempts can be called from the batcher's ticker goroutine.
+	mu sync.Mutex
+	// recordedEvents holds error events and run rows alike, in write order;
+	// FinishRun updates a run row in place.
+	recordedEvents     []*db.BailEvent
+	attempts           []db.Attempt
+	recordAttemptCalls int
+	ops                []string
 }
 
 func (m *mockBailStore) GetEnabledBails(ctx context.Context) ([]*db.Bail, error) {
@@ -51,8 +68,97 @@ func (m *mockBailStore) RecordEvent(ctx context.Context, event *db.BailEvent) er
 	if m.recordEventError != nil {
 		return m.recordEventError
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ops = append(m.ops, "event:"+event.EventType)
 	m.recordedEvents = append(m.recordedEvents, event)
 	return nil
+}
+
+func (m *mockBailStore) StartRun(ctx context.Context, event *db.BailEvent, finished bool) error {
+	if m.startRunError != nil {
+		return m.startRunError
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	event.ID = uuid.New()
+	event.Timestamp = time.Now()
+	if finished {
+		t := event.Timestamp
+		event.FinishedAt = &t
+	}
+	m.ops = append(m.ops, "start")
+	m.recordedEvents = append(m.recordedEvents, event)
+	return nil
+}
+
+func (m *mockBailStore) RecordAttempts(ctx context.Context, runID uuid.UUID, attempts []db.Attempt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.recordAttemptCalls++
+	call := m.recordAttemptCalls
+	m.mu.Unlock()
+	if m.recordAttemptsHook != nil {
+		if err := m.recordAttemptsHook(ctx, call); err != nil {
+			return err
+		}
+	} else if m.recordAttemptsFailures < 0 || call <= m.recordAttemptsFailures {
+		return errors.New("database unavailable")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runByID(runID) == nil {
+		return fmt.Errorf("no run %s", runID)
+	}
+	m.ops = append(m.ops, fmt.Sprintf("attempts:%d", len(attempts)))
+	m.attempts = append(m.attempts, attempts...)
+	return nil
+}
+
+func (m *mockBailStore) FinishRun(ctx context.Context, runID uuid.UUID, usersBailed int) error {
+	if m.finishRunError != nil {
+		return m.finishRunError
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.runByID(runID)
+	if run == nil {
+		return fmt.Errorf("no run %s", runID)
+	}
+	now := time.Now()
+	run.FinishedAt = &now
+	run.UsersBailed = usersBailed
+	m.ops = append(m.ops, "finish")
+	return nil
+}
+
+func (m *mockBailStore) runByID(id uuid.UUID) *db.BailEvent {
+	for _, ev := range m.recordedEvents {
+		if ev.ID == id {
+			return ev
+		}
+	}
+	return nil
+}
+
+func (m *mockBailStore) attemptCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.recordAttemptCalls
+}
+
+func (m *mockBailStore) savedAttempts() []db.Attempt {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]db.Attempt(nil), m.attempts...)
 }
 
 func (m *mockBailStore) GetMessagingCredentials(ctx context.Context, pageids []string) (map[string]platform.Credential, error) {
@@ -86,20 +192,28 @@ func (m *mockQueryExecutor) Query(ctx context.Context, sql string, args ...inter
 
 type mockBailSender struct {
 	sentBailouts []sender.UserTarget
-	returnIDs    []string // pre-set IDs to return when sendError is set (partial failure)
-	sendError    error
+	failUsers    map[string]bool // userids whose send fails
+	afterSend    func(i int)     // called after the i'th attempt is reported
 }
 
-func (m *mockBailSender) SendBailouts(ctx context.Context, users []sender.UserTarget, metadata map[string]interface{}) ([]string, error) {
-	if m.sendError != nil {
-		return m.returnIDs, m.sendError
-	}
-	m.sentBailouts = append(m.sentBailouts, users...)
-	ids := make([]string, len(users))
+func (m *mockBailSender) SendBailouts(ctx context.Context, users []sender.UserTarget, metadata map[string]interface{}, onAttempt func(sender.Attempt) error) error {
 	for i, u := range users {
-		ids[i] = u.UserID
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m.sentBailouts = append(m.sentBailouts, u)
+		var sendErr error
+		if m.failUsers[u.UserID] {
+			sendErr = errors.New("botserver returned non-200 status: 500")
+		}
+		if err := onAttempt(sender.Attempt{UserID: u.UserID, PageID: u.PageID, AttemptedAt: time.Now(), Err: sendErr}); err != nil {
+			return err
+		}
+		if m.afterSend != nil {
+			m.afterSend(i)
+		}
 	}
-	return ids, nil
+	return nil
 }
 
 // Helper functions
@@ -304,8 +418,11 @@ func TestExecutor_Run_ExecutesBail(t *testing.T) {
 	if event.UsersBailed != 2 {
 		t.Errorf("Expected 2 users bailed, got %d", event.UsersBailed)
 	}
-	if event.ExecutionResults == nil {
-		t.Error("Expected ExecutionResults to be non-nil for execution event")
+	if event.FinishedAt == nil {
+		t.Error("Expected the run to be finished")
+	}
+	if event.ExecutionResults != nil {
+		t.Errorf("Expected no execution_results when nothing was skipped, got %s", *event.ExecutionResults)
 	}
 }
 
@@ -366,12 +483,12 @@ func TestExecutor_Run_ContinuesOnBailError(t *testing.T) {
 		t.Error("Expected ExecutionResults to be nil for error event")
 	}
 
-	// Second event should be success with non-nil ExecutionResults
+	// Second event should be a finished run
 	if store.recordedEvents[1].EventType != "execution" {
 		t.Errorf("Expected second event to be 'execution', got '%s'", store.recordedEvents[1].EventType)
 	}
-	if store.recordedEvents[1].ExecutionResults == nil {
-		t.Error("Expected ExecutionResults to be non-nil for execution event")
+	if store.recordedEvents[1].FinishedAt == nil {
+		t.Error("Expected the good bail's run to be finished")
 	}
 }
 
@@ -467,6 +584,8 @@ func TestExecutor_Run_QueryError(t *testing.T) {
 	}
 }
 
+// A failed send is recorded with its error, and the run still goes on to the
+// rest and finishes.
 func TestExecutor_Run_PartialSendFailure(t *testing.T) {
 	bailID := uuid.New()
 	bail := createTestBail(bailID, "partial_fail_bail", "immediate", nil, nil, nil)
@@ -482,12 +601,7 @@ func TestExecutor_Run_PartialSendFailure(t *testing.T) {
 			{"userid": "user3", "pageid": "page3", "platform": "messenger"},
 		},
 	}
-
-	// Sender that partially fails
-	sender := &mockBailSender{
-		returnIDs: []string{"user1", "user3"}, // 2 out of 3 succeeded
-		sendError: errors.New("some sends failed"),
-	}
+	sender := &mockBailSender{failUsers: map[string]bool{"user2": true}}
 
 	executor := New(store, query, sender, 100)
 
@@ -498,7 +612,6 @@ func TestExecutor_Run_PartialSendFailure(t *testing.T) {
 		t.Errorf("Expected no error (partial failure handled), got: %v", err)
 	}
 
-	// Should have recorded a success event with partial counts
 	if len(store.recordedEvents) != 1 {
 		t.Fatalf("Expected 1 event recorded, got %d", len(store.recordedEvents))
 	}
@@ -512,6 +625,23 @@ func TestExecutor_Run_PartialSendFailure(t *testing.T) {
 	}
 	if event.UsersBailed != 2 {
 		t.Errorf("Expected 2 users bailed (partial success), got %d", event.UsersBailed)
+	}
+	if event.FinishedAt == nil {
+		t.Error("Expected the run to finish despite a failed send")
+	}
+
+	attempts := store.savedAttempts()
+	if len(attempts) != 3 {
+		t.Fatalf("Expected 3 attempt rows, got %d", len(attempts))
+	}
+	for _, a := range attempts {
+		failed := a.Error != nil
+		if failed != (a.UserID == "user2") {
+			t.Errorf("attempt for %s has error %v; only user2 should have failed", a.UserID, a.Error)
+		}
+	}
+	if e := attempts[1].Error; e == nil || !strings.Contains(*e, "500") {
+		t.Errorf("Expected user2's attempt to carry the send error, got %v", e)
 	}
 }
 
@@ -558,6 +688,12 @@ func TestExecutor_Run_RespectLimit(t *testing.T) {
 	}
 	if event.UsersBailed != 3 {
 		t.Errorf("Expected 3 users bailed (limit), got %d", event.UsersBailed)
+	}
+	if event.UsersTargeted == nil || *event.UsersTargeted != 3 {
+		t.Errorf("Expected 3 users targeted (after the cap), got %v", event.UsersTargeted)
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 3 {
+		t.Errorf("Expected an attempt row for each targeted user only, got %d", len(attempts))
 	}
 }
 
@@ -750,7 +886,7 @@ func TestRecordError_MessageWithQuotesIsValidJSON(t *testing.T) {
 	bail := &db.Bail{ID: uuid.New(), UserID: uuid.New(), Name: "quoted"}
 	msg := `timing check failed: invalid datetime "2026-06-01T09:00:00Z": must be in YYYY-MM-DDTHH:MM:SS format`
 
-	if err := exec.recordError(context.Background(), bail, errors.New(msg)); err != nil {
+	if err := exec.recordError(bail, errors.New(msg)); err != nil {
 		t.Fatalf("recordError() error = %v", err)
 	}
 	if len(store.recordedEvents) != 1 {
@@ -884,15 +1020,26 @@ func TestExecutor_Run_UserListBail_AllSkippedStillRecordsEvent(t *testing.T) {
 	if event.UsersMatched != 0 || event.UsersBailed != 0 {
 		t.Errorf("Expected 0 matched and 0 bailed, got %d and %d", event.UsersMatched, event.UsersBailed)
 	}
+	if event.UsersTargeted == nil || *event.UsersTargeted != 0 {
+		t.Errorf("Expected 0 users targeted, got %v", event.UsersTargeted)
+	}
+	if event.FinishedAt == nil {
+		t.Error("Expected a run with nothing to send to be finished at insert")
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 0 {
+		t.Errorf("Expected no attempt rows, got %d", len(attempts))
+	}
+	if got := strings.Join(store.ops, ","); got != "start" {
+		t.Errorf("Expected only the run row to be written, got %s", got)
+	}
 
 	results := executionResults(t, event)
 	skipped, ok := results["skipped"].([]interface{})
 	if !ok || len(skipped) != 2 {
 		t.Fatalf("Expected 2 skipped targets in execution_results, got: %v", results)
 	}
-	bailed, ok := results["user_ids"].([]interface{})
-	if !ok || len(bailed) != 0 {
-		t.Errorf("Expected an empty user_ids list, got: %v", results["user_ids"])
+	if _, ok := results["user_ids"]; ok {
+		t.Errorf("Expected no user_ids key for a run recorded in bail_attempts, got: %v", results)
 	}
 }
 
@@ -1168,5 +1315,429 @@ func TestFilterUserList(t *testing.T) {
 	want := []types.UserListEntry{entries[0], entries[2]}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("filterUserList = %+v, want %+v", got, want)
+	}
+}
+
+func messengerRows(n int) []map[string]interface{} {
+	rows := make([]map[string]interface{}, n)
+	for i := range rows {
+		rows[i] = row(fmt.Sprintf("user%d", i), "page1")
+	}
+	return rows
+}
+
+// The run row is written before any send, attempts are saved in batches as the
+// run goes, and the run is finished last.
+func TestExecutor_Run_WritesRunThenAttemptsThenFinish(t *testing.T) {
+	bail := createTestBail(uuid.New(), "batched", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(120)}
+
+	exec := New(store, q, &mockBailSender{}, 1000)
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if got, want := strings.Join(store.ops, ","), "start,attempts:50,attempts:50,attempts:20,finish"; got != want {
+		t.Errorf("writes = %s, want %s", got, want)
+	}
+	run := store.recordedEvents[0]
+	if run.UsersMatched != 120 || *run.UsersTargeted != 120 || run.UsersBailed != 120 {
+		t.Errorf("matched/targeted/bailed = %d/%d/%d, want 120/120/120", run.UsersMatched, *run.UsersTargeted, run.UsersBailed)
+	}
+	if run.FinishedAt == nil {
+		t.Error("Expected the run to be finished")
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 120 {
+		t.Errorf("Expected 120 attempt rows, got %d", len(attempts))
+	}
+}
+
+// A cancelled run stops sending, still saves what it sent (on a context of its
+// own, since the run's is done), and is left unfinished.
+func TestExecutor_Run_CancelledMidListSavesAttemptsAndLeavesRunUnfinished(t *testing.T) {
+	bail := createTestBail(uuid.New(), "cancelled", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i == 2 {
+			cancel()
+		}
+	}}
+
+	if err := New(store, q, snd, 100).Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(snd.sentBailouts) != 3 {
+		t.Errorf("Expected sending to stop after 3, got %d", len(snd.sentBailouts))
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 3 {
+		t.Errorf("Expected the 3 attempts made to be saved, got %d", len(attempts))
+	}
+	if len(store.recordedEvents) != 1 {
+		t.Fatalf("Expected only the run row, got %d events", len(store.recordedEvents))
+	}
+	if run := store.recordedEvents[0]; run.FinishedAt != nil {
+		t.Error("Expected a cancelled run to be left unfinished")
+	}
+	if got, want := strings.Join(store.ops, ","), "start,attempts:3"; got != want {
+		t.Errorf("writes = %s, want %s", got, want)
+	}
+}
+
+// When attempts cannot be saved, sending stops: carrying on would move people
+// with no record of it. The run is left unfinished and an error event says why.
+func TestExecutor_Run_SaveFailingTwiceStopsSending(t *testing.T) {
+	bail := createTestBail(uuid.New(), "unsaveable", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}, recordAttemptsFailures: -1}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	snd := &mockBailSender{}
+
+	exec := New(store, q, snd, 100)
+	exec.batchRows = 2
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(snd.sentBailouts) != 2 {
+		t.Errorf("Expected sending to stop at the first failed batch (2 sends), got %d", len(snd.sentBailouts))
+	}
+	if len(store.recordedEvents) != 2 {
+		t.Fatalf("Expected the run row and an error event, got %d events", len(store.recordedEvents))
+	}
+	if run := store.recordedEvents[0]; run.FinishedAt != nil {
+		t.Error("Expected the run to be left unfinished")
+	}
+	errEvent := store.recordedEvents[1]
+	if errEvent.EventType != "error" || errEvent.Error == nil || !strings.Contains(string(*errEvent.Error), "could not be saved") {
+		t.Errorf("Expected an error event about the failed save, got %+v", errEvent)
+	}
+	// Two tries for the batch, then two more for the final save of what is left.
+	if store.recordAttemptCalls != 4 {
+		t.Errorf("Expected 4 save calls, got %d", store.recordAttemptCalls)
+	}
+}
+
+func TestExecutor_Run_SaveFailingOnceIsRetried(t *testing.T) {
+	bail := createTestBail(uuid.New(), "flaky", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}, recordAttemptsFailures: 1}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	snd := &mockBailSender{}
+
+	exec := New(store, q, snd, 100)
+	exec.batchRows = 2
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(snd.sentBailouts) != 5 {
+		t.Errorf("Expected all 5 sent, got %d", len(snd.sentBailouts))
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 5 {
+		t.Errorf("Expected 5 attempt rows, got %d", len(attempts))
+	}
+	if run := store.recordedEvents[0]; run.FinishedAt == nil || run.UsersBailed != 5 {
+		t.Errorf("Expected a finished run with 5 bailed, got finished=%v bailed=%d", run.FinishedAt, run.UsersBailed)
+	}
+}
+
+// Buffered attempts are saved on the interval even while a send is still in
+// progress and no new attempt has arrived.
+func TestExecutor_Run_IntervalSavesDuringSlowSend(t *testing.T) {
+	bail := createTestBail(uuid.New(), "slow", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(2)}
+
+	savedDuringSend := false
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i != 0 {
+			return
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(store.savedAttempts()) == 1 {
+				savedDuringSend = true
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}}
+
+	exec := New(store, q, snd, 100)
+	exec.batchInterval = 20 * time.Millisecond
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if !savedDuringSend {
+		t.Error("Expected the first attempt to be saved by the interval while the next send was pending")
+	}
+	if attempts := store.savedAttempts(); len(attempts) != 2 {
+		t.Errorf("Expected 2 attempt rows, got %d", len(attempts))
+	}
+}
+
+// A panic mid-send still saves what was sent and records the error; the run
+// is left unfinished.
+func TestExecutor_Run_PanicDuringSendSavesAttempts(t *testing.T) {
+	bail := createTestBail(uuid.New(), "panicky", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i == 1 {
+			panic("boom")
+		}
+	}}
+
+	if err := New(store, q, snd, 100).Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if attempts := store.savedAttempts(); len(attempts) != 2 {
+		t.Errorf("Expected the 2 attempts made before the panic to be saved, got %d", len(attempts))
+	}
+	if len(store.recordedEvents) != 2 || store.recordedEvents[1].EventType != "error" {
+		t.Fatalf("Expected the run row then an error event, got %+v", store.recordedEvents)
+	}
+	if store.recordedEvents[0].FinishedAt != nil {
+		t.Error("Expected the run to be left unfinished")
+	}
+}
+
+// A conversation listed twice is sent to once; the same userid on two accounts
+// is two conversations.
+func TestExecutor_Run_UserListBail_DuplicatesSentOnce(t *testing.T) {
+	owner := uuid.New()
+	users := []map[string]interface{}{
+		{"userid": "user1", "pageid": "page1", "shortcode": "form1"},
+		{"userid": "user1", "pageid": "page1", "shortcode": "form_dup"},
+		{"userid": "user1", "pageid": "page2", "shortcode": "form2"},
+	}
+	bail := createTestUserListBail(uuid.New(), owner, "dups", users, "immediate")
+	store := &mockBailStore{
+		bails:       []*db.Bail{bail},
+		credentials: ownedCredentials(owner, platform.EntityFacebookPage, "page1", "page2"),
+	}
+	snd := &mockBailSender{}
+
+	if err := New(store, &mockQueryExecutor{}, snd, 100).Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if len(snd.sentBailouts) != 2 {
+		t.Fatalf("Expected 2 sends, got %d: %+v", len(snd.sentBailouts), snd.sentBailouts)
+	}
+	if snd.sentBailouts[0].DestinationForm != "form1" {
+		t.Errorf("Expected the first listing to win, got %s", snd.sentBailouts[0].DestinationForm)
+	}
+	attempts := store.savedAttempts()
+	if len(attempts) != 2 || attempts[0].PageID != "page1" || attempts[1].PageID != "page2" {
+		t.Errorf("Expected one attempt row per account, got %+v", attempts)
+	}
+	if run := store.recordedEvents[0]; run.UsersMatched != 2 {
+		t.Errorf("Expected 2 users matched after dedupe, got %d", run.UsersMatched)
+	}
+}
+
+// The run row exists from the start of the run, so a run-once bail whose last
+// run was interrupted is not run again.
+func TestExecutor_Run_AbsoluteBailWithUnfinishedRunDoesNotRerun(t *testing.T) {
+	datetime := "2020-01-01T00:00:00"
+	timezone := "UTC"
+	bail := createTestBail(uuid.New(), "once", "absolute", nil, &timezone, &datetime)
+
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(3)}
+	ctx, cancel := context.WithCancel(context.Background())
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i == 0 {
+			cancel()
+		}
+	}}
+	if err := New(store, q, snd, 100).Run(ctx); err != nil {
+		t.Fatalf("first Run() error = %v", err)
+	}
+	run := store.recordedEvents[0]
+	if run.FinishedAt != nil {
+		t.Fatal("setup: expected the first run to be interrupted")
+	}
+
+	// GetLastSuccessfulExecution returns any execution row, finished or not.
+	store.lastExecution = &run.Timestamp
+	snd.sentBailouts = nil
+	snd.afterSend = nil
+	if err := New(store, q, snd, 100).Run(context.Background()); err != nil {
+		t.Fatalf("second Run() error = %v", err)
+	}
+	if len(snd.sentBailouts) != 0 {
+		t.Errorf("Expected no sends on the next tick, got %d", len(snd.sentBailouts))
+	}
+	if len(store.recordedEvents) != 1 {
+		t.Errorf("Expected no new run row, got %d events", len(store.recordedEvents))
+	}
+}
+
+func TestDedupeTargets(t *testing.T) {
+	in := []sender.UserTarget{
+		{UserID: "a", PageID: "p1", DestinationForm: "x"},
+		{UserID: "a", PageID: "p1", DestinationForm: "y"},
+		{UserID: "a", PageID: "p2", DestinationForm: "z"},
+		{UserID: "b", PageID: "p1", DestinationForm: "w"},
+	}
+	got := dedupeTargets(in)
+	want := []sender.UserTarget{in[0], in[2], in[3]}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("dedupeTargets = %+v, want %+v", got, want)
+	}
+}
+
+func TestCapTargets(t *testing.T) {
+	in := []sender.UserTarget{{UserID: "a"}, {UserID: "b"}, {UserID: "c"}}
+	for _, tt := range []struct {
+		limit, want int
+	}{{0, 3}, {-1, 3}, {2, 2}, {3, 3}, {10, 3}} {
+		if got := len(capTargets(in, tt.limit)); got != tt.want {
+			t.Errorf("capTargets(limit=%d) kept %d, want %d", tt.limit, got, tt.want)
+		}
+	}
+}
+
+// Once the run is cancelled, a failed save is not retried, so shutdown fits
+// within the pod's grace period: here a save that hangs until its timeout is
+// tried once by the final flush, and the error event is still recorded.
+func TestExecutor_Run_CancelledRunSavesWithoutRetry(t *testing.T) {
+	bail := createTestBail(uuid.New(), "hung_db", "immediate", nil, nil, nil)
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(ctx context.Context, call int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i == 1 {
+			cancel()
+		}
+	}}
+
+	exec := New(store, q, snd, 100)
+	exec.saveTimeout = 50 * time.Millisecond
+	start := time.Now()
+	if err := exec.Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 1 {
+		t.Errorf("Expected one save try after cancellation, got %d", calls)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Expected shutdown within a few save timeouts, took %v", elapsed)
+	}
+	if len(store.recordedEvents) != 2 || store.recordedEvents[1].EventType != "error" {
+		t.Fatalf("Expected the run row and an error event recorded on a fresh context, got %+v", store.recordedEvents)
+	}
+	if store.recordedEvents[0].FinishedAt != nil {
+		t.Error("Expected the run to be left unfinished")
+	}
+}
+
+// A save that fails while the run is being cancelled is not retried; the final
+// flush gets the one remaining try.
+func TestExecutor_Run_SaveFailingDuringCancellationIsNotRetried(t *testing.T) {
+	bail := createTestBail(uuid.New(), "cancel_mid_save", "immediate", nil, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(_ context.Context, call int) error {
+			cancel()
+			return errors.New("database unavailable")
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	snd := &mockBailSender{}
+
+	exec := New(store, q, snd, 100)
+	exec.batchRows = 1
+	if err := exec.Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 2 {
+		t.Errorf("Expected 2 save calls (the batch once, the final flush once), got %d", calls)
+	}
+	if len(snd.sentBailouts) != 1 {
+		t.Errorf("Expected sending to stop after the first send, got %d", len(snd.sentBailouts))
+	}
+}
+
+// Interval saves that fail after the last send do not stop a run whose final
+// save succeeds: every target was attempted and every attempt saved, so the
+// run finishes and no error event is recorded.
+func TestExecutor_Run_FinishesWhenFinalSaveRecoversFromIntervalFailure(t *testing.T) {
+	bail := createTestBail(uuid.New(), "recovered", "immediate", nil, nil, nil)
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(_ context.Context, call int) error {
+			if call <= 2 {
+				return errors.New("database unavailable")
+			}
+			return nil
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(1)}
+	snd := &mockBailSender{afterSend: func(int) {
+		deadline := time.Now().Add(2 * time.Second)
+		for store.attemptCalls() < 2 && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}}
+
+	exec := New(store, q, snd, 100)
+	exec.batchInterval = 5 * time.Millisecond
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 3 {
+		t.Fatalf("setup: expected the interval save to fail twice and the final save to succeed, got %d calls", calls)
+	}
+	if len(store.recordedEvents) != 1 {
+		t.Fatalf("Expected only the run row, got %+v", store.recordedEvents)
+	}
+	if run := store.recordedEvents[0]; run.FinishedAt == nil || run.UsersBailed != 1 {
+		t.Errorf("Expected a finished run with 1 bailed, got finished=%v bailed=%d", run.FinishedAt, run.UsersBailed)
+	}
+}
+
+// The panic's error event is recorded even when the run's context is already
+// cancelled.
+func TestExecutor_Run_PanicAfterCancelStillRecordsError(t *testing.T) {
+	bail := createTestBail(uuid.New(), "panic_on_shutdown", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(3)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snd := &mockBailSender{afterSend: func(int) {
+		cancel()
+		panic("boom")
+	}}
+
+	if err := New(store, q, snd, 100).Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if attempts := store.savedAttempts(); len(attempts) != 1 {
+		t.Errorf("Expected the attempt made before the panic to be saved, got %d", len(attempts))
+	}
+	if len(store.recordedEvents) != 2 || store.recordedEvents[1].EventType != "error" {
+		t.Fatalf("Expected the run row then an error event, got %+v", store.recordedEvents)
 	}
 }

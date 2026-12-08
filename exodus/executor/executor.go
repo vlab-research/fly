@@ -20,6 +20,9 @@ type BailStore interface {
 	GetEnabledBails(ctx context.Context) ([]*db.Bail, error)
 	GetLastSuccessfulExecution(ctx context.Context, bailID uuid.UUID) (*time.Time, error)
 	RecordEvent(ctx context.Context, event *db.BailEvent) error
+	StartRun(ctx context.Context, event *db.BailEvent, finished bool) error
+	RecordAttempts(ctx context.Context, runID uuid.UUID, attempts []db.Attempt) error
+	FinishRun(ctx context.Context, runID uuid.UUID, usersBailed int) error
 	GetMessagingCredentials(ctx context.Context, pageids []string) (map[string]platform.Credential, error)
 }
 
@@ -30,7 +33,7 @@ type QueryExecutor interface {
 
 // BailSender defines the interface for sending bailouts
 type BailSender interface {
-	SendBailouts(ctx context.Context, users []sender.UserTarget, metadata map[string]interface{}) ([]string, error)
+	SendBailouts(ctx context.Context, users []sender.UserTarget, metadata map[string]interface{}, onAttempt func(sender.Attempt) error) error
 }
 
 // Executor runs bail execution loop
@@ -39,6 +42,10 @@ type Executor struct {
 	query  QueryExecutor
 	sender BailSender
 	limit  int // Max users per bail
+
+	batchRows     int
+	batchInterval time.Duration
+	saveTimeout   time.Duration
 }
 
 // New creates a new Executor instance
@@ -48,6 +55,10 @@ func New(store BailStore, queryExec QueryExecutor, snd BailSender, limit int) *E
 		query:  queryExec,
 		sender: snd,
 		limit:  limit,
+
+		batchRows:     attemptBatchRows,
+		batchInterval: attemptBatchInterval,
+		saveTimeout:   attemptSaveTimeout,
 	}
 }
 
@@ -93,13 +104,23 @@ func (e *Executor) Run(ctx context.Context) error {
 
 // processBail handles a single bail with error recovery
 func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Time) (err error) {
+	var batch *attemptBatcher
+
 	// Panic recovery to ensure one bad bail doesn't crash the entire executor
 	defer func() {
 		if r := recover(); r != nil {
 			panicErr := fmt.Errorf("panic during bail execution: %v", r)
 			log.Printf("PANIC in bail %s (%s): %v", dbBail.Name, dbBail.ID, r)
 
-			if recordErr := e.recordError(ctx, dbBail, panicErr); recordErr != nil {
+			// The run stays unfinished, but what was sent is still recorded.
+			if batch != nil {
+				batch.stop()
+				if flushErr := batch.flush(); flushErr != nil {
+					log.Printf("Failed to save attempts after panic in bail %s: %v", dbBail.Name, flushErr)
+				}
+			}
+
+			if recordErr := e.recordError(dbBail, panicErr); recordErr != nil {
 				err = fmt.Errorf("%w (also failed to record panic: %v)", panicErr, recordErr)
 			} else {
 				err = panicErr
@@ -113,14 +134,14 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	var bailDef types.BailDefinition
 	if err := json.Unmarshal(dbBail.Definition, &bailDef); err != nil {
 		err := fmt.Errorf("failed to parse bail definition: %w", err)
-		e.recordError(ctx, dbBail, err)
+		e.recordError(dbBail, err)
 		return err
 	}
 
 	// Validate the definition
 	if err := bailDef.Validate(); err != nil {
 		err := fmt.Errorf("invalid bail definition: %w", err)
-		e.recordError(ctx, dbBail, err)
+		e.recordError(dbBail, err)
 		return err
 	}
 
@@ -128,7 +149,7 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	lastExecution, err := e.store.GetLastSuccessfulExecution(ctx, dbBail.ID)
 	if err != nil {
 		err := fmt.Errorf("failed to get last execution time: %w", err)
-		e.recordError(ctx, dbBail, err)
+		e.recordError(dbBail, err)
 		return err
 	}
 
@@ -136,7 +157,7 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	ready, err := shouldExecute(&bailDef.Execution, now, lastExecution)
 	if err != nil {
 		err := fmt.Errorf("timing check failed: %w", err)
-		e.recordError(ctx, dbBail, err)
+		e.recordError(dbBail, err)
 		return err
 	}
 	if !ready {
@@ -156,44 +177,132 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	users, skipped, err := e.queryUsers(ctx, dbBail, &bailDef, bailType)
 	if err != nil {
 		err := fmt.Errorf("failed to query users: %w", err)
-		e.recordError(ctx, dbBail, err)
+		e.recordError(dbBail, err)
 		return err
 	}
 
+	users = dedupeTargets(users)
 	usersMatched := len(users)
 	log.Printf("Found %d users matching bail conditions (%d skipped)", usersMatched, len(skipped))
 
-	if usersMatched == 0 {
-		// Skips are the whole story of such a run, so they still need an event:
-		// without one the UI shows nothing at all for a bail that reached nobody.
-		if len(skipped) > 0 {
-			log.Printf("Bail %s reached no one: all %d targets skipped", dbBail.Name, len(skipped))
-			return e.recordSuccess(ctx, dbBail, &bailDef, 0, nil, skipped)
-		}
+	// A run that matched and skipped no one leaves no record; otherwise every
+	// immediate bail would write a row every minute.
+	if usersMatched == 0 && len(skipped) == 0 {
 		log.Printf("Bail %s matched no users, skipping", dbBail.Name)
 		return nil
 	}
 
-	// Apply limit if necessary
-	usersToProcess := users
-	if e.limit > 0 && len(users) > e.limit {
-		log.Printf("Limiting bail to %d users (matched %d)", e.limit, usersMatched)
-		usersToProcess = users[:e.limit]
+	usersToProcess := capTargets(users, e.limit)
+	if len(usersToProcess) < usersMatched {
+		log.Printf("Limiting bail to %d users (matched %d)", len(usersToProcess), usersMatched)
 	}
 
-	// Send bailouts
-	bailedIDs, err := e.sender.SendBailouts(ctx, usersToProcess, bailDef.Action.Metadata)
+	run, err := newRun(dbBail, &bailDef, usersMatched, len(usersToProcess), skipped)
 	if err != nil {
-		// Even if some sends failed, record partial success
-		log.Printf("Partially failed to send bailouts: %v", err)
-		if recordErr := e.recordSuccess(ctx, dbBail, &bailDef, usersMatched, bailedIDs, skipped); recordErr != nil {
-			log.Printf("Also failed to record partial success for bail %s: %v", dbBail.Name, recordErr)
-		}
-		return fmt.Errorf("partially failed to send bailouts: %w", err)
+		return err
 	}
 
-	log.Printf("Successfully bailed %d users", len(bailedIDs))
-	return e.recordSuccess(ctx, dbBail, &bailDef, usersMatched, bailedIDs, skipped)
+	// The run row is written before the first send, so a run killed partway
+	// still counts as this bail's run and still shows what it sent.
+	allSkipped := len(usersToProcess) == 0
+	if err := e.store.StartRun(ctx, run, allSkipped); err != nil {
+		err := fmt.Errorf("failed to start run: %w", err)
+		e.recordError(dbBail, err)
+		return err
+	}
+	if allSkipped {
+		log.Printf("Bail %s reached no one: all %d targets skipped", dbBail.Name, len(skipped))
+		return nil
+	}
+
+	batch = newAttemptBatcher(ctx, func(ctx context.Context, attempts []db.Attempt) error {
+		return e.store.RecordAttempts(ctx, run.ID, attempts)
+	}, e.batchRows, e.saveTimeout)
+	batch.start(e.batchInterval)
+	sendErr := e.sender.SendBailouts(ctx, usersToProcess, bailDef.Action.Metadata, batch.add)
+	batch.stop()
+	if flushErr := batch.flush(); flushErr != nil {
+		log.Printf("Final save of attempts for bail %s failed: %v", dbBail.Name, flushErr)
+	}
+	succeeded, unsaved := batch.counts()
+
+	// A run finishes when every target was attempted and every attempt is
+	// saved, even if a save failed on the way or ctx was cancelled after the
+	// last send. Anything else is left unfinished, so it reads as interrupted.
+	complete := sendErr == nil && unsaved == 0
+	if !complete {
+		if saveErr := batch.saveFailed(); saveErr != nil {
+			err := fmt.Errorf("stopped sending after attempts could not be saved (%d unsaved): %w", unsaved, saveErr)
+			e.recordError(dbBail, err)
+			return err
+		}
+		return fmt.Errorf("run %s interrupted with %d of %d bailed: %w", run.ID, succeeded, len(usersToProcess), sendErr)
+	}
+
+	finishCtx, cancel := context.WithTimeout(context.Background(), e.saveTimeout)
+	defer cancel()
+	if err := e.store.FinishRun(finishCtx, run.ID, succeeded); err != nil {
+		return fmt.Errorf("failed to finish run %s: %w", run.ID, err)
+	}
+
+	log.Printf("Bailed %d of %d users (%d failed)", succeeded, len(usersToProcess), len(usersToProcess)-succeeded)
+	return nil
+}
+
+// dedupeTargets drops repeated (userid, pageid) pairs, keeping the first, so
+// a conversation listed twice is sent to once.
+func dedupeTargets(users []sender.UserTarget) []sender.UserTarget {
+	type conversation struct{ userid, pageid string }
+	seen := make(map[conversation]struct{}, len(users))
+	kept := make([]sender.UserTarget, 0, len(users))
+	for _, u := range users {
+		key := conversation{u.UserID, u.PageID}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		kept = append(kept, u)
+	}
+	return kept
+}
+
+// capTargets keeps the first limit targets; a limit of 0 or less keeps all.
+func capTargets(users []sender.UserTarget, limit int) []sender.UserTarget {
+	if limit > 0 && len(users) > limit {
+		return users[:limit]
+	}
+	return users
+}
+
+// newRun builds the run record written before the first send. usersMatched
+// counts resolved targets before the cap and usersTargeted after it; skipped
+// targets are kept in execution_results, which is null when there are none.
+func newRun(dbBail *db.Bail, bailDef *types.BailDefinition, usersMatched, usersTargeted int, skipped []platform.Skipped) (*db.BailEvent, error) {
+	defJSON, err := json.Marshal(bailDef)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal bail definition for run: %w", err)
+	}
+
+	var executionResults *json.RawMessage
+	if len(skipped) > 0 {
+		raw, err := json.Marshal(map[string]interface{}{"skipped": skipped})
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal skipped targets for run: %w", err)
+		}
+		msg := json.RawMessage(raw)
+		executionResults = &msg
+	}
+
+	return &db.BailEvent{
+		BailID:             &dbBail.ID,
+		UserID:             dbBail.UserID,
+		BailName:           dbBail.Name,
+		EventType:          "execution",
+		UsersMatched:       usersMatched,
+		UsersTargeted:      &usersTargeted,
+		DefinitionSnapshot: defJSON,
+		ExecutionResults:   executionResults,
+	}, nil
 }
 
 // queryUsers returns the conversations this bail should reach, plus the targets
@@ -348,55 +457,14 @@ func (e *Executor) resolveUserList(ctx context.Context, dbBail *db.Bail, ul *typ
 	return users, skipped, nil
 }
 
-// recordSuccess records a successful bail execution event.
-// usersMatched counts resolved targets only; skipped targets are reported separately.
-// Returns an error if marshaling fails (corrupt snapshot would be worse than no record)
-// or if the DB write fails.
-func (e *Executor) recordSuccess(ctx context.Context, dbBail *db.Bail, bailDef *types.BailDefinition, usersMatched int, bailedIDs []string, skipped []platform.Skipped) error {
-	defJSON, err := json.Marshal(bailDef)
-	if err != nil {
-		return fmt.Errorf("failed to marshal bail definition for success event: %w", err)
-	}
-
-	var executionResults *json.RawMessage
-	if bailedIDs != nil || len(skipped) > 0 {
-		// An all-skipped run still records user_ids, as an empty list rather than
-		// a null, so every execution event has the same shape.
-		if bailedIDs == nil {
-			bailedIDs = []string{}
-		}
-		results := map[string]interface{}{"user_ids": bailedIDs}
-		if len(skipped) > 0 {
-			results["skipped"] = skipped
-		}
-		raw, err := json.Marshal(results)
-		if err != nil {
-			return fmt.Errorf("failed to marshal execution results for success event: %w", err)
-		}
-		msg := json.RawMessage(raw)
-		executionResults = &msg
-	}
-
-	event := &db.BailEvent{
-		BailID:             &dbBail.ID,
-		UserID:             dbBail.UserID,
-		BailName:           dbBail.Name,
-		EventType:          "execution",
-		UsersMatched:       usersMatched,
-		UsersBailed:        len(bailedIDs),
-		DefinitionSnapshot: defJSON,
-		ExecutionResults:   executionResults,
-	}
-
-	if err := e.store.RecordEvent(ctx, event); err != nil {
-		return fmt.Errorf("failed to record success event for bail %s: %w", dbBail.Name, err)
-	}
-	return nil
-}
-
 // recordError records a failed bail execution event.
 // Returns an error if the DB write fails (so callers can include it in their own error).
-func (e *Executor) recordError(ctx context.Context, dbBail *db.Bail, execErr error) error {
+// It writes on its own context: the errors worth recording include those that
+// happen while the run's context is being cancelled.
+func (e *Executor) recordError(dbBail *db.Bail, execErr error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), e.saveTimeout)
+	defer cancel()
+
 	errorJSON, err := json.Marshal(map[string]string{"message": execErr.Error()})
 	if err != nil {
 		return fmt.Errorf("failed to encode error event: %w", err)

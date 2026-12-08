@@ -3,9 +3,11 @@ package sender
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -141,6 +143,24 @@ func TestSendBailout_ContextCancellation(t *testing.T) {
 	}
 }
 
+// collect returns an onAttempt that keeps every attempt it is given.
+func collect(attempts *[]Attempt) func(Attempt) error {
+	return func(a Attempt) error {
+		*attempts = append(*attempts, a)
+		return nil
+	}
+}
+
+func succeeded(attempts []Attempt) []string {
+	var ids []string
+	for _, a := range attempts {
+		if a.Err == nil {
+			ids = append(ids, a.UserID)
+		}
+	}
+	return ids
+}
+
 func TestSendBailouts_RateLimiting(t *testing.T) {
 	requestCount := int32(0)
 	var requestTimes []time.Time
@@ -163,14 +183,15 @@ func TestSendBailouts_RateLimiting(t *testing.T) {
 		{UserID: "user3", PageID: "page3", Platform: "whatsapp", DestinationForm: "exit-form"},
 	}
 
+	var attempts []Attempt
 	startTime := time.Now()
-	ids, err := sender.SendBailouts(ctx, users, nil)
+	err := sender.SendBailouts(ctx, users, nil, collect(&attempts))
 	duration := time.Since(startTime)
 
 	if err != nil {
 		t.Fatalf("SendBailouts failed: %v", err)
 	}
-	if len(ids) != 3 {
+	if ids := succeeded(attempts); len(ids) != 3 {
 		t.Errorf("Expected 3 successful sends, got %d", len(ids))
 	}
 
@@ -216,13 +237,14 @@ func TestSendBailouts_DryRun(t *testing.T) {
 		{UserID: "user2", PageID: "page2", Platform: "whatsapp", DestinationForm: "exit-form"},
 	}
 
-	ids, err := sender.SendBailouts(ctx, users, map[string]interface{}{"reason": "test"})
+	var attempts []Attempt
+	err := sender.SendBailouts(ctx, users, map[string]interface{}{"reason": "test"}, collect(&attempts))
 	if err != nil {
 		t.Fatalf("SendBailouts failed in dry run: %v", err)
 	}
 
-	// In dry run mode, we still count "successful" sends
-	if len(ids) != 2 {
+	// A dry run reports each target as a successful attempt
+	if ids := succeeded(attempts); len(ids) != 2 {
 		t.Errorf("Expected 2 successful dry run sends, got %d", len(ids))
 	}
 
@@ -232,6 +254,8 @@ func TestSendBailouts_DryRun(t *testing.T) {
 	}
 }
 
+// Every send is reported, the failed one with its error, and a failure does not
+// stop the rest.
 func TestSendBailouts_PartialFailure(t *testing.T) {
 	requestCount := int32(0)
 
@@ -255,16 +279,28 @@ func TestSendBailouts_PartialFailure(t *testing.T) {
 		{UserID: "user3", PageID: "page3", Platform: "whatsapp", DestinationForm: "exit-form"},
 	}
 
-	ids, err := sender.SendBailouts(ctx, users, nil)
-
-	// Should have 2 successful sends (user1 and user3)
-	if len(ids) != 2 {
-		t.Errorf("Expected 2 successful sends, got %d", len(ids))
+	var attempts []Attempt
+	err := sender.SendBailouts(ctx, users, nil, collect(&attempts))
+	if err != nil {
+		t.Fatalf("Expected no error once every user was attempted, got %v", err)
 	}
 
-	// Should return an error indicating failure
-	if err == nil {
-		t.Error("Expected error for partial failure, got nil")
+	if len(attempts) != 3 {
+		t.Fatalf("Expected 3 attempts reported, got %d", len(attempts))
+	}
+	for i, a := range attempts {
+		if a.UserID != users[i].UserID || a.PageID != users[i].PageID {
+			t.Errorf("attempt %d is for %s/%s, want %s/%s", i, a.UserID, a.PageID, users[i].UserID, users[i].PageID)
+		}
+		if a.AttemptedAt.IsZero() {
+			t.Errorf("attempt %d has no attempted_at", i)
+		}
+	}
+	if attempts[1].Err == nil || !strings.Contains(attempts[1].Err.Error(), "500") {
+		t.Errorf("Expected user2's attempt to carry the 500, got %v", attempts[1].Err)
+	}
+	if ids := succeeded(attempts); !reflect.DeepEqual(ids, []string{"user1", "user3"}) {
+		t.Errorf("Expected user1 and user3 to succeed, got %v", ids)
 	}
 }
 
@@ -277,14 +313,13 @@ func TestSendBailouts_EmptyUsers(t *testing.T) {
 	sender := New(server.URL, 0, false)
 	ctx := context.Background()
 
-	users := []UserTarget{}
-
-	ids, err := sender.SendBailouts(ctx, users, nil)
+	var attempts []Attempt
+	err := sender.SendBailouts(ctx, []UserTarget{}, nil, collect(&attempts))
 	if err != nil {
 		t.Errorf("Expected no error for empty users, got %v", err)
 	}
-	if len(ids) != 0 {
-		t.Errorf("Expected 0 successful sends, got %d", len(ids))
+	if len(attempts) != 0 {
+		t.Errorf("Expected 0 attempts, got %d", len(attempts))
 	}
 }
 
@@ -307,16 +342,51 @@ func TestSendBailouts_ContextCancellation(t *testing.T) {
 		{UserID: "user3", PageID: "page3", Platform: "whatsapp", DestinationForm: "exit-form"},
 	}
 
-	ids, err := sender.SendBailouts(ctx, users, nil)
+	var attempts []Attempt
+	err := sender.SendBailouts(ctx, users, nil, collect(&attempts))
 
-	// Should complete at least one request before timeout
-	if len(ids) < 1 {
+	if ids := succeeded(attempts); len(ids) < 1 {
 		t.Errorf("Expected at least 1 successful send before cancellation, got %d", len(ids))
 	}
+	if len(attempts) == len(users) {
+		t.Errorf("Expected cancellation to stop sending before the last user")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Expected the context's error, got %v", err)
+	}
+}
 
-	// Should return error due to context cancellation
-	if err == nil {
-		t.Error("Expected error for context cancellation, got nil")
+// An error from onAttempt stops sending after that attempt and is returned.
+func TestSendBailouts_OnAttemptErrorStops(t *testing.T) {
+	requestCount := int32(0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requestCount, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	sender := New(server.URL, 0, false)
+	users := []UserTarget{
+		{UserID: "user1", PageID: "page1", Platform: "whatsapp", DestinationForm: "exit-form"},
+		{UserID: "user2", PageID: "page2", Platform: "whatsapp", DestinationForm: "exit-form"},
+		{UserID: "user3", PageID: "page3", Platform: "whatsapp", DestinationForm: "exit-form"},
+	}
+
+	stop := errors.New("cannot save")
+	calls := 0
+	err := sender.SendBailouts(context.Background(), users, nil, func(a Attempt) error {
+		calls++
+		if calls == 2 {
+			return stop
+		}
+		return nil
+	})
+
+	if !errors.Is(err, stop) {
+		t.Fatalf("Expected onAttempt's error, got %v", err)
+	}
+	if calls != 2 || atomic.LoadInt32(&requestCount) != 2 {
+		t.Errorf("Expected sending to stop after the second user, got %d callbacks and %d requests", calls, requestCount)
 	}
 }
 
@@ -472,5 +542,53 @@ func TestBuildBailoutEvent_UserListBail(t *testing.T) {
 	}
 	if event.Platform != "messenger" {
 		t.Errorf("Expected platform=messenger, got %s", event.Platform)
+	}
+}
+
+// A send that hangs times out as a failed attempt carrying its error, and the
+// run goes on to the next user.
+func TestSendBailouts_HungSendTimesOut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var event BailoutEvent
+		json.Unmarshal(body, &event)
+		if event.User == "hung" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	sender := New(server.URL, 0, false)
+	if sender.client.Timeout != sendTimeout {
+		t.Fatalf("Expected the client to time out after %v, got %v", sendTimeout, sender.client.Timeout)
+	}
+	sender.client.Timeout = 50 * time.Millisecond
+
+	users := []UserTarget{
+		{UserID: "hung", PageID: "page1", Platform: "whatsapp", DestinationForm: "exit-form"},
+		{UserID: "next", PageID: "page1", Platform: "whatsapp", DestinationForm: "exit-form"},
+	}
+	var attempts []Attempt
+	start := time.Now()
+	if err := sender.SendBailouts(context.Background(), users, nil, collect(&attempts)); err != nil {
+		t.Fatalf("Expected the run to continue past a timed-out send, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Expected the hung send to time out quickly, took %v", elapsed)
+	}
+
+	if len(attempts) != 2 {
+		t.Fatalf("Expected 2 attempts, got %d", len(attempts))
+	}
+	if attempts[0].Err == nil || !strings.Contains(attempts[0].Err.Error(), "Timeout") {
+		t.Errorf("Expected the hung send to fail with a timeout, got %v", attempts[0].Err)
+	}
+	if attempts[1].Err != nil {
+		t.Errorf("Expected the next send to succeed, got %v", attempts[1].Err)
 	}
 }
