@@ -43,7 +43,7 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
 # v0.0.87: 360dialog connect form, partner webhook tokens, media_handle.provider
 #   (VIR-124). REQUIRES MIGRATION 38 and the provider-webhook secret.
-versionDashboard: &vdashboard v0.0.88
+versionDashboard: &vdashboard v0.0.91
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
@@ -51,7 +51,7 @@ versionBotserver: &vbotserver v0.0.12
 # v0.0.7: Kafka producer linger 1000ms -> 5ms (see production.yaml).
 # v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
 #   (VIR-124). REQUIRES the provider-webhook secret.
-versionHermes: &vhermes v0.0.9
+versionHermes: &vhermes v0.0.10
 # THE CONVERSATION-IDENTITY ROLLOUT. Every bump in this block is the same commit
 # (ad112fa0, PR #149 merged into `staging`) and they deploy TOGETHER -- a
 # conversation is (platform, account_id, user_id), and the services disagree about
@@ -104,7 +104,7 @@ versionExporter: &vexporter v0.8.3
 # v0.2.8: bail platform comes from the owner's credential (VIR-60, VIR-64);
 # see production.yaml.
 # v0.2.9: user_list bails may carry conditions (VIR-111); see production.yaml.
-versionExodus: &vexodus v0.2.10
+versionExodus: &vexodus v0.2.11
 # v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
 # v0.1.32: chat-events partitioner matches hermes (murmur2_random).
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
