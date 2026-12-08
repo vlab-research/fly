@@ -406,8 +406,12 @@ export design is settled from the exporter seam map (2026-12-08):
   contained refactor: split `cnf` into "status DSN" (prod `export_status`,
   so the dashboard still shows the export) vs "data source" (archive).
 - **No standing credential:** the archive-source exporter runs as a one-off
-  Job (the chart's `_backfill-job.tpl` pattern) with its own scoped
-  identity — the standing exporter Deployment never gains archive read.
+  Job (the chart's `_backfill-job.tpl` pattern) under a **read-only service
+  account** — get/list only, no delete, no manifest writes — that exists
+  solely for this Job template via Workload Identity. The standing exporter
+  Deployment never gains archive read, and every read is attributable to an
+  `export_status` row ("archive read with no matching export job" is the
+  alert).
 - **Delivery unchanged:** output lands in the existing exports pipeline —
   owner-prefixed keys, 24-hour presigned links, 2-day bucket lifecycle,
   logged downloads (`documentation/exports-storage.md`).
@@ -423,6 +427,16 @@ export design is settled from the exporter seam map (2026-12-08):
   exporter) — tracked separately. One dependency recorded here: when it
   lands, the archive-source mode adopts the same masking seam, so cold
   exports never ship a less-masked product than hot ones.
+- **Delivery when the owner's account is gone:** the ops wrapper fetches the
+  finished presigned link directly and it goes into the client-facing
+  confirmation email — required by VIR-150 anyway. The dashboard path is
+  the default; direct handoff is the fallback.
+- **Acceptance test (merge condition):** for a still-hot test study, run the
+  normal export and the archive-sourced export and require the CSVs to be
+  **byte-identical** — this is the proof that the exact-cast-text object
+  schema and the per-study companion carried everything the live reads
+  would have. Rehearse on vstag first, as with every destructive-adjacent
+  change.
 
 **Who reads cold, summarized:**
 
@@ -474,6 +488,12 @@ caretaker verify   <request-id>          (the repeat-until-quiet recheck)
 
 ## Blast radius, before and after
 
+> **Threat-model assumption:** full Kubernetes admin compromise is total
+> loss and **out of scope** — nothing in this plan defends that tier (that
+> is RBAC hygiene, cluster-admin access review, and audit logs). What this
+> plan contains is the tier the 2026-12-04 incident actually exercised: **a
+> compromised pod with its own workload identity.**
+
 Compromise of one production pod / `chatroach` login / `root`:
 
 - **Today:** every conversation of every participant since the beginning,
@@ -483,6 +503,23 @@ Compromise of one production pod / `chatroach` login / `root`:
   and per-user `F` early exits. Older data: readable by exactly one service
   identity (caretaker) in exactly one bucket. For DESTROY-disposition
   studies under expired contracts: gone entirely.
+
+The ladder an attacker must climb, and what each rung costs them:
+
+| Capability required | What it yields after this plan |
+|---|---|
+| any single compromised app pod | hot-window conversations + the roster — cold is structurally invisible |
+| deploy/patch a workload with the export Job's read-only SA | cold **read** only; deploy-level capability, loud in GKE audit logs and bucket data-access logs, tied to an `export_status` row |
+| run caretaker Jobs (its SA) | full cold access — the admin surface, smallest and most attested |
+| full cluster admin | total loss — out of scope by assumption |
+
+Put plainly: archive data moves from **"readable by every service identity
+in the cluster"** to **"readable by two admin-run surfaces, both logged."**
+
+And the surface is a dial, not a fixed: the same one-path operation
+(`destroy --scope …`) can retire any of it early — a contract's DESTROY
+disposition, or a voluntary shrink when the standing surface should be
+smaller. Retention is the default; permanence is not.
 
 Stated honestly: the thin records collectively form a permanent
 **participant roster** — handles, studies, opt-out bits — persisting hot
