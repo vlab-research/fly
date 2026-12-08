@@ -552,6 +552,55 @@ on bulk `messages` reads** via statement statistics, and **alarm on archive
 reads with no matching attested job**, so nothing is quiet for four months
 again.
 
+## Phase B build brief — caretaker v1
+
+The entry point for whoever builds this is a Linear ticket that points at
+this section; everything else needed is here or one hop from here. A fresh
+agent should read, in order: `CLAUDE.md` (working rules) → this doc
+end-to-end → [`cockroach-secure-mode.md`](./cockroach-secure-mode.md) plus
+migrations 39–43 (the grants pattern caretaker repeats) →
+[`platform-guess-expiry.md`](./platform-guess-expiry.md) (states are never
+inferred from missing data — this governs the tests) →
+`documentation/event-envelope.md` + [`multi-platform-plan.md`](./multi-platform-plan.md)
+(identity keying and row vintages) → `documentation/secrets.md`,
+`devops/README.md`, `documentation/testing.md` (`.env`/secrets, migration
+runners, test cluster). Background and motivation: VIR-150 (**private** —
+contract names and clauses never enter this public repo; the 2026-12-04
+incident doc records why every push runs secret scanning). Then look at
+`dean/` and `scribble/` for the shape of a small Go service here, propose
+the file layout and migration numbers, and only then write code.
+
+**v1 scope — Phase B of the sequencing below, nothing more:**
+
+- `caretaker/` Go module: `plan --scope …` (read-only: resolve, print the
+  frozen triples and planned delete set — always safe), `destroy --scope …`
+  (executes only after explicit confirmation of the printed resolution;
+  writes the request row **before** deleting), `verify <request-id>`
+  (repeat-until-quiet recheck). `archive` is a documented stub.
+- Migrations (next free numbers): the `destroy_requests` table (scope,
+  reason, requester, frozen triples, state machine, attestation) and a
+  grants migration creating a `caretaker` DB user with minimal grants.
+- Helm Job template + values, a `devops/destroy.sh` wrapper, DB password
+  via the `.env` + `secrets.sh` convention. Rehearse on vstag only;
+  nothing runs against production without an explicit human go.
+- **Not in v1:** cold storage, the `ARCHIVED` state and state-list updates,
+  survey lifecycle fields, the planner cron, export-from-cold, the hermes
+  deletion route.
+
+**Rails:** `plan` is always safe; `destroy` is idempotent (a redo deletes
+zero rows); the anti-resurrection watermark is **time-scoped** — a test
+must prove that messages from the *same user in a new study* always
+survive the reinsertion reap; the resolver is pure and unit-tested for
+every scope × row vintage, including pre-migration rows whose identity
+lives under per-shape names.
+
+**Done when:** every resolver test passes; idempotency re-run deletes
+nothing; the reinsertion-reap test passes; the vstag rehearsal is logged
+and committed (the `devops/backfill-logs/` pattern); migrations are applied
+to vstag only; the documentation pass is committed (this doc's sequencing
+row B ticked, a `caretaker/README.md` in the style of `dean/README.md`,
+doc-vs-code gaps found along the way recorded).
+
 ## Sequencing
 
 | # | Work | Depends on |
