@@ -4,7 +4,7 @@
 steps which keep participant personal data out of Loki come first. Tracked in
 Linear as **VIR-149** (which absorbed VIR-129). Decisions are in
 [§7](#7-decisions-2026-12-01). Retention (60 days) is live. Rollout (§5):
-A1–A4 and B **deployed** 2026-12-08; C (guard) merged, its exodus and linksniffer fixes not yet deployed; P and D not started.
+A1–A4 and B **deployed** 2026-12-08 (replybot v0.0.233: vstag rev 154, vprod rev 724); C (guard) merged, its exodus and linksniffer fixes not yet deployed; P and D not started.
 
 **Goals, in order:**
 
