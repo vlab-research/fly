@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/vlab-research/exodus/platform"
+	"github.com/vlab-research/fly/logging"
 )
 
 // BailoutEvent is sent to botserver to trigger a form bailout
@@ -95,8 +96,7 @@ func (s *Sender) SendBailout(ctx context.Context, target UserTarget, destination
 	event := buildBailoutEvent(target, destinationForm, metadata)
 
 	if s.dryRun {
-		log.Printf("[DRY RUN] Would bail user=%s account_id=%s platform=%s to form=%s with %d metadata keys",
-			target.UserID, target.PageID, target.Platform, destinationForm, len(metadata))
+		slog.Info("bailout dry run", append(targetAttrs(target), slog.String("form", destinationForm), slog.Int("metadata_keys", len(metadata)))...)
 		return nil
 	}
 
@@ -125,7 +125,7 @@ func (s *Sender) SendBailout(ctx context.Context, target UserTarget, destination
 		return fmt.Errorf("botserver returned non-200 status: %d", resp.StatusCode)
 	}
 
-	log.Printf("Successfully bailed user=%s account_id=%s platform=%s to form=%s", target.UserID, target.PageID, target.Platform, destinationForm)
+	slog.Info("bailout sent", append(targetAttrs(target), slog.String("form", destinationForm))...)
 	return nil
 }
 
@@ -153,7 +153,7 @@ func (s *Sender) SendBailouts(ctx context.Context, users []UserTarget, metadata 
 		attemptedAt := time.Now()
 		err := s.SendBailout(ctx, user, user.DestinationForm, metadata)
 		if err != nil {
-			log.Printf("Failed to bail user=%s account_id=%s: %v", user.UserID, user.PageID, err)
+			slog.Warn("bailout failed", append(targetAttrs(user), logging.Err(err))...)
 		}
 
 		if err := onAttempt(Attempt{UserID: user.UserID, PageID: user.PageID, AttemptedAt: attemptedAt, Err: err}); err != nil {
@@ -170,4 +170,13 @@ func (s *Sender) SendBailouts(ctx context.Context, users []UserTarget, metadata 
 	}
 
 	return nil
+}
+
+// targetAttrs identifies a bail target by the conversation's ids.
+func targetAttrs(t UserTarget) []any {
+	return []any{
+		slog.String("user_id", t.UserID),
+		slog.String("account_id", t.PageID),
+		slog.String("platform", t.Platform),
+	}
 }

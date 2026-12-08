@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +13,7 @@ import (
 	"github.com/vlab-research/exodus/query"
 	"github.com/vlab-research/exodus/sender"
 	"github.com/vlab-research/exodus/types"
+	"github.com/vlab-research/fly/logging"
 )
 
 // BailStore defines the database operations needed for bail execution
@@ -67,7 +68,7 @@ func New(store BailStore, queryExec QueryExecutor, snd BailSender, limit int) *E
 // Individual bail errors are logged and recorded but don't stop processing other bails.
 func (e *Executor) Run(ctx context.Context) error {
 	now := time.Now()
-	log.Printf("Starting bail execution run at %s", now.Format(time.RFC3339))
+	slog.Debug("bail execution run started", slog.Time("now", now))
 
 	// Load enabled bails
 	bails, err := e.store.GetEnabledBails(ctx)
@@ -75,12 +76,8 @@ func (e *Executor) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to load enabled bails: %w", err)
 	}
 
-	if len(bails) == 0 {
-		log.Printf("No enabled bails found")
-		return nil
-	}
-
-	log.Printf("Found %d enabled bails to process", len(bails))
+	tick := tickSummary{BailsSeen: len(bails)}
+	defer func() { tick.log(time.Since(now)) }()
 
 	// Process each bail with error isolation
 	for _, bail := range bails {
@@ -92,31 +89,33 @@ func (e *Executor) Run(ctx context.Context) error {
 		}
 
 		// Process bail with panic recovery
-		if err := e.processBail(ctx, bail, now); err != nil {
-			log.Printf("Error processing bail %s (%s): %v", bail.Name, bail.ID, err)
+		outcome, err := e.processBail(ctx, bail, now)
+		tick.add(outcome, err)
+		if err != nil {
+			// A failed execution stays at error: the reason may exist nowhere else.
+			slog.Error("bail execution failed", append(bailAttrs(bail), logging.Err(err))...)
 			// Continue processing other bails
 		}
 	}
 
-	log.Printf("Completed bail execution run")
 	return nil
 }
 
 // processBail handles a single bail with error recovery
-func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Time) (err error) {
+func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Time) (outcome bailOutcome, err error) {
 	var batch *attemptBatcher
 
 	// Panic recovery to ensure one bad bail doesn't crash the entire executor
 	defer func() {
 		if r := recover(); r != nil {
 			panicErr := fmt.Errorf("panic during bail execution: %v", r)
-			log.Printf("PANIC in bail %s (%s): %v", dbBail.Name, dbBail.ID, r)
+			slog.Error("bail panicked", append(bailAttrs(dbBail), slog.Any("panic", fmt.Sprint(r)), logging.Stack())...)
 
 			// The run stays unfinished, but what was sent is still recorded.
 			if batch != nil {
 				batch.stop()
 				if flushErr := batch.flush(); flushErr != nil {
-					log.Printf("Failed to save attempts after panic in bail %s: %v", dbBail.Name, flushErr)
+					slog.Error("saving attempts after panic failed", append(bailAttrs(dbBail), logging.Err(flushErr))...)
 				}
 			}
 
@@ -128,21 +127,21 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 		}
 	}()
 
-	log.Printf("Processing bail: %s (ID: %s)", dbBail.Name, dbBail.ID)
+	slog.Debug("processing bail", bailAttrs(dbBail)...)
 
 	// Parse the bail definition from JSON
 	var bailDef types.BailDefinition
 	if err := json.Unmarshal(dbBail.Definition, &bailDef); err != nil {
 		err := fmt.Errorf("failed to parse bail definition: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 
 	// Validate the definition
 	if err := bailDef.Validate(); err != nil {
 		err := fmt.Errorf("invalid bail definition: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 
 	// Get last execution time
@@ -150,7 +149,7 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	if err != nil {
 		err := fmt.Errorf("failed to get last execution time: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 
 	// Check if should execute based on timing
@@ -158,14 +157,15 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	if err != nil {
 		err := fmt.Errorf("timing check failed: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 	if !ready {
-		log.Printf("Bail %s not ready to execute (timing conditions not met)", dbBail.Name)
-		return nil
+		slog.Debug("bail not ready", bailAttrs(dbBail)...)
+		return outcome, nil
 	}
 
-	log.Printf("Bail %s ready to execute", dbBail.Name)
+	outcome.ready = true
+	slog.Debug("bail ready", bailAttrs(dbBail)...)
 
 	// Branch on bail type: conditions-based or user_list-based
 	bailType := bailDef.Type
@@ -178,28 +178,28 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	if err != nil {
 		err := fmt.Errorf("failed to query users: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 
 	users = dedupeTargets(users)
 	usersMatched := len(users)
-	log.Printf("Found %d users matching bail conditions (%d skipped)", usersMatched, len(skipped))
+	slog.Debug("users matched", append(bailAttrs(dbBail), slog.Int("users_matched", usersMatched), slog.Int("skipped", len(skipped)))...)
 
 	// A run that matched and skipped no one leaves no record; otherwise every
 	// immediate bail would write a row every minute.
 	if usersMatched == 0 && len(skipped) == 0 {
-		log.Printf("Bail %s matched no users, skipping", dbBail.Name)
-		return nil
+		slog.Debug("bail matched no users", bailAttrs(dbBail)...)
+		return outcome, nil
 	}
 
 	usersToProcess := capTargets(users, e.limit)
 	if len(usersToProcess) < usersMatched {
-		log.Printf("Limiting bail to %d users (matched %d)", len(usersToProcess), usersMatched)
+		slog.Info("bail capped", append(bailAttrs(dbBail), slog.Int("users_matched", usersMatched), slog.Int("users_targeted", len(usersToProcess)))...)
 	}
 
 	run, err := newRun(dbBail, &bailDef, usersMatched, len(usersToProcess), skipped)
 	if err != nil {
-		return err
+		return outcome, err
 	}
 
 	// The run row is written before the first send, so a run killed partway
@@ -208,11 +208,11 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	if err := e.store.StartRun(ctx, run, allSkipped); err != nil {
 		err := fmt.Errorf("failed to start run: %w", err)
 		e.recordError(dbBail, err)
-		return err
+		return outcome, err
 	}
 	if allSkipped {
-		log.Printf("Bail %s reached no one: all %d targets skipped", dbBail.Name, len(skipped))
-		return nil
+		slog.Info("bail reached no one", append(bailAttrs(dbBail), slog.Int("skipped", len(skipped)))...)
+		return outcome, nil
 	}
 
 	batch = newAttemptBatcher(ctx, func(ctx context.Context, attempts []db.Attempt) error {
@@ -222,9 +222,10 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 	sendErr := e.sender.SendBailouts(ctx, usersToProcess, bailDef.Action.Metadata, batch.add)
 	batch.stop()
 	if flushErr := batch.flush(); flushErr != nil {
-		log.Printf("Final save of attempts for bail %s failed: %v", dbBail.Name, flushErr)
+		slog.Error("final save of attempts failed", append(bailAttrs(dbBail), logging.Err(flushErr))...)
 	}
 	succeeded, unsaved := batch.counts()
+	outcome.bailed = succeeded
 
 	// A run finishes when every target was attempted and every attempt is
 	// saved, even if a save failed on the way or ctx was cancelled after the
@@ -234,19 +235,23 @@ func (e *Executor) processBail(ctx context.Context, dbBail *db.Bail, now time.Ti
 		if saveErr := batch.saveFailed(); saveErr != nil {
 			err := fmt.Errorf("stopped sending after attempts could not be saved (%d unsaved): %w", unsaved, saveErr)
 			e.recordError(dbBail, err)
-			return err
+			return outcome, err
 		}
-		return fmt.Errorf("run %s interrupted with %d of %d bailed: %w", run.ID, succeeded, len(usersToProcess), sendErr)
+		return outcome, fmt.Errorf("run %s interrupted with %d of %d bailed: %w", run.ID, succeeded, len(usersToProcess), sendErr)
 	}
 
 	finishCtx, cancel := context.WithTimeout(context.Background(), e.saveTimeout)
 	defer cancel()
 	if err := e.store.FinishRun(finishCtx, run.ID, succeeded); err != nil {
-		return fmt.Errorf("failed to finish run %s: %w", run.ID, err)
+		return outcome, fmt.Errorf("failed to finish run %s: %w", run.ID, err)
 	}
 
-	log.Printf("Bailed %d of %d users (%d failed)", succeeded, len(usersToProcess), len(usersToProcess)-succeeded)
-	return nil
+	slog.Info("bail run finished", append(bailAttrs(dbBail),
+		slog.Int("users_matched", usersMatched),
+		slog.Int("users_targeted", len(usersToProcess)),
+		slog.Int("users_bailed", succeeded),
+		slog.Int("users_failed", len(usersToProcess)-succeeded))...)
+	return outcome, nil
 }
 
 // dedupeTargets drops repeated (userid, pageid) pairs, keeping the first, so
@@ -325,7 +330,7 @@ func (e *Executor) queryUsers(ctx context.Context, dbBail *db.Bail, bailDef *typ
 				return nil, nil, nil
 			}
 		}
-		log.Printf("Resolving user_list targets for bail %s", dbBail.Name)
+		slog.Debug("resolving user_list targets", bailAttrs(dbBail)...)
 		return e.resolveUserList(ctx, dbBail, list)
 	}
 
@@ -336,7 +341,7 @@ func (e *Executor) queryUsers(ctx context.Context, dbBail *db.Bail, bailDef *typ
 		return nil, nil, fmt.Errorf("failed to build query: %w", err)
 	}
 
-	log.Printf("Executing query for bail %s", dbBail.Name)
+	slog.Debug("executing bail query", bailAttrs(dbBail)...)
 
 	// Execute query
 	rows, err := e.query.Query(ctx, sql, params...)
@@ -348,13 +353,13 @@ func (e *Executor) queryUsers(ctx context.Context, dbBail *db.Bail, bailDef *typ
 	for _, row := range rows {
 		userID, ok := row["userid"].(string)
 		if !ok {
-			log.Printf("Warning: Invalid userid type in query result: %T", row["userid"])
+			slog.Warn("query row skipped: userid is not a string", append(bailAttrs(dbBail), slog.String("type", fmt.Sprintf("%T", row["userid"])))...)
 			continue
 		}
 
 		pageID, ok := row["pageid"].(string)
 		if !ok {
-			log.Printf("Warning: Invalid pageid type in query result: %T", row["pageid"])
+			slog.Warn("query row skipped: pageid is not a string", append(bailAttrs(dbBail), slog.String("type", fmt.Sprintf("%T", row["pageid"])))...)
 			continue
 		}
 
@@ -388,7 +393,7 @@ func (e *Executor) matchingEntries(ctx context.Context, dbBail *db.Bail, bailDef
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
 
-	log.Printf("Executing user_list condition query for bail %s", dbBail.Name)
+	slog.Debug("executing user_list condition query", bailAttrs(dbBail)...)
 	rows, err := e.query.Query(ctx, sql, params...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute query: %w", err)
@@ -488,8 +493,52 @@ func (e *Executor) recordError(dbBail *db.Bail, execErr error) error {
 	}
 
 	if err := e.store.RecordEvent(ctx, event); err != nil {
-		log.Printf("Warning: Failed to record error event for bail %s: %v", dbBail.Name, err)
+		slog.Warn("recording error event failed", append(bailAttrs(dbBail), logging.Err(err))...)
 		return fmt.Errorf("failed to record error event: %w", err)
 	}
 	return nil
+}
+
+// bailOutcome is what one bail contributed to a tick.
+type bailOutcome struct {
+	ready  bool
+	bailed int
+}
+
+// tickSummary is the one info line of a run: what the tick saw and did.
+type tickSummary struct {
+	BailsSeen   int
+	Ready       int
+	UsersBailed int
+	Errors      int
+}
+
+func (t *tickSummary) add(o bailOutcome, err error) {
+	if o.ready {
+		t.Ready++
+	}
+	t.UsersBailed += o.bailed
+	if err != nil {
+		t.Errors++
+	}
+}
+
+func (t tickSummary) attrs(d time.Duration) []any {
+	return []any{
+		slog.Int("bails_seen", t.BailsSeen),
+		slog.Int("ready", t.Ready),
+		slog.Int("users_bailed", t.UsersBailed),
+		slog.Int("errors", t.Errors),
+		slog.Int64("duration_ms", d.Milliseconds()),
+	}
+}
+
+func (t tickSummary) log(d time.Duration) {
+	slog.Info("bail tick", t.attrs(d)...)
+}
+
+// bailAttrs identifies a bail in a log line by id and name, never by its
+// definition.
+func bailAttrs(b *db.Bail) []any {
+	return []any{slog.String("bail_id", b.ID.String()), slog.String("bail_name", b.Name)}
 }

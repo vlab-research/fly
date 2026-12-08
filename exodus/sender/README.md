@@ -161,10 +161,10 @@ This package is designed to work with:
 
 ## Logging
 
-The sender logs:
-- Successful bailouts: `Successfully bailed user=X page=Y to form=Z`
-- Failed bailouts: `Failed to bail user=X page=Y: error details`
-- Dry run events: `[DRY RUN] Would bail user=X page=Y to form=Z with metadata=...`
+The sender writes JSON lines (see the Logging section of `../README.md`), each carrying `user_id`, `account_id` and `platform`:
+- Successful bailouts: `bailout sent` (info), with `form`
+- Failed bailouts: `bailout failed` (warn), with `err`
+- Dry run: `bailout dry run` (info), with `form` and `metadata_keys`
 
 ## Performance Considerations
 

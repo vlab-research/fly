@@ -3,12 +3,13 @@ package executor
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/vlab-research/exodus/db"
 	"github.com/vlab-research/exodus/sender"
+	"github.com/vlab-research/fly/logging"
 )
 
 const (
@@ -70,7 +71,7 @@ func (b *attemptBatcher) start(interval time.Duration) {
 				return
 			case <-ticker.C:
 				if err := b.flush(); err != nil {
-					log.Printf("Interval save of bail attempts failed: %v", err)
+					slog.Warn("interval save of bail attempts failed", logging.Err(err))
 				}
 			}
 		}
@@ -129,7 +130,7 @@ func (b *attemptBatcher) flushLocked() error {
 			b.pending = nil
 			return nil
 		}
-		log.Printf("Saving %d bail attempts failed (try %d): %v", len(b.pending), try, err)
+		slog.Warn("saving bail attempts failed", slog.Int("attempts", len(b.pending)), slog.Int("try", try), logging.Err(err))
 		// No retry once the run is cancelled: the time left before SIGKILL is
 		// better spent on the final save.
 		if try == 2 || b.runCtx.Err() != nil {
