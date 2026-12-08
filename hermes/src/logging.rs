@@ -4,8 +4,13 @@
 //! from a webhook go through [`label`] so a malformed payload cannot smuggle
 //! free text (a name, a number, a message) into a field.
 
-use serde_json::Value;
-use tracing_subscriber::fmt::MakeWriter;
+use serde_json::{Map, Value};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level};
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_FILTER: &str = "hermes=info";
@@ -51,15 +56,76 @@ where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
     tracing_subscriber::fmt()
-        .json()
-        .flatten_event(true)
-        .with_ansi(false)
-        .with_target(false)
-        .with_current_span(false)
-        .with_span_list(false)
+        .event_format(FlatJson)
         .with_env_filter(filter)
         .with_writer(writer)
         .finish()
+}
+
+/// One line per event: `ts`, `level`, `service`, `msg`, then the event's fields
+/// flat. Levels are lowercase and `trace` is reported as `debug`, the four the
+/// Fly logging standard allows. A field named like a standard key is shadowed by
+/// the standard key.
+struct FlatJson;
+
+impl<S, N> FormatEvent<S, N> for FlatJson
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        _ctx: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> std::fmt::Result {
+        let mut fields = Map::new();
+        event.record(&mut Collect(&mut fields));
+
+        let mut ts = String::new();
+        SystemTime.format_time(&mut Writer::new(&mut ts))?;
+        ts.truncate(23); // YYYY-MM-DDTHH:MM:SS.mmm, microseconds cut to ms
+
+        let level = match *event.metadata().level() {
+            Level::ERROR => "error",
+            Level::WARN => "warn",
+            Level::INFO => "info",
+            Level::DEBUG | Level::TRACE => "debug",
+        };
+        let msg = fields.remove("message").unwrap_or_else(|| Value::from(""));
+
+        let mut line = Map::new();
+        line.insert("ts".into(), format!("{ts}Z").into());
+        line.insert("level".into(), level.into());
+        line.insert("service".into(), "hermes".into());
+        line.insert("msg".into(), msg);
+        for (k, v) in fields {
+            line.entry(k).or_insert(v);
+        }
+
+        let json = serde_json::to_string(&line).map_err(|_| std::fmt::Error)?;
+        writeln!(writer, "{json}")
+    }
+}
+
+struct Collect<'a>(&'a mut Map<String, Value>);
+
+impl Visit for Collect<'_> {
+    fn record_str(&mut self, f: &Field, v: &str) {
+        self.0.insert(f.name().into(), v.into());
+    }
+    fn record_i64(&mut self, f: &Field, v: i64) {
+        self.0.insert(f.name().into(), v.into());
+    }
+    fn record_u64(&mut self, f: &Field, v: u64) {
+        self.0.insert(f.name().into(), v.into());
+    }
+    fn record_bool(&mut self, f: &Field, v: bool) {
+        self.0.insert(f.name().into(), v.into());
+    }
+    fn record_debug(&mut self, f: &Field, v: &dyn std::fmt::Debug) {
+        self.0.insert(f.name().into(), format!("{v:?}").into());
+    }
 }
 
 #[cfg(test)]

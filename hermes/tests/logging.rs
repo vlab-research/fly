@@ -151,7 +151,15 @@ async fn dropped_and_standby_payloads_log_no_body_at_any_level() {
 
     for line in out.lines() {
         let v: Value = serde_json::from_str(line).expect("each line is one JSON object");
-        assert!(v["level"].is_string() && v["timestamp"].is_string());
+        let ts = v["ts"].as_str().expect("ts");
+        assert_eq!(ts.len(), 24, "RFC 3339 UTC with ms: {ts}");
+        assert!(ts.ends_with('Z'));
+        assert!(["debug", "info", "warn", "error"].contains(&v["level"].as_str().unwrap()));
+        assert_eq!(v["service"], "hermes");
+        assert!(v["msg"].as_str().is_some_and(|m| !m.is_empty()));
+        for old in ["message", "timestamp", "target", "fields"] {
+            assert!(v.get(old).is_none(), "{old} key in {line}");
+        }
     }
     for tag in [
         "STANDBY",

@@ -353,13 +353,12 @@ deployed — otherwise in-flight posters 400 mid-rollout:
 One JSON object per line on stdout, no ANSI colour (`src/logging.rs`):
 
 ```json
-{"timestamp":"2026-12-08T19:02:12.628432Z","level":"WARN","message":"[STANDBY] dropped event for thread owned by another app","tag":"STANDBY","account_id":"page1"}
+{"ts":"2026-12-08T19:02:12.628Z","level":"warn","service":"hermes","msg":"[STANDBY] dropped event for thread owned by another app","tag":"STANDBY","account_id":"page1"}
 ```
 
-- `timestamp` is RFC 3339 UTC, `level` is tracing's upper case (`INFO`, `WARN`, `ERROR`), and the
-  line text is under `message`, not `msg`. The Fly logging standard
-  (`planning/logging-normalization.md` §3.2) names these `ts`, lowercase `level` and `msg`;
-  renaming them needs a custom event formatter, so hermes keeps tracing's names.
+- Keys follow the Fly logging standard (`planning/logging-normalization.md` §3.1, §3.2): `ts`
+  (RFC 3339 UTC, ms), lowercase `level` (`trace` is reported as `debug`), `service`, `msg`, then
+  the event's fields flat. The formatter is `logging::FlatJson`.
 - Every anomaly carries `tag` (`DROP`, `STANDBY`, `ERR`, `NO_CONVERSATION_*`, ...) as a field, and
   the bracketed `[TAG]` text stays at the start of `message`, so both `|= "DROP"` and
   `| json | tag="DROP"` match.
