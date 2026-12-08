@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/fly/message-worker/mediaresolve"
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 // HandledError signals that a command failed to send but the failure was already
@@ -59,7 +60,6 @@ type Worker struct {
 	producer EventProducer
 	config   RetryConfig
 	poster   SyntheticPoster
-	logger   *zap.Logger
 
 	mediaStore     MediaStore
 	mediaAccounts  AccountLookup
@@ -67,14 +67,13 @@ type Worker struct {
 	mediaMargin    time.Duration
 }
 
-func NewWorker(clients map[types.PlatformType]MessageSender, producer EventProducer, botserverURL string, logger *zap.Logger) *Worker {
+func NewWorker(clients map[types.PlatformType]MessageSender, producer EventProducer, botserverURL string) *Worker {
 	poster := NewHTTPSyntheticPoster(botserverURL + "/synthetic")
 	return &Worker{
 		clients:  clients,
 		producer: producer,
 		config:   DefaultRetryConfig(),
 		poster:   poster,
-		logger:   logger,
 	}
 }
 
@@ -197,7 +196,7 @@ func (w *Worker) processSendMessage(ctx context.Context, cmd types.SendMessageCo
 	// is the signal; it stalls the state machine, not the delivery.
 	if cmd.Platform == types.PlatformWhatsApp {
 		if err := w.emitWhatsAppEcho(ctx, cmd); err != nil {
-			w.logger.Warn("failed to emit whatsapp echo", zap.Error(err))
+			slog.Warn("whatsapp echo not emitted", append(sendAttrs(cmd), errAttrs(err)...)...)
 		}
 	}
 
@@ -242,24 +241,20 @@ func (w *Worker) resolveMedia(ctx context.Context, cmd *types.SendMessageCommand
 	if modes.Handle && isLibrary {
 		lookup.Handle, lookup.Err = w.mediaStore.GetHandle(ctx, assetID, cmd.PlatformAccountID, account.Provider)
 		if lookup.Err != nil {
-			w.logger.Warn("media handle lookup failed",
-				zap.Error(lookup.Err),
-				zap.String("asset_id", assetID),
-				zap.String("platform_account_id", cmd.PlatformAccountID),
-				zap.String("provider", string(account.Provider)),
-			)
+			slog.Warn("media handle lookup failed", append(sendAttrs(*cmd),
+				slog.String("asset_id", assetID),
+				slog.String("provider", string(account.Provider)),
+				logging.Err(lookup.Err))...)
 		}
 	}
 
 	resolved, reason, err := mediaresolve.Decide(time.Now(), url, modes, lookup, w.mediaMargin)
-	fields := []zap.Field{
-		zap.String("asset_id", assetID),
-		zap.String("platform_account_id", cmd.PlatformAccountID),
-		zap.String("provider", string(account.Provider)),
-		zap.String("reason", string(reason)),
-	}
+	fields := append(sendAttrs(*cmd),
+		slog.String("asset_id", assetID),
+		slog.String("provider", string(account.Provider)),
+		slog.String("reason", string(reason)))
 	if err != nil {
-		w.logger.Error("media miss on a handle-only provider", append(fields, zap.String("url", url))...)
+		slog.Error("media miss on a handle-only provider", fields...)
 		return fmt.Errorf("media for account %s (provider %s, asset %q): %w", cmd.PlatformAccountID, account.Provider, assetID, err)
 	}
 	cmd.ResolvedMedia = &resolved
@@ -267,7 +262,7 @@ func (w *Worker) resolveMedia(ctx context.Context, cmd *types.SendMessageCommand
 	// The health signal for the handle layer: a library asset sent by link on
 	// a provider that uses handles should be rare.
 	if resolved.Kind == types.MediaByURL && isLibrary && modes.Handle {
-		w.logger.Info("media resolved by_url", fields...)
+		slog.Info("media resolved by_url", fields...)
 	}
 	return nil
 }
@@ -503,9 +498,7 @@ func (w *Worker) reportError(cmd types.SendMessageCommand, err error) error {
 
 	valueJSON, marshalErr := json.Marshal(reportValue)
 	if marshalErr != nil {
-		w.logger.Error("failed to marshal machine_report value",
-			zap.String("command_id", cmd.CommandID),
-			zap.Error(marshalErr))
+		slog.Error("machine_report not built", append(sendAttrs(cmd), logging.Err(marshalErr))...)
 		return NewHandledError(err)
 	}
 
@@ -522,11 +515,7 @@ func (w *Worker) reportError(cmd types.SendMessageCommand, err error) error {
 
 	sendErr := w.poster.Send(event)
 	if sendErr != nil {
-		w.logger.Error("failed to send machine_report to botserver — best-effort, skipping",
-			zap.String("command_id", cmd.CommandID),
-			zap.String("user_id", cmd.UserID),
-			zap.Error(sendErr),
-			zap.NamedError("original_error", err))
+		slog.Error("machine_report not delivered", append(sendAttrs(cmd), logging.Err(sendErr))...)
 		return NewHandledError(err)
 	}
 

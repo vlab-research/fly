@@ -9,6 +9,7 @@ require (
 	github.com/stretchr/testify v1.11.1
 	github.com/vlab-research/botparty v0.0.0-20200917171250-abbbd36eb095
 	github.com/vlab-research/burrow v0.2.0
+	github.com/vlab-research/fly/logging v0.1.0
 	github.com/vlab-research/trans v0.0.14
 	go.uber.org/zap v1.27.0
 )

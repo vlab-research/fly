@@ -38,6 +38,18 @@ func (e *AccountError) Error() string {
 	return fmt.Sprintf("%s account cannot send (%s): %s", e.Provider, e.Reason, e.Message)
 }
 
+// ProviderMessageError is a 2xx answer that carried an error without a code.
+// Its text includes the provider's message, which reaches botserver in the
+// machine_report; a log line carries the status alone.
+type ProviderMessageError struct {
+	Status  int
+	Message string
+}
+
+func (e *ProviderMessageError) Error() string {
+	return fmt.Sprintf("provider answered HTTP %d with an error and no code: %s", e.Status, e.Message)
+}
+
 // sendResponse is any provider's answer to a send, decoded leniently: Graph's
 // {"error":{...}} or a bare string `error`, the on-premise {"errors":[...]}
 // Turn may send, and 360dialog's top-level `code`, kept raw because it is a
@@ -97,7 +109,7 @@ func parseSendResponse(p waProvider, status int, retryAfter time.Duration, body 
 		case !ok:
 			return "", nil
 		case code == 0:
-			return "", fmt.Errorf("provider answered HTTP %d with an error and no code: %s", status, message)
+			return "", &ProviderMessageError{Status: status, Message: message}
 		default:
 			return "", &PlatformError{StatusCode: code, Message: message, Retriable: retriableCode(code)}
 		}

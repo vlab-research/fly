@@ -4,17 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 // KafkaProducer implements EventProducer using Kafka
 type KafkaProducer struct {
 	producer *kafka.Producer
 	topic    string
-	logger   *zap.Logger
 
 	// strictEnvelope turns the envelope guard from "report" into "refuse".
 	// DEFAULT OFF -- see guardEnvelope for why the default is the safe one.
@@ -47,7 +46,7 @@ func producerConfig(brokers []string) *kafka.ConfigMap {
 }
 
 // NewKafkaProducer creates a new Kafka event producer
-func NewKafkaProducer(brokers []string, topic string, logger *zap.Logger) (*KafkaProducer, error) {
+func NewKafkaProducer(brokers []string, topic string) (*KafkaProducer, error) {
 	producer, err := kafka.NewProducer(producerConfig(brokers))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kafka producer: %w", err)
@@ -56,7 +55,6 @@ func NewKafkaProducer(brokers []string, topic string, logger *zap.Logger) (*Kafk
 	return &KafkaProducer{
 		producer: producer,
 		topic:    topic,
-		logger:   logger,
 	}, nil
 }
 
@@ -73,11 +71,11 @@ func (kp *KafkaProducer) PublishEvent(ctx context.Context, event types.Universal
 		return err
 	}
 
-	kp.logger.Debug("event delivered",
-		zap.String("event_id", event.EventID),
-		zap.String("event_type", event.EventType),
-		zap.Int32("partition", m.TopicPartition.Partition),
-		zap.Int64("offset", int64(m.TopicPartition.Offset)))
+	slog.Debug("event delivered",
+		slog.String("event_id", event.EventID),
+		slog.String("event_type", event.EventType),
+		slog.Int("partition", int(m.TopicPartition.Partition)),
+		slog.Int64("offset", int64(m.TopicPartition.Offset)))
 	return nil
 }
 
@@ -155,11 +153,12 @@ func (kp *KafkaProducer) guardEnvelope(key string, value []byte) error {
 		return nil
 	}
 
-	kp.logger.Error(EnvelopeMissingTag,
-		zap.String("topic", kp.topic),
-		zap.String("key", key),
-		zap.Strings("missing", missing),
-		zap.Bool("strict", kp.strictEnvelope),
+	slog.Error("chat event envelope incomplete",
+		slog.String("tag", EnvelopeMissingTag),
+		slog.String("topic", kp.topic),
+		slog.String("key", key),
+		slog.Any("missing", missing),
+		slog.Bool("strict", kp.strictEnvelope),
 	)
 
 	if kp.strictEnvelope {

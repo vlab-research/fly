@@ -27,6 +27,11 @@ type PlatformError struct {
 	// RetryAfter is the platform's own instruction for how long to wait before
 	// retrying (an HTTP Retry-After header). Zero means it gave none.
 	RetryAfter time.Duration
+
+	// Transport marks a failure to reach the platform at all (timeout,
+	// refused connection). Its Message is a network error, not a provider
+	// answer, so it is the one Message a log line may carry.
+	Transport bool
 }
 
 // retryAfterOf returns the RetryAfter carried by a *PlatformError in err's

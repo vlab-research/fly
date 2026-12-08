@@ -121,6 +121,7 @@ func (c *WhatsAppClient) SendMessage(ctx context.Context, platformAccountID, use
 			StatusCode: 0,
 			Message:    fmt.Sprintf("HTTP request failed: %v", err),
 			Retriable:  true,
+			Transport:  true,
 		}
 	}
 	defer resp.Body.Close()

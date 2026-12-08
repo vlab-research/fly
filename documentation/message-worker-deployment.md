@@ -391,8 +391,8 @@ the same as "this worked", so `ProcessCommand` distinguishes three outcomes:
 
 | Return | Meaning | Offset | Log line |
 |--------|---------|--------|----------|
-| `nil` | Sent | committed | info `command processed successfully` |
-| `*HandledError` | Send failed, reported to botserver | committed | warn `command send failed but handled/reported` |
+| `nil` | Sent | committed | info `command processed successfully` (ids and `duration_ms`, never the command value) |
+| `*HandledError` | Send failed, reported to botserver | committed | warn `command send failed but handled/reported`, with `error_code` and no provider text |
 | any other error | Processing failed (malformed payload, unknown command type) | not committed | error `failed to process command` |
 
 `HandledError` is minted inside `reportError`, so every path that reports a
@@ -473,3 +473,11 @@ Graceful shutdown: preStop hook sleeps 15s to allow Kafka offset commits before 
     are meant to be extinct), but if either ever reappears on the `commands`
     topic in production, the symptom is consumer lag on one partition plus a
     repeating "failed to process command" error, not a dropped message.
+
+## Logging
+
+JSON lines on stdout through the shared `logging` module. `LOG_LEVEL` sets the
+level (default `info`); `debug` adds the Messenger client's step trace and still
+carries no message text, bodies or provider error text. Search by `command_id`
+(the key shared with replybot), `user_id` or `account_id`. The line catalogue is
+in `message-worker/README.md` (Logging).

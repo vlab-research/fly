@@ -332,8 +332,8 @@ the user may already have received) without being logged as a success:
 
 | Return | Meaning | Consumer action |
 |--------|---------|-----------------|
-| `nil` | Message sent | commit; log success |
-| `*HandledError` | Send failed, reported to botserver as a `machine_report` | commit; log a warning with the underlying error |
+| `nil` | Message sent | commit; one info line |
+| `*HandledError` | Send failed, reported to botserver as a `machine_report` | commit; one warn line with `error_code` (error when it is an `AccountError`) |
 | any other error | Processing failed (unparseable payload, unknown command type) | do not commit; log an error |
 
 `HandledError` is created inside `reportError`, so every send path that reports a
@@ -376,7 +376,8 @@ is deliberately untouched. Only the envelope gained fields.
 a local `SyntheticPoster`, because `botparty.ExternalEvent` lives in a separate repo and has
 no `Platform` field. `dean` established this pattern; hermes passes unknown fields through
 untouched. The non-200 error text is preserved verbatim from `botparty.Send`
-(`"Non 200 response from Botserver: %v"`) because log greps depend on it.
+(`"Non 200 response from Botserver: %v"`) because log greps depend on it; it
+reaches the logs as the `err` of a `machine_report not delivered` line.
 
 **Residual risk:** `cmd.Platform` is populated on every live path — replybot's
 `buildCommands` always sets it, defaulting to `messenger` — but the backward-compat
@@ -732,7 +733,7 @@ Feature doc: `documentation/media.md` (§4 the send path, §6 providers). Design
   (checked: no import of either anywhere in this module or its siblings). The by-URL health
   signal from §8.5 ("a by-URL send for dashboard-uploaded media is an anomaly and should sit
   near zero") is therefore emitted as a structured log line
-  (`w.logger.Info("media resolved by_url", ...)`, only for providers that use handles)
+  (`slog.Info("media resolved by_url", ...)`, only for providers that use handles)
   rather than a counter. Wiring this into
   real metrics is an open follow-up — see the implementation notes in
   `planning/media-abstraction-build-notes.md`.
@@ -855,10 +856,57 @@ during `make dev`). Message-worker reads from `commands`; replybot publishes to
 | `TURN_BASE_URL` | unset (= `https://whatsapp.turn.io`) | Turn.io API root for `provider: turn` WhatsApp accounts; point at facebot in tests |
 | `NUM_WORKERS` | `10` | Reduced from production default of 100 |
 
+## Logging
+
+Logs go through the shared `github.com/vlab-research/fly/logging` module
+(`logging/README.md`; the standard is `planning/logging-normalization.md`
+section 3): one JSON object per line on stdout with `ts` (RFC 3339 UTC, ms),
+`level`, `service` (`message-worker`) and `msg`. `LOG_LEVEL` (`debug`, `info`,
+`warn`, `error`; unset means `info`) sets the level. There is no sampling.
+
+**Nothing a participant typed or that describes them is logged, at any level,
+debug included**: no command `value`, message text, request or response body,
+phone number, token or provider error text. Lines carry ids, kinds, counts and
+codes. `consume.go` and `logfields.go` build them; `logging_test.go` drives a
+command holding a phone number and message text through them at debug and
+asserts neither appears.
+
+Common fields: `command_id`, `user_id`, `account_id` (the wire field is still
+`platform_account_id`), `platform`, `type`, `topic`, `partition`, `offset`,
+`duration_ms`, `error_code`, `err`.
+
+| `msg` | Level | Meaning |
+|---|---|---|
+| `command processed successfully` | info | the one line per sent command: ids, kind, topic/partition/offset, `duration_ms` |
+| `command send failed but handled/reported` | warn (error for an `AccountError`) | the provider rejected the send and it was reported to botserver. `error_code` is the provider's code; `err` is `platform API error (status N)`, never the provider's text. Meta `(#551)` lands here |
+| `failed to process command` | error | processing failed, offset not committed. `err` is the error text |
+| `failed to unmarshal command — skipping` | error | the value is not JSON; topic, partition and offset only |
+| `machine_report not delivered` | error | botserver refused the report; `err` carries `Non 200 response from Botserver: N` |
+| `machine_report not built` | error | the report could not be marshalled |
+| `whatsapp echo not emitted` | warn | the message was sent but the echo was not |
+| `media handle lookup failed`, `media miss on a handle-only provider`, `media resolved by_url` | warn, error, info | media layer, with `asset_id`, `provider`, `reason` |
+| `chat event envelope incomplete` | error | `tag=CHAT_EVENTS_ENVELOPE_MISSING`, `topic`, `key`, `missing`, `strict` |
+| `event delivered` | debug | `event_id`, `event_type`, `partition`, `offset` |
+| `messenger send`, `messenger request`, `messenger response`, `messenger api error`, `messenger send ok`, `messenger pass thread control` | debug | the Messenger client's step trace: ids, endpoint, `status`, `request_bytes`/`response_bytes`, `error_code`. These replace the `[MESSENGER-CLIENT]` printf lines |
+| startup and shutdown lines (`configuration loaded`, `subscribed to command topic`, ...) | info | config summary, no secrets |
+
+How errors are reduced for a log line (`errAttrs`): a `*PlatformError` becomes
+`error_code` plus a constant `err` (its `Message` can hold the provider's body,
+so only `Transport` failures, which are network errors, keep their text); an
+`AccountError` becomes `provider` and `reason`; a translation error becomes its
+sentinel's text; anything else keeps its text. The full text still goes to
+botserver in the `machine_report`, which is the contract the state machine
+reads.
+
+burrow takes a `*zap.Logger`, so `cmd/message-worker/zapbridge.go` adapts it to
+the default slog logger. That is the only remaining use of zap, and goes when
+burrow moves to slog.
+
 ## Dependencies
 
 - Go 1.21+
 - `github.com/google/uuid` v1.6.0 (UUID generation)
+- `github.com/vlab-research/fly/logging` (shared slog logger; tagged `logging/vX.Y.Z`, so the Docker build, which has no `go.work`, resolves it from the proxy)
 - Standard library (context, net/http, encoding/json, time, errors)
 
 ## License
