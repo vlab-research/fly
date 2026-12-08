@@ -15,8 +15,12 @@
    data-deletion requests we already receive and are not acting on** — with a
    process that finishes inside the 30-day window promised in
    `../security/policies/03-data-classification-policy.md` §5.2.
+4. **Contract compliance (VIR-150, private):** data from finished projects is
+   deleted or returned when the contract requires it, with written
+   confirmation to the client — and a standing default so the backlog never
+   rebuilds. Contract names and clauses stay out of this repository.
 
-These are one mechanism. The same archive-and-delete job serves all three.
+These are one mechanism. The same archive-and-delete job serves all four.
 
 ## The behavioral change we are accepting
 
@@ -24,12 +28,13 @@ Today's contract (from the cost plan and `replybot`'s replay design): a
 respondent can come back at any time and the bot resumes their exact state,
 replaying their full history. We are **giving that up for old conversations**:
 
-> If a respondent returns after the **fresh-start horizon** `F` (default
-> **180 days**, configurable per study), the conversation starts from zero.
-> Everything they previously said has left CockroachDB. We retain a **thin
-> record** that they talked to us, and the full history — encrypted, on a
-> separate access plane — until the retention limit `R` (study close + `R`,
-> policy default 5 years or per-IRB) expires.
+> If a respondent returns after their data has left CockroachDB — because they
+> went quiet past the **fresh-start horizon** `F` (default **180 days**), or
+> because a study lifecycle deadline passed — the conversation starts from
+> zero. Everything they previously said has left CockroachDB. We retain a
+> **thin record** that they talked to us, and (unless the contract says
+> destroy) the full history — encrypted, on a separate access plane — until
+> the retention limit `R` expires.
 
 This is deliberate, not an accident of storage: it satisfies GDPR data
 minimization (Art. 5(1)(e)) — retaining raw transcripts in a live production
@@ -50,14 +55,55 @@ for whoever next holds a database credential.
 | **Cold** | `gs://…-archive/<survey_id>/<platform>/<account_id>/<user_id>.ndjson.gz` | full encrypted history | nobody in production. Break-glass only: human IAM identity, logged, alerted |
 | **Expired** | gone | key/manifest destroyed, object deleted | nobody |
 
-Two clocks, both explicit:
+Three lifecycle anchors, and one signal that is deliberately **not** a trigger:
 
-- **User inactivity** (`F`, 180 d): drives *when data leaves CRDB* — the cost
-  and blast-radius mechanism, per user.
-- **Study lifecycle** (close + grace): drives *what must leave CRDB* on a
-  deadline — the compliance mechanism. At study close + 90 days grace, **the
-  study's conversations leave CRDB entirely**, no matter how recently any user
-  messaged. Only the thin records and responses the sponsor requires stay.
+| Anchor | What happens to the data |
+|---|---|
+| **Recruitment stops** | the survey is winding down. Quiet users (no inbound for `F`) go cold immediately; chatty stragglers go cold at `recruitment_stopped + G3` (default 90 d) — *regardless* of how much they message. |
+| **Survey closes** | every conversation in the study leaves CRDB at `closed + G1` (default 30 d), no matter how recently anyone messaged. Only the thin records, and what the disposition (below) keeps, survive. |
+| **Project/contract ends** | the authoritative retention deadline (VIR-150): disposition per contract — destroy, return-then-destroy, or archive — and by default deletion `N` days after project end when a contract is silent. |
+
+**Time-of-last-message is a sensor, never a deadline.** No deletion or
+archival date may ever be computed as `last_message + N`. A respondent who
+keeps messaging us must not extend their data's life — most persistent
+messaging is noise (and the cost plan already noted junk/attack `userid`s in
+`messages`), so an inactivity-anchored deadline would never arrive for a
+chatty study. What inactivity *is* for:
+
+1. **Per-user early exit** — a user quiet for `F` goes cold *sooner* than any
+   deadline. Inactivity can only ever accelerate departure, never defer it.
+2. **Survey death detection** — a survey with no inbound for `G4` (default
+   90 d) that was never explicitly closed is *flagged to ops to close it*.
+   Not all study surveys are closed; they probably should be. This is a
+   worklist and an alert, never an automatic trigger.
+
+🔴 **There is no explicit lifecycle state to anchor any of this to.**
+`chatroach.surveys` carries only `formid`, `form`, `shortcode`, `title`,
+`userid`, `created` — no recruiting/paused/closed state, and no per-study
+retention metadata. The plan needs a per-survey lifecycle
+(`recruiting → recruitment_stopped → closed`) settable from the dashboard,
+per-study **disposition** and deadline (below), and the inactivity report
+feeding the "close your dead surveys" worklist. Until then, project end dates
+live only in contracts.
+
+### Disposition per study (VIR-150)
+
+Contracts override our defaults, so each study needs a recorded disposition
+(set at study setup, revisited at project end):
+
+| Disposition | At the project-end deadline |
+|---|---|
+| **ARCHIVE** (default) | cold-encrypted copy kept to `R`, then the key and objects are destroyed |
+| **RETURN** | export one copy for the client through the restore flow, then hot rows and any cold copy are destroyed — nothing stays |
+| **DESTROY** | no cold copy is ever written for this study; hot rows deleted at deadline |
+| **KEEP** | the contract requires retention: documented exception, stays cold to `R` |
+
+The client-facing steps of a disposition (offer return-or-destroy where the
+contract gives the choice, export first if they want a copy, confirm **in
+writing** what was deleted and what remains in backups until which date) go
+through the same attestation table as erasures, so the two compliance
+streams share one audit trail. Copies under incident-hold are deleted last,
+on the same list.
 
 `messages` (raw transcripts, identifiers in free text) has the least long-term
 value and the most sensitivity; `responses` (structured answers) carries the
@@ -172,7 +218,9 @@ reports "complete" only at verification.
 to payments (policy: 7-year financial retention) are pseudonymized, not
 deleted — Art. 17(3)(b).
 
-### Phase A — the backlog, now (do not wait for any of the above)
+### Phase A — the two backlogs, now (do not wait for any of the above)
+
+**A1 — Meta GDPR deletion requests.**
 
 1. Enumerate every pending Meta deletion request (App Dashboard + email).
    Record received-dates; several SLAs are already open.
@@ -186,9 +234,24 @@ deleted — Art. 17(3)(b).
    accumulating unactioned, even if it initially auto-replies "processing"
    and files them.
 
+**A2 — finished projects whose contracts required deletion (VIR-150).**
+For every finished project on the contract list: client, contract, deletion
+clause (or "none"), project end date, and everywhere its data lives
+(`states`, `responses`, `messages`, bails and bail events, exports, vlab,
+Loki, backups, local copies) → where the contract offers a choice, ask the
+client return-or-destroy → export a copy first if the client wants one →
+delete → confirm in writing what was deleted, when, and what remains in
+backups until which date → decide the standing default
+(`project_end + N` unless the contract says otherwise) so the backlog never
+rebuilds. A2's per-project list is the seed of the per-study disposition
+metadata; incident-hold copies are deleted last, on the same list.
+
+Both backlogs run the same manual runbook and file into the same attestation
+table. Neither waits for automation.
+
 Erasure requires **no cold storage to exist**. While everything is still hot,
-erasure is pure deletion. This phase is unblocked and
-costs a day.
+erasure is pure deletion. A1 costs a day; A2 is a project of weeks and its
+step 1 ("Make the list") starts today.
 
 ## Cold access paths — planned now, simple on purpose
 
@@ -211,9 +274,11 @@ Compromise of one production pod / `chatroach` login / `root`:
 
 - **Today:** every conversation of every participant since the beginning,
   unbounded — full transcripts with PSIDs/phone numbers, all studies.
-- **After:** active studies + the `F`-window conversations of recent
-  participants + suppression flags. Everything older: ciphertext in a bucket
-  the cluster cannot decrypt.
+- **After:** conversations of in-flight studies only, each bounded by explicit
+  lifecycle deadlines (`recruitment_stopped + G3`, `closed + G1`) and per-user
+  `F` early exits + suppression flags. Everything older: ciphertext in a
+  bucket the cluster cannot decrypt — and for DESTROY-disposition studies
+  under expired contracts, gone entirely.
 
 The remainder of the security TODO list is unchanged by this doc and stays
 with [`cockroach-secure-mode.md`](./cockroach-secure-mode.md) Phase D
@@ -227,10 +292,12 @@ read or KMS decrypt**, so nothing is quiet for four months again.
 
 | # | Work | Depends on |
 |---|---|---|
-| **A** | Meta backlog runbook + callback URL + attestation table | nothing — urgent |
+| **A1** | Meta backlog runbook + callback URL + attestation table | nothing — urgent |
+| **A2** | VIR-150 finished-project list: contract clauses, client choices, deletes, written confirmations, standing default `project_end + N` | nothing — urgent; same runbook as A1 |
 | **B** | `ERASE` event + eraser job + repeat-until-quiet + verification/alerts | event envelope (exists); works entirely on hot data |
-| **C** | Fresh-start horizon: archival job (encrypt → object → verify object → delete rows → generate thin record), `F` config per study, `FORGOTTEN` machine state, replay regression tests (identity-complete: platform, account_id, user_id — the `platform-guess-expiry` class of bug is the one to test for) | B (same delete machinery), Tier 2 snapshot checkpointing (`cockroachdb-cost-reduction-plan.md`) |
-| **D** | Study-close sweep + manifest + restore flow + lifecycle backstop | C |
+| **B½** | Survey lifecycle + disposition: explicit `recruiting → recruitment_stopped → closed` fields on `chatroach.surveys` (migration + dashboard), per-study disposition/deadline metadata (seeded by A2's list), dead-survey inactivity worklist | B (A2 seeds the data) |
+| **C** | Fresh-start triggers: archival job (encrypt → object → verify object → delete rows → generate thin record), per-user `F` exit + `recruitment_stopped + G3` and `closed + G1` sweeps, `FORGOTTEN` machine state, replay regression tests (identity-complete: platform, account_id, user_id — the `platform-guess-expiry` class of bug is the one to test for) | B, B½, Tier 2 snapshot checkpointing (`cockroachdb-cost-reduction-plan.md`) |
+| **D** | Project-end dispositions executed (RETURN/DESTROY per contract) + manifest + restore flow + lifecycle backstop | C |
 | **E** | Fold into the cost plan's Tier 4: re-measure `messages`, re-provision smaller PVCs **before 2027-09-22** (commitment end) | C+D |
 
 Notes for implementation:
@@ -251,19 +318,26 @@ Notes for implementation:
 
 1. **`F` = 180 days?** Long enough for realistic follow-up windows; shorter is
    cheaper and safer, longer serves slow studies. Per-study override exists
-   either way.
+   either way. Same question for the lifecycle graces (`G1` = 30 d,
+   `G3` = 90 d) and the survey-death sensor window (`G4` = 90 d).
 2. **Transcripts vs responses at study close:**
    default both cold, or keep pseudonymized responses hot for analytics?
    Needs the actual IRB terms per study — nothing else gates Phase C/D shape.
-3. **Restore logistics:** who is the restore operator (Nandan, or a delegated
+3. **The standing default `project_end + N` (VIR-150 step 6):** `N` = 90 days?
+   Smaller than the study-close grace total, since a project is fully over.
+4. **Restore logistics:** who is the restore operator (Nandan, or a delegated
    study team member with their own IAM identity — never a production
    service account)?
-4. **Loki audit:** confirm whether message payload fields reach container
+5. **Loki audit:** confirm whether message payload fields reach container
    logs; if yes, log hygiene is a prerequisite for the 30-day erasure SLA.
-5. **Do Meta's pending requests name Messenger users only, or also
-   WhatsApp-account users?** Determines whether the Phase A runbook can lean
+6. **Do Meta's pending requests name Messenger users only, or also
+   WhatsApp-account users?** Determines whether the Phase A1 runbook can lean
    on page-scoped identity alone.
-6. The security program tracker (`../security/PROGRESS.md`) predates both the
+7. **Which projects are "finished"?** A2's list needs project end dates, which
+   live in contracts, not in the platform. Decide where the authoritative
+   per-study disposition/deadline lives until the B½ fields exist (the
+   accounting POs, or a stopgap table maintained by hand).
+8. The security program tracker (`../security/PROGRESS.md`) predates both the
    incident and the secure-mode work; erasing, retention, and the incident all
    belong in it. That update likely goes in the security repo itself.
 
@@ -273,4 +347,5 @@ Notes for implementation:
 - [`cockroach-secure-mode.md`](./cockroach-secure-mode.md) — auth/TLS/least-privilege landed; Phase D remains
 - [`platform-guess-expiry.md`](./platform-guess-expiry.md) — why every “user forgotten” path must be explicit
 - `../security/policies/03-data-classification-policy.md` — retention schedule and the 30-day erasure SLA
+- VIR-150 (Linear, private) — the finished-project contract-deletion backlog this plan discharges and prevents from recurring
 - `documentation/incidents/2026-12-04-dingconnect-key-leak.md` (scrub branch) — the incident shaping the assumptions here
