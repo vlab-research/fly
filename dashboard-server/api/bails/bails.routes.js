@@ -13,6 +13,7 @@ router
   .get('/:bailId', controller.getBail)
   .put('/:bailId', controller.updateBail)
   .delete('/:bailId', controller.deleteBail)
-  .get('/:bailId/events', controller.getBailEvents);
+  .get('/:bailId/events', controller.getBailEvents)
+  .get('/:bailId/events/:eventId/attempts', controller.getBailAttempts);
 
 module.exports = router;

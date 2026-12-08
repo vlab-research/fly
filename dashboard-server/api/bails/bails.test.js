@@ -163,6 +163,22 @@ describe('Bails API', () => {
     });
   });
 
+  describe('GET /users/:userId/bails/:bailId/events/:eventId/attempts', () => {
+    const path = id => `/api/v1/users/${id}/bails/some-bail/events/some-event/attempts`;
+
+    it('returns 401 without authentication', async () => {
+      await request(app).get(path(userId)).expect(401);
+    });
+
+    it('returns 403 for user that is not the authenticated user', async () => {
+      await request(app)
+        .get(path(anotherUserId))
+        .set('Authorization', `Bearer ${authToken}`)
+        .set('Accept', 'application/json')
+        .expect(403);
+    });
+  });
+
   describe('GET /users/:userId/bail-events', () => {
     it('returns 401 without authentication', async () => {
       await request(app)
@@ -284,5 +300,54 @@ describe('Bails: the Exodus request', () => {
 
     expect(res.statusCode).to.equal(400);
     expect(res.body.error.message).to.equal(message);
+  });
+});
+
+describe('Bails: attempts of a run', () => {
+  const rows = { attempts: [{ userid: 'u1', pageid: 'p1', attempted_at: null, error: null }] };
+
+  async function attempts(query, reply = { status: 200, body: rows }) {
+    const { controller, sent } = loadBails(reply);
+    const res = fakeRes();
+    await controller.getBailAttempts({
+      vlabUser: { id: 'user-1' },
+      params: { bailId: 'b1', eventId: 'e1' },
+      query,
+    }, res);
+    return { res, sent };
+  }
+
+  it('asks Exodus for the run under the caller\'s own user id', async () => {
+    const { res, sent } = await attempts({ status: 'failed', limit: '50', offset: '100' });
+
+    expect(res.statusCode).to.equal(200);
+    expect(res.body).to.eql(rows);
+    expect(sent[0].method).to.equal('GET');
+    expect(sent[0].url).to.match(
+      /\/users\/user-1\/bails\/b1\/events\/e1\/attempts\?status=failed&limit=50&offset=100$/,
+    );
+  });
+
+  it('sends no query string when none was given', async () => {
+    const { sent } = await attempts({});
+    expect(sent[0].url).to.match(/\/events\/e1\/attempts$/);
+  });
+
+  it('refuses an unknown status before calling Exodus', async () => {
+    const { res, sent } = await attempts({ status: 'all' });
+    expect(res.statusCode).to.equal(400);
+    expect(sent).to.have.lengthOf(0);
+  });
+
+  it('refuses a non-numeric limit before calling Exodus', async () => {
+    const { res, sent } = await attempts({ limit: 'x' });
+    expect(res.statusCode).to.equal(400);
+    expect(sent).to.have.lengthOf(0);
+  });
+
+  it('relays Exodus\'s not found', async () => {
+    const { res } = await attempts({}, { status: 404, body: { message: 'Event not found' } });
+    expect(res.statusCode).to.equal(404);
+    expect(res.body.error.message).to.equal('Event not found');
   });
 });

@@ -68,6 +68,19 @@ async function getBailEvents(userId, bailId) {
   return exodusRequest('GET', `/users/${userId}/bails/${bailId}/events`);
 }
 
+// Per-person results of one run. `query` may carry status, limit and offset.
+async function getBailAttempts(userId, bailId, eventId, query = {}) {
+  const params = new URLSearchParams();
+  Object.entries(query).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') params.set(k, v);
+  });
+  const qs = params.toString();
+  return exodusRequest(
+    'GET',
+    `/users/${userId}/bails/${bailId}/events/${eventId}/attempts${qs ? `?${qs}` : ''}`,
+  );
+}
+
 // Get all bail events for a user
 async function getUserEvents(userId, limit = 100) {
   return exodusRequest('GET', `/users/${userId}/bail-events?limit=${limit}`);
@@ -81,5 +94,6 @@ module.exports = {
   deleteBail,
   previewBail,
   getBailEvents,
+  getBailAttempts,
   getUserEvents,
 };

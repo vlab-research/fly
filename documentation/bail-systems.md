@@ -57,7 +57,7 @@ A **Preview** button performs a dry-run query showing how many users currently m
 
 ### Event History
 
-Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, and error details if any. A run that has not finished shows as `running` or `interrupted` with how many of its targets were sent to (see "Run status and counts").
+Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, status, failed and not-reached counts, and error details if any. The detail page reads the sent and failed lists (with errors) from the attempts endpoint; the bail list shows "interrupted, X of N" or "running, X of N" for a run that has not finished. Events without a `status` (older runs, or an exodus without attempt recording) fall back to `execution_results.user_ids`.
 
 ---
 
@@ -845,8 +845,8 @@ All bail endpoints are scoped under `/users/:userId/bails`. The `/api/v1` prefix
 | Update | PUT | `/users/:userId/bails/:id` | BailForm.js | handlers.go:UpdateBail |
 | Delete | DELETE | `/users/:userId/bails/:id` | BailSystems.js | handlers.go:DeleteBail |
 | Bail Events | GET | `/users/:userId/bails/:id/events` | BailEvents.js | handlers.go:GetBailEvents |
+| Bail Event Attempts | GET | `/users/:userId/bails/:id/events/:eventId/attempts?status=sent\|failed&limit&offset` | BailEventDetail.js, MCP `list_bail_events` | runs.go:GetRunAttempts |
 | User Events | GET | `/users/:userId/bail-events` | - | handlers.go:GetUserEvents |
-| Run Attempts | GET | `/users/:userId/bails/:id/events/:eventId/attempts` | BailEventDetail.js | runs.go:GetRunAttempts |
 | Preview | POST | `/users/:userId/bails/preview` | BailForm.js | handlers.go:PreviewBail |
 
 ### List Bails

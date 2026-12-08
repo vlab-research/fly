@@ -78,6 +78,22 @@ const BAIL_EVENT = {
   execution_results: { user_ids: ['p1', 'p2', 'p3'] },
 };
 
+const BAIL_EVENT_RUN = {
+  id: 'e2',
+  bail_id: 'b1',
+  bail_name: 'Stuck 4 weeks',
+  event_type: 'execution',
+  timestamp: '2026-01-03T00:00:00Z',
+  finished_at: null,
+  status: 'interrupted',
+  users_matched: 3,
+  users_targeted: 3,
+  users_sent: 1,
+  users_failed: 1,
+  users_not_reached: 1,
+  users_bailed: 1,
+};
+
 const seen = [];
 
 const fakeService = {
@@ -214,11 +230,17 @@ const fakeService = {
   },
   async bailEvents(user, bailId) {
     seen.push({ name: 'bailEvents', args: user, bailId });
-    return { events: [BAIL_EVENT] };
+    return { events: [BAIL_EVENT, BAIL_EVENT_RUN] };
+  },
+  async bailAttempts(user, bailId, eventId, query) {
+    seen.push({ name: 'bailAttempts', args: user, bailId, eventId, query });
+    return query.status === 'sent'
+      ? [{ userid: 'p1', pageid: 'pg1', attempted_at: null, error: null }]
+      : [{ userid: 'p9', pageid: 'pg1', attempted_at: '2026-01-02T00:00:00Z', error: 'refused' }];
   },
   async userBailEvents(user, limit) {
     seen.push({ name: 'userBailEvents', args: user, limit });
-    return { events: [BAIL_EVENT] };
+    return { events: [BAIL_EVENT, BAIL_EVENT_RUN] };
   },
 
   // accounts
@@ -715,6 +737,19 @@ describe('mcp transport: bails and accounts', () => {
     const [event] = payload(out).items;
     expect(event).to.not.have.property('definition_snapshot');
     expect(event.bailed_user_ids).to.eql(['p1', 'p2', 'p3']);
+
+    await client.close();
+  });
+
+  it('reads sent and failed samples from the attempts of a run with a status', async () => {
+    const client = await connect();
+    const out = await client.callTool({ name: 'list_bail_events', arguments: { limit: 10 } });
+
+    const event = payload(out).items[1];
+    expect(event.status).to.equal('interrupted');
+    expect(event.users_not_reached).to.equal(1);
+    expect(event.bailed_user_ids).to.eql(['p1']);
+    expect(event.failed).to.eql([{ userid: 'p9', pageid: 'pg1', error: 'refused' }]);
 
     await client.close();
   });

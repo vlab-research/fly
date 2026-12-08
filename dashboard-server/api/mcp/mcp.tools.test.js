@@ -11,7 +11,7 @@
 const { expect } = require('chai');
 const proxyquire = require('proxyquire');
 
-const { NO_TYPEFORM_CREDENTIAL } = require('./mcp.core');
+const { NO_TYPEFORM_CREDENTIAL, BAIL_EVENT_USER_SAMPLE } = require('./mcp.core');
 
 const CONTEXT = { email: 'researcher@example.org' };
 
@@ -26,14 +26,14 @@ function makeService(overrides = {}) {
   const calls = [];
   // `args2` is the second positional argument, for the service functions that
   // take (resolvedSurvey, ...) rather than one options object.
-  const record = name => async (args, args2, args3) => {
+  const record = name => async (args, args2, args3, args4) => {
     const call = { name, args, args2 };
     // Only the bail update takes three positional arguments; recording it
     // conditionally keeps every existing `eql` on a two-argument call valid.
     if (args3 !== undefined) call.args3 = args3;
     calls.push(call);
     const impl = overrides[name];
-    return typeof impl === 'function' ? impl(args, args2, args3) : impl;
+    return typeof impl === 'function' ? impl(args, args2, args3, args4) : impl;
   };
 
   const service = {
@@ -69,6 +69,7 @@ function makeService(overrides = {}) {
     deleteBail: record('deleteBail'),
     previewBail: record('previewBail'),
     bailEvents: record('bailEvents'),
+    bailAttempts: record('bailAttempts'),
     userBailEvents: record('userBailEvents'),
     // accounts
     listMessagingAccounts: record('listMessagingAccounts'),
@@ -1133,6 +1134,86 @@ describe('mcp.tools: list_bail_events', () => {
     expect(body.count).to.equal(4);
     expect(body.truncated).to.equal(true);
     expect(body.items[0]).to.not.have.property('definition_snapshot');
+  });
+
+  describe('for events that record attempts', () => {
+    const run = (id, extra) => ({ ...events(1)[0], id, execution_results: null, ...extra });
+    // The call recorder keeps three positional arguments; the query is fourth.
+    const asked = [];
+    const reply = (user, bailId, eventId, query) => {
+      asked.push([eventId, query.status, query.limit]);
+      return query.status === 'sent'
+        ? [{ userid: 'u1', pageid: 'p', attempted_at: null, error: null }]
+        : [{ userid: 'u2', pageid: 'p', attempted_at: 't', error: 'refused' }];
+    };
+
+    it('takes the sent and failed samples from the attempts endpoint', async () => {
+      const { runTool } = loadTools({
+        bailEvents: async () => ({
+          events: [run('e9', { status: 'finished', users_sent: 1, users_failed: 1, users_not_reached: 0 })],
+        }),
+        bailAttempts: reply,
+      });
+      const body = payloadOf(await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT));
+
+      expect(asked).to.eql([
+        ['e9', 'sent', BAIL_EVENT_USER_SAMPLE], ['e9', 'failed', BAIL_EVENT_USER_SAMPLE],
+      ]);
+      expect(body.items[0].bailed_user_ids).to.eql(['u1']);
+      expect(body.items[0].failed).to.eql([{ userid: 'u2', pageid: 'p', error: 'refused' }]);
+    });
+
+    it('skips lookups that would be empty', async () => {
+      const { runTool, calls } = loadTools({
+        bailEvents: async () => ({
+          events: [run('e9', { status: 'finished', users_sent: 0, users_failed: 0, users_not_reached: 0 })],
+        }),
+      });
+      await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT);
+      expect(calls.filter(c => c.name === 'bailAttempts')).to.have.lengthOf(0);
+    });
+
+    it('leaves events without a status on execution_results, with no lookup', async () => {
+      const { runTool, calls } = loadTools({ bailEvents: async () => ({ events: events(2) }) });
+      const body = payloadOf(await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT));
+
+      expect(calls.filter(c => c.name === 'bailAttempts')).to.have.lengthOf(0);
+      expect(body.items[0].bailed_user_ids).to.eql(['u1']);
+    });
+
+    it('degrades one event, not the list, when its lookup fails with a 5xx', async () => {
+      const { runTool } = loadTools({
+        bailEvents: async () => ({
+          events: [
+            run('e8', { status: 'finished', users_sent: 7, users_failed: 0 }),
+            run('e9', { status: 'finished', users_sent: 1, users_failed: 0 }),
+          ],
+        }),
+        bailAttempts: async (user, bailId, eventId) => {
+          if (eventId === 'e8') throw Object.assign(new Error('exodus 503'), { status: 503 });
+          return [{ userid: 'u1', pageid: 'p', attempted_at: null, error: null }];
+        },
+      });
+      const out = await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT);
+      const [bad, good] = payloadOf(out).items;
+
+      expect(bad.attempts_error).to.equal('exodus 503');
+      expect(bad.bailed_user_id_count).to.equal(7);
+      expect(good.attempts_error).to.equal(null);
+      expect(good.bailed_user_ids).to.eql(['u1']);
+    });
+
+    it('falls back to the event when the lookup is refused', async () => {
+      const failure = Object.assign(new Error('nope'), { expected: true });
+      const { runTool } = loadTools({
+        bailEvents: async () => ({
+          events: [run('e9', { status: 'finished', users_sent: 1, users_failed: 0, execution_results: { user_ids: ['old'] } })],
+        }),
+        bailAttempts: async () => { throw failure; },
+      });
+      const body = payloadOf(await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT));
+      expect(body.items[0].bailed_user_ids).to.eql(['old']);
+    });
   });
 
   it('defaults the limit when none is given', async () => {
