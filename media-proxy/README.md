@@ -161,6 +161,7 @@ Nothing is set imperatively.
 | `MEDIA_BUCKET` | `media` | Separate bucket from `exports` — different blast radius. |
 | `MEDIA_PREFIX` | `a/` | Must match the URL prefix and dashboard-server's `storageKeyFor`. |
 | `PORT` | `8080` | |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 
 Missing required values fail loudly at startup rather than on the first request: a
 proxy that boots healthy with the wrong bucket would 404 every asset while looking
@@ -236,6 +237,23 @@ remove the only thing still able to serve.
 
 Storage capacity has its own alerts and runbooks — `documentation/alerting.md`
 §10. The `media` bucket has no lifecycle rule and only grows.
+
+## Logging
+
+One JSON object per line on stdout through the shared
+`github.com/vlab-research/fly/logging` module (`logging.Init("media-proxy", LOG_LEVEL)`;
+standard in `planning/logging-normalization.md` §3). It replaced zap
+(`planning/logging-normalization.md` §7 decision 8). Misses and successful reads
+write nothing, so the service is silent in normal operation.
+
+| `msg` | Level | Fields | Meaning |
+|---|---|---|---|
+| `media-proxy listening` | info | `port`, `bucket`, `prefix` | startup |
+| `storage read failed` | error | `key`, `err` | the storage backend failed; the client got 502. Alert on this, not on 404s |
+| `truncated media response` | warn | `key`, `err` | the body copy failed after headers were sent |
+| `configuration error`, `could not reach object storage`, `server stopped` | error | `err` | fatal; the process exits 1 |
+
+`key` is the object key (`a/<uuid>`), an id and not content.
 
 ## Known gaps
 

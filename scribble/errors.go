@@ -2,11 +2,12 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgconn"
+	"github.com/vlab-research/fly/logging"
 )
 
 var (
@@ -47,7 +48,7 @@ func getHandlers(cfg *Config) []Handler {
 		n = strings.TrimSpace(n)
 		handler, ok := lookup[n]
 		if !ok {
-			log.Fatalf("Scribble could not find handler named: %v", n)
+			logging.Fatal("unknown error handler", slog.String("handler", n))
 		}
 		handlers = append(handlers, handler)
 	}
@@ -56,8 +57,8 @@ func getHandlers(cfg *Config) []Handler {
 
 func tryHandlers(err error, handlers []Handler) error {
 	for _, h := range handlers {
-		if handled, msg := h(err); handled {
-			log.Print(msg)
+		if handled, _ := h(err); handled {
+			slog.Warn("write error handled", logging.Err(err))
 			return nil
 		}
 	}

@@ -10,6 +10,7 @@ require (
 	github.com/jackc/pgconn v1.14.3
 	github.com/jackc/pgx/v4 v4.18.2
 	github.com/stretchr/testify v1.8.2
+	github.com/vlab-research/fly/logging v0.1.0
 	github.com/vlab-research/spine v0.1.0
 	github.com/vlab-research/trans v0.0.12
 )

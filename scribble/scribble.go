@@ -2,13 +2,15 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
+	"os"
 	"net"
 	"net/url"
 	"time"
 
 	"github.com/caarlos0/env/v6"
 	"github.com/jackc/pgx/v4/pgxpool"
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/spine"
 )
 
@@ -32,17 +34,17 @@ type Config struct {
 
 func monitor(errs <-chan error) {
 	e := <-errs
-	log.Fatalf("Scribble failed with error: %v", e)
+	logging.Fatal("scribble failed", logging.Err(e))
 }
 
 func checkError(err error) {
 	// TODO: add acceptable errors?
-	log.Fatalf("Scribble failed with error: %v", err)
+	logging.Fatal("scribble failed", logging.Err(err))
 }
 
 func handle(err error) {
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal("scribble failed", logging.Err(err))
 	}
 }
 
@@ -87,7 +89,7 @@ func getMarshaller(cfg *Config, pool *pgxpool.Pool) Scribbler {
 
 	fn, ok := marshallers[name]
 	if !ok {
-		log.Fatalf("Scribble couldnt find a marshaller for destination %v", name)
+		logging.Fatal("no marshaller for destination", slog.String("destination", name))
 	}
 	return fn(pool)
 }
@@ -97,13 +99,16 @@ func getConfig() Config {
 	err := env.Parse(&cfg)
 	handle(err)
 	if cfg.Handlers != "" && cfg.ChunkSize != 1 {
-		log.Fatalf("Scribble can only pass on errors with a chunk size of 1. Passed chunk size: %v",
-			cfg.ChunkSize)
+		logging.Fatal("error handlers need a chunk size of 1", slog.Int("chunk_size", cfg.ChunkSize))
 	}
 	return cfg
 }
 
 func main() {
+	if err := logging.Init("scribble", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("scribble cannot start", logging.Err(err))
+	}
+
 	cfg := getConfig()
 
 	pool := getPool(&cfg)
@@ -118,7 +123,7 @@ func main() {
 	// Write forever
 	// getwriter takes the struct, not marshalwriteable
 	writer := GetWriter(getMarshaller(&cfg, pool), &cfg)
-	log.Printf("Scribble %s ready — consuming topic %s\n", cfg.Destination, cfg.Topic)
+	slog.Info("scribble ready", slog.String("destination", cfg.Destination), slog.String("topic", cfg.Topic))
 	for {
 		c.SideEffect(writer.Write, checkError, errs)
 	}

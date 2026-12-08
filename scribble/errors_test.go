@@ -1,10 +1,13 @@
 package main
 
 import (
-	"testing"
+	"encoding/json"
 	"errors"
+	"testing"
 
+	"github.com/jackc/pgconn"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandleErrorsCatchesEverything(t *testing.T) {
@@ -112,4 +115,19 @@ func TestGetHandlers(t *testing.T) {
 
 	res = getHandlers(&Config{Handlers: " foreignkey "})
 	assert.Equal(t, 1, len(res))
+}
+
+func TestTryHandlersLogsHandledErrorAsJSON(t *testing.T) {
+	buf := captureLog(t)
+
+	err := tryHandlers(&pgconn.PgError{Code: "23503", Message: "fk violated"}, []Handler{ForeignKeyHandler})
+	require.NoError(t, err)
+
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &line), buf.String())
+	assert.Equal(t, "warn", line["level"])
+	assert.Equal(t, "scribble", line["service"])
+	assert.Equal(t, "write error handled", line["msg"])
+	assert.Contains(t, line["err"], "fk violated")
+	assert.NotEmpty(t, line["ts"])
 }

@@ -304,25 +304,25 @@ export async function startStack(): Promise<Stack> {
       .withNetwork(network)
       .withNetworkAliases('scribble-states')
       .withEnvironment(scribbleStatesEnv)
-      .withWaitStrategy(Wait.forLogMessage(/Scribble states ready/))
+      .withWaitStrategy(Wait.forLogMessage(/"msg":"scribble ready".*"destination":"states"/))
       .start(),
     new GenericContainer(scribbleImageName)
       .withNetwork(network)
       .withNetworkAliases('scribble-responses')
       .withEnvironment(scribbleResponsesEnv)
-      .withWaitStrategy(Wait.forLogMessage(/Scribble responses ready/))
+      .withWaitStrategy(Wait.forLogMessage(/"msg":"scribble ready".*"destination":"responses"/))
       .start(),
     new GenericContainer(scribbleImageName)
       .withNetwork(network)
       .withNetworkAliases('scribble-messages')
       .withEnvironment(scribbleMessagesEnv)
-      .withWaitStrategy(Wait.forLogMessage(/Scribble messages ready/))
+      .withWaitStrategy(Wait.forLogMessage(/"msg":"scribble ready".*"destination":"messages"/))
       .start(),
     new GenericContainer(scribbleImageName)
       .withNetwork(network)
       .withNetworkAliases('scribble-chat-log')
       .withEnvironment(scribbleChatlLogEnv)
-      .withWaitStrategy(Wait.forLogMessage(/Scribble chat-log ready/))
+      .withWaitStrategy(Wait.forLogMessage(/"msg":"scribble ready".*"destination":"chat-log"/))
       .start(),
   ]);
 

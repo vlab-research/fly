@@ -2,14 +2,20 @@ package main
 
 import (
 	"fmt"
-	"github.com/labstack/echo/v4"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+
+	"github.com/labstack/echo/v4"
+	"github.com/vlab-research/fly/logging"
 )
 
 func main() {
+	if err := logging.Init("linksniffer", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("linksniffer cannot start", logging.Err(err))
+	}
+
 	botserverUrl := os.Getenv("BOTSERVER_URL")
 
 	client := &http.Client{}
@@ -17,10 +23,13 @@ func main() {
 	server := &Server{eventer}
 
 	e := echo.New()
+	e.HideBanner = true
+	e.HidePort = true
 	e.GET("/", server.forward)
 	e.GET("/health", server.health)
 
-	e.Logger.Fatal(e.Start(":1323"))
+	slog.Info("linksniffer listening", slog.String("addr", ":1323"))
+	logging.Fatal("linksniffer stopped", logging.Err(e.Start(":1323")))
 }
 
 type Server struct {
@@ -135,12 +144,12 @@ func (s *Server) forward(c echo.Context) error {
 	if platformInvalid {
 		// Refuse. See resolvePlatform: replybot cannot emit this, so it is a
 		// hand-authored or tampered URL and must fail where a tester will see it.
-		log.Printf("[LINKSNIFFER_PLATFORM_INVALID] id=%s account=%s platform=%q -- not a known platform, refusing to forward", id, resolvedAccountID, platformParam)
+		slog.Warn("unknown platform, refusing to forward", clickAttrs("LINKSNIFFER_PLATFORM_INVALID", id, resolvedAccountID, slog.String("platform_param", platformParam))...)
 		e := fmt.Errorf("unknown platform %q -- must be one of messenger, whatsapp, or omitted", platformParam)
 		return echo.NewHTTPError(http.StatusBadRequest, e)
 	}
 	if platformAssumed {
-		log.Printf("[LINKSNIFFER_PLATFORM_ASSUMED] id=%s account=%s", id, resolvedAccountID)
+		slog.Warn("platform assumed", clickAttrs("LINKSNIFFER_PLATFORM_ASSUMED", id, resolvedAccountID, slog.String("platform", platform))...)
 	}
 
 	// Build the redirect URL
@@ -150,7 +159,7 @@ func (s *Server) forward(c echo.Context) error {
 	if err != nil {
 		// This said "Error sending event" before, which pointed debugging at the
 		// wrong subsystem entirely -- nothing has been sent at this point.
-		log.Printf("[LINKSNIFFER_BAD_URL] id=%s could not be unescaped: %v", id, err)
+		slog.Warn("destination could not be unescaped", clickAttrs("LINKSNIFFER_BAD_URL", id, resolvedAccountID, logging.Err(err))...)
 		e := fmt.Errorf("URL could not be unescaped: %v", u)
 		return echo.NewHTTPError(http.StatusBadRequest, e)
 	}
@@ -159,8 +168,22 @@ func (s *Server) forward(c echo.Context) error {
 	// Tracking is best-effort; the redirect is the product.
 	err = s.Eventer.Send(id, resolvedAccountID, platform, u)
 	if err != nil {
-		log.Printf("[LINKSNIFFER_EVENT_FAILED] id=%s account=%s error=%v", id, resolvedAccountID, err)
+		slog.Error("click event not delivered", clickAttrs("LINKSNIFFER_EVENT_FAILED", id, resolvedAccountID, slog.String("platform", platform), logging.Err(err))...)
 	}
 
 	return c.Redirect(http.StatusFound, u)
+}
+
+// clickAttrs identifies a tagged click line by its tag and conversation ids.
+// The destination URL is content, not identity, and is never logged.
+func clickAttrs(tag, userID, accountID string, extra ...slog.Attr) []any {
+	attrs := []any{
+		slog.String("tag", tag),
+		slog.String("user_id", userID),
+		slog.String("account_id", accountID),
+	}
+	for _, a := range extra {
+		attrs = append(attrs, a)
+	}
+	return attrs
 }

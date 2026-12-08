@@ -1485,8 +1485,10 @@ The operational consequence: **an empty event history does not mean the bail has
 ```
 kubectl logs -n <ns> --since=1h --prefix \
   -l app.kubernetes.io/name=exodus,app.kubernetes.io/component=executor \
-  | grep -i "bail\|timing check failed"
+  | grep "bail execution failed"
 ```
+
+Each line is JSON with `bail_id`, `bail_name` and `err` (the timing error text, e.g. `timing check failed: ...`). In Loki: `{container="exodus"} | json | msg="bail execution failed"`. Per-bail "not ready" traces are `debug`; set `LOG_LEVEL=debug` on the executor to see them. At `info` the executor writes one `bail tick` summary per run (`bails_seen`, `ready`, `users_bailed`, `errors`).
 
 The CronJob is `<release>-exodus-executor`; its pods carry the `component: executor` label above. Because it runs every minute, completed pods are pruned quickly — read the logs soon after the tick you care about.
 
