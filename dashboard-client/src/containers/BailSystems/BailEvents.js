@@ -4,8 +4,13 @@ import { Table, Layout, Tag, Button, Card, message } from 'antd';
 import { ArrowLeftOutlined } from '@ant-design/icons';
 import api from '../../services/api';
 import { Loading } from '../../components/UI';
+import { STATUS_COLORS, countOrDash } from './bailRun';
 
 const { Content } = Layout;
+
+const renderStatus = status => (status
+  ? <Tag color={STATUS_COLORS[status] || 'default'}>{status}</Tag>
+  : '-');
 
 const BailEvents = () => {
   const { bailId } = useParams();
@@ -78,6 +83,24 @@ const BailEvents = () => {
       title: 'Users Bailed',
       dataIndex: 'users_bailed',
       key: 'users_bailed',
+    },
+    {
+      title: 'Status',
+      dataIndex: 'status',
+      key: 'status',
+      render: renderStatus,
+    },
+    {
+      title: 'Failed',
+      dataIndex: 'users_failed',
+      key: 'users_failed',
+      render: countOrDash,
+    },
+    {
+      title: 'Not Reached',
+      dataIndex: 'users_not_reached',
+      key: 'users_not_reached',
+      render: countOrDash,
     },
     {
       title: 'Error',

@@ -132,6 +132,28 @@ exports.getBailEvents = async (req, res) => {
   }
 };
 
+// Per-person results of one run, from Exodus
+exports.getBailAttempts = async (req, res) => {
+  try {
+    const { status, limit, offset } = req.query;
+
+    if (status !== undefined && status !== 'sent' && status !== 'failed') {
+      return res.status(400).json({ error: { message: 'status must be sent or failed' } });
+    }
+
+    if ([limit, offset].some(v => v !== undefined && !/^\d+$/.test(v))) {
+      return res.status(400).json({ error: { message: 'limit and offset must be numbers' } });
+    }
+
+    const { bailId, eventId } = req.params;
+    res.status(200).json(
+      await service.bailAttempts(req.vlabUser, bailId, eventId, { status, limit, offset }),
+    );
+  } catch (err) {
+    handle(err, res);
+  }
+};
+
 // Get all bail events for a user
 exports.getUserEvents = async (req, res) => {
   try {

@@ -119,6 +119,8 @@ const {
   shapeBail,
   shapeBailSummary,
   shapeBailEvents,
+  hasAttempts,
+  BAIL_EVENT_USER_SAMPLE,
   shapeBailPreview,
   redactCredential,
   shapeTypeformForms,
@@ -148,6 +150,38 @@ async function withVlabUser(email, fn) {
   return fn(await service.resolveVlabUser({ email }));
 }
 
+/*
+ * The sent and failed samples of every event that records attempts, keyed by
+ * event id, fetched a few events at a time. An event whose lookup fails is
+ * left out, and the shaper falls back to what the event itself carries.
+ */
+async function fetchAttempts(user, events) {
+  const wanted = events.filter(hasAttempts);
+  const byId = {};
+  const sample = { limit: BAIL_EVENT_USER_SAMPLE };
+
+  const one = async event => {
+    try {
+      const [sent, failed] = await Promise.all([
+        event.users_sent > 0
+          ? service.bailAttempts(user, event.bail_id, event.id, { ...sample, status: 'sent' })
+          : [],
+        event.users_failed > 0
+          ? service.bailAttempts(user, event.bail_id, event.id, { ...sample, status: 'failed' })
+          : [],
+      ]);
+      byId[event.id] = { sent, failed };
+    } catch (err) {
+      if (!err || !err.expected) throw err;
+    }
+  };
+
+  for (let i = 0; i < wanted.length; i += ATTEMPT_FETCH_CONCURRENCY) {
+    await Promise.all(wanted.slice(i, i + ATTEMPT_FETCH_CONCURRENCY).map(one));
+  }
+  return byId;
+}
+
 // Everything a tool says about a survey it just wrote. `version` is computed
 // rather than stored, so it is recomputed from the full list every time.
 function describeSurvey(survey, allRows) {
@@ -165,6 +199,8 @@ function describeSurvey(survey, allRows) {
     version: sameForm.length,
   };
 }
+
+const ATTEMPT_FETCH_CONCURRENCY = 10;
 
 const TOOL_HANDLERS = {
   async list_surveys(args, { email }) {
@@ -528,7 +564,10 @@ const TOOL_HANDLERS = {
         ? await service.bailEvents(user, args.bail_id)
         : await service.userBailEvents(user, limit);
 
-      return toolResult(shapeBailEvents(result && result.events, limit));
+      const events = (result && result.events) || [];
+      const attemptsById = await fetchAttempts(user, events.slice(0, limit));
+
+      return toolResult(shapeBailEvents(events, limit, attemptsById));
     });
   },
 

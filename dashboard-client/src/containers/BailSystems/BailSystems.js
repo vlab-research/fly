@@ -4,6 +4,7 @@ import { Table, Layout, Switch, Tag, Space, Button, Popconfirm, message } from '
 import { PlusOutlined, EditOutlined, DeleteOutlined, HistoryOutlined, CopyOutlined } from '@ant-design/icons';
 import api from '../../services/api';
 import { Loading, CreateBtn } from '../../components/UI';
+import { STATUS_COLORS, isUnfinished, progressLabel } from './bailRun';
 import './BailSystems.css';
 
 const { Content } = Layout;
@@ -145,6 +146,12 @@ const BailSystems = () => {
             <small>
               {event.users_matched} matched, {event.users_bailed} bailed
             </small>
+            {isUnfinished(event) && (
+              <>
+                <br />
+                <Tag color={STATUS_COLORS[event.status]}>{progressLabel(event)}</Tag>
+              </>
+            )}
           </span>
         );
       },

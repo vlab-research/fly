@@ -131,6 +131,7 @@ module.exports = {
   deleteBail: bails.deleteBail,
   previewBail: bails.previewBail,
   bailEvents: bails.bailEvents,
+  bailAttempts: bails.bailAttempts,
   userBailEvents: bails.userBailEvents,
 
 
