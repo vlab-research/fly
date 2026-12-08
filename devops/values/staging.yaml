@@ -940,7 +940,7 @@ exodus:
   - name: DRY_RUN
     value: "false"
   - name: EXODUS_RATE_LIMIT
-    value: "1s"
+    value: "333ms"
   - name: EXODUS_MAX_BAIL_USERS
     value: "100000"
   executor:
