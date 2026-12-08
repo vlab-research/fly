@@ -217,7 +217,7 @@ versionScribble: &vscribble v0.0.36
 # transfer, instead of as COULD_NOT_AUTO_DETECT_OPERATOR, which released the
 # respondent and blamed their number. Adds resolution.lookup_reason. No env or
 # config change.
-versionDinersclub: &vdinersclub v0.0.56
+versionDinersclub: &vdinersclub v0.0.57
 versionFormcentral: &vformcentral v0.0.15
 # v0.7.2: export objects are keyed under exports/<owner-hash>/ so researchers who
 #   share a survey name no longer overwrite each other (PR #185, VIR-23). Ship
