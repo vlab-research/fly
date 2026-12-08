@@ -305,7 +305,7 @@ lives there and in its tests:
 | Language | Mechanism | Test |
 |---|---|---|
 | Node (replybot, dashboard-server) | `lib/log.js`: pino `redact` with `remove: true` for the never-log keys (`*.md`, `*.qa`, `*.state_json`, `*.newState`, `*.responses`, `*.payment.details`, `*.text`, `*.body`, `*.message`), and `summarize()` builds the info line from an allow-list of fields | feed `summarize()` and the logger a real state fixture with a phone number in `md`, a `qa` answer and payment details; assert none of those strings appear in the output |
-| Go (dinersclub, message-worker, dean, exodus, …) | the shared `logging` module (`fly/logging`): a `slog` `ReplaceAttr` that drops the same keys at any level | one fixture test in the module; consumers only call `Init` |
+| Go (dinersclub, message-worker, dean, exodus, …) | the shared `logging` module (`fly/logging`): a `slog` `ReplaceAttr` that drops the same keys at any level. PoC note: leaf attrs drop anywhere, including inside groups, but a group attr itself survives — so the lint must also ban dumping raw state/report groups wholesale | one fixture test in the module; consumers only call `Init` |
 | Rust (hermes) | no body fields at any level: `object`, `field`, `account_id` only | assert lines for a dropped payload have no body at any level |
 | All | a CI grep lint over Fly sources for patterns that dump whole objects into logs: `util.inspect(`, `DumpRequestOut`, `string(m.Value)` inside a log or error, `console.log(` of a state, `%+v` of an event | fails the build |
 
@@ -489,6 +489,12 @@ same §3.1 shape) copied into replybot and dashboard-server. Python: one
 `logging.Formatter` subclass. Rust: one builder call. A copied file remains
 the fallback if the published module proves awkward, but is not the plan.
 
+Build mechanics: `go.work` gains `./logging` so consumer tests run against
+the local copy before any tag exists. A consumer's Docker build resolves the
+module from its `logging/vX.Y.Z` tag the same way `spine` is consumed, so
+the tag must be pushed before the first image build that requires it;
+`go.sum` entries settle once the tag is fetchable.
+
 **Breakage to watch for.** Greps that match today's text. Search for them
 before each step:
 
@@ -496,6 +502,11 @@ before each step:
   READMEs say tests and greps depend on it. Keep it as `err` text.
 - The hermes tags, linksniffer tags and replybot tags listed in docs: keep the
   tag text in the `tag` field so `|= "TAG"` still matches.
+- dinersclub `PIN DRIFT`: `documentation/alerting.md` ties the
+  `dinersclub_dingconnect_pin_drift_total` alert to the `PIN DRIFT` log line.
+  A2 logs the drift as `PIN_DRIFT` (the `states.error_tag` vocabulary) in the
+  line's `error_tag`; the counter is untouched. Update the alerting.md
+  sentence when A2 lands.
 - `devops/find-error.sh` (`kubectl logs | grep`): still works on JSON.
 
 ---
