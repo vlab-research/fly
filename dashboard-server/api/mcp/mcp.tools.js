@@ -152,8 +152,8 @@ async function withVlabUser(email, fn) {
 
 /*
  * The sent and failed samples of every event that records attempts, keyed by
- * event id, fetched a few events at a time. An event whose lookup fails is
- * left out, and the shaper falls back to what the event itself carries.
+ * event id, fetched a few events at a time. An event whose lookup fails gets
+ * `{ error }` and is shaped from what the event itself carries.
  */
 async function fetchAttempts(user, events) {
   const wanted = events.filter(hasAttempts);
@@ -172,7 +172,7 @@ async function fetchAttempts(user, events) {
       ]);
       byId[event.id] = { sent, failed };
     } catch (err) {
-      if (!err || !err.expected) throw err;
+      byId[event.id] = { error: (err && err.message) || 'attempts lookup failed' };
     }
   };
 

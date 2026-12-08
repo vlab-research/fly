@@ -1,5 +1,5 @@
 import {
-  progressLabel, isUnfinished, countOrDash, attemptRows,
+  progressLabel, isUnfinished, countOrDash, attemptRows, latestRun,
 } from './bailRun';
 
 describe('bailRun', () => {
@@ -30,5 +30,15 @@ describe('bailRun', () => {
     expect(attemptRows([{ userid: 'a' }])).toEqual([{ userid: 'a' }]);
     expect(attemptRows({ attempts: [{ userid: 'b' }] })).toEqual([{ userid: 'b' }]);
     expect(attemptRows(undefined)).toEqual([]);
+  });
+
+  it('prefers last_run over last_event so a later error does not hide a run', () => {
+    const lastRun = { status: 'interrupted' };
+    expect(latestRun({ last_event: { event_type: 'error' }, last_run: lastRun })).toBe(lastRun);
+  });
+
+  it('keeps last_run null when there is no run, and falls back when it is absent', () => {
+    expect(latestRun({ last_event: { a: 1 }, last_run: null })).toBe(null);
+    expect(latestRun({ last_event: { a: 1 } })).toEqual({ a: 1 });
   });
 });

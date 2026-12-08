@@ -4,7 +4,9 @@ import { Table, Layout, Switch, Tag, Space, Button, Popconfirm, message } from '
 import { PlusOutlined, EditOutlined, DeleteOutlined, HistoryOutlined, CopyOutlined } from '@ant-design/icons';
 import api from '../../services/api';
 import { Loading, CreateBtn } from '../../components/UI';
-import { STATUS_COLORS, isUnfinished, progressLabel } from './bailRun';
+import {
+  STATUS_COLORS, isUnfinished, progressLabel, latestRun,
+} from './bailRun';
 import './BailSystems.css';
 
 const { Content } = Layout;
@@ -137,19 +139,26 @@ const BailSystems = () => {
       title: 'Last Execution',
       dataIndex: 'last_event',
       key: 'last_event',
-      render: (event) => {
-        if (!event) return <span style={{ color: '#999' }}>Never</span>;
+      render: (lastEvent, record) => {
+        const run = latestRun(record) || lastEvent;
+        if (!run) return <span style={{ color: '#999' }}>Never</span>;
         return (
           <span>
-            {new Date(event.timestamp).toLocaleString()}
+            {new Date(run.timestamp).toLocaleString()}
             <br />
             <small>
-              {event.users_matched} matched, {event.users_bailed} bailed
+              {run.users_matched} matched, {run.users_bailed} bailed
             </small>
-            {isUnfinished(event) && (
+            {isUnfinished(run) && (
               <>
                 <br />
-                <Tag color={STATUS_COLORS[event.status]}>{progressLabel(event)}</Tag>
+                <Tag color={STATUS_COLORS[run.status]}>{progressLabel(run)}</Tag>
+              </>
+            )}
+            {lastEvent && lastEvent.event_type === 'error' && lastEvent !== run && (
+              <>
+                <br />
+                <Tag color="red">error since</Tag>
               </>
             )}
           </span>

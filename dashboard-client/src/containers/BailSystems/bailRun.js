@@ -9,6 +9,13 @@ export const STATUS_COLORS = {
 
 const present = n => n !== undefined && n !== null;
 
+// The run whose progress to show: the latest execution, which an error event
+// written afterwards must not hide. An exodus without last_run has only
+// last_event.
+export const latestRun = record => (
+  record.last_run !== undefined ? record.last_run : record.last_event
+);
+
 export const isUnfinished = event => (
   !!event && !!event.status && event.status !== 'finished'
 );

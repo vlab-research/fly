@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import PropTypes from 'prop-types';
 import { useParams, useHistory } from 'react-router-dom';
 import {
   Layout, Card, Descriptions, Tag, Table, Typography, Button, message, Alert,
@@ -16,13 +17,15 @@ const { Text } = Typography;
 // eslint-disable-next-line react/display-name
 const renderUserID = id => <Text code copyable>{id}</Text>;
 
+const indexColumn = {
+  title: '#',
+  key: 'index',
+  render: (_, __, index) => index + 1,
+  width: 60,
+};
+
 const userColumns = [
-  {
-    title: '#',
-    key: 'index',
-    render: (_, __, index) => index + 1,
-    width: 60,
-  },
+  indexColumn,
   {
     title: 'User ID',
     dataIndex: 'id',
@@ -31,9 +34,19 @@ const userColumns = [
   },
 ];
 
-const failedColumns = [
-  ...userColumns.map(col => (col.key === 'id' ? { ...col, dataIndex: 'userid', key: 'userid' } : col)),
+const sentColumns = [
+  indexColumn,
+  {
+    title: 'User ID',
+    dataIndex: 'userid',
+    key: 'userid',
+    render: renderUserID,
+  },
   { title: 'Page ID', dataIndex: 'pageid', key: 'pageid' },
+];
+
+const failedColumns = [
+  ...sentColumns,
   {
     title: 'Attempted',
     dataIndex: 'attempted_at',
@@ -43,7 +56,80 @@ const failedColumns = [
   { title: 'Error', dataIndex: 'error', key: 'error' },
 ];
 
-const ATTEMPTS_PAGE = 1000;
+const PAGE_SIZE = 100;
+
+const attemptKey = row => `${row.userid}:${row.pageid}`;
+
+// One server-paged list of a run's attempts. `total` is the event's own count,
+// which is what the pager needs; the rows are fetched a page at a time.
+const AttemptsCard = ({
+  userId, bailId, eventId, status, total, title, columns, emptyText, style,
+}) => {
+  const [page, setPage] = useState(1);
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError(null);
+    const path = `/users/${userId}/bails/${bailId}/events/${eventId}/attempts`
+      + `?status=${status}&limit=${PAGE_SIZE}&offset=${(page - 1) * PAGE_SIZE}`;
+    api.fetcher({ path })
+      .then(res => res.json())
+      .then((body) => { if (current) setRows(attemptRows(body)); })
+      .catch((err) => {
+        console.error(err); // eslint-disable-line no-console
+        if (current) setError('Failed to load the per-user results');
+      })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [userId, bailId, eventId, status, page]);
+
+  const count = typeof total === 'number' ? total : rows.length;
+
+  return (
+    <Card title={`${title} (${countOrDash(total)})`} style={style}>
+      {error && <Alert type="error" message={error} style={{ marginBottom: 16 }} />}
+      {!error && !loading && count === 0
+        ? <Text type="secondary">{emptyText}</Text>
+        : (
+          <Table
+            columns={columns}
+            dataSource={rows}
+            rowKey={attemptKey}
+            loading={loading}
+            size="small"
+            pagination={{
+              current: page,
+              pageSize: PAGE_SIZE,
+              total: count,
+              showSizeChanger: false,
+              onChange: setPage,
+            }}
+          />
+        )}
+    </Card>
+  );
+};
+
+AttemptsCard.propTypes = {
+  userId: PropTypes.string.isRequired,
+  bailId: PropTypes.string.isRequired,
+  eventId: PropTypes.string.isRequired,
+  status: PropTypes.oneOf(['sent', 'failed']).isRequired,
+  total: PropTypes.number,
+  title: PropTypes.string.isRequired,
+  columns: PropTypes.arrayOf(PropTypes.object).isRequired,
+  emptyText: PropTypes.string.isRequired,
+  style: PropTypes.object,
+};
+
+AttemptsCard.defaultProps = {
+  total: null,
+  style: undefined,
+};
 
 const legacyIDs = event => (
   event.execution_results && event.execution_results.user_ids
@@ -51,60 +137,23 @@ const legacyIDs = event => (
     : []
 );
 
-// Pages through the attempts endpoint until a short page comes back.
-const fetchAttempts = async (userId, bailId, eventId, status) => {
-  const rows = [];
-  for (let offset = 0; ; offset += ATTEMPTS_PAGE) {
-    const path = `/users/${userId}/bails/${bailId}/events/${eventId}/attempts`
-      + `?status=${status}&limit=${ATTEMPTS_PAGE}&offset=${offset}`;
-    // eslint-disable-next-line no-await-in-loop
-    const res = await api.fetcher({ path });
-    // eslint-disable-next-line no-await-in-loop
-    const page = attemptRows(await res.json());
-    rows.push(...page);
-    if (page.length < ATTEMPTS_PAGE) return rows;
-  }
-};
-
 const BailEventDetail = () => {
   const { bailId, eventId } = useParams();
   const history = useHistory();
   const [event, setEvent] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [sent, setSent] = useState(null);
-  const [failed, setFailed] = useState([]);
+  const [userId, setUserId] = useState(null);
 
-  // A run without a status predates attempt rows; its ids live in the event.
-  // The same fallback covers an attempts endpoint that is not deployed.
-  const loadAttempts = async (userId, found) => {
-    if (!found.status) {
-      setSent(legacyIDs(found));
-      return;
-    }
+  const loadData = async (uid) => {
     try {
-      const [sentRows, failedRows] = await Promise.all([
-        fetchAttempts(userId, bailId, eventId, 'sent'),
-        fetchAttempts(userId, bailId, eventId, 'failed'),
-      ]);
-      setSent(sentRows.map(row => row.userid));
-      setFailed(failedRows);
-    } catch (err) {
-      console.error(err); // eslint-disable-line no-console
-      message.error('Failed to load the per-user results');
-      setSent(legacyIDs(found));
-    }
-  };
-
-  const loadData = async (userId) => {
-    try {
-      const eventsRes = await api.fetcher({ path: `/users/${userId}/bails/${bailId}/events` });
+      setUserId(uid);
+      const eventsRes = await api.fetcher({ path: `/users/${uid}/bails/${bailId}/events` });
       const eventsData = await eventsRes.json();
       const found = (eventsData.events || []).find(e => e.id === eventId);
       if (!found) {
         message.error('Event not found');
       }
       setEvent(found || null);
-      if (found) await loadAttempts(userId, found);
     } catch (err) {
       message.error('Failed to load event');
       console.error(err); // eslint-disable-line no-console
@@ -148,9 +197,11 @@ const BailEventDetail = () => {
     );
   }
 
-  const bailedUserIDs = sent || [];
-
+  const bailedUserIDs = legacyIDs(event);
   const userRows = bailedUserIDs.map(id => ({ id, key: id }));
+  const attemptProps = {
+    userId, bailId, eventId, style: { marginBottom: 24 },
+  };
 
   return (
     <Layout>
@@ -212,20 +263,30 @@ const BailEventDetail = () => {
           </Descriptions>
         </Card>
 
-        {event.event_type === 'execution' && failed.length > 0 && (
-          <Card title={`Failed (${failed.length})`} style={{ marginBottom: 24 }}>
-            <Table
-              columns={failedColumns}
-              dataSource={failed}
-              rowKey={row => `${row.userid}:${row.pageid}`}
-              pagination={{ pageSize: 100 }}
-              size="small"
-            />
-          </Card>
+        {event.event_type === 'execution' && event.status && event.users_failed > 0 && (
+          <AttemptsCard
+            {...attemptProps}
+            status="failed"
+            total={event.users_failed}
+            title="Failed"
+            columns={failedColumns}
+            emptyText="No sends failed in this execution."
+          />
         )}
 
-        {event.event_type === 'execution' && (
-          <Card title={`${event.status ? 'Sent' : 'Bailed'} User IDs (${bailedUserIDs.length})`}>
+        {event.event_type === 'execution' && event.status && (
+          <AttemptsCard
+            {...attemptProps}
+            status="sent"
+            total={event.users_sent}
+            title="Sent"
+            columns={sentColumns}
+            emptyText="No users were sent to in this execution."
+          />
+        )}
+
+        {event.event_type === 'execution' && !event.status && (
+          <Card title={`Bailed User IDs (${bailedUserIDs.length})`}>
             {bailedUserIDs.length === 0
               ? <Text type="secondary">No users were bailed in this execution.</Text>
               : (

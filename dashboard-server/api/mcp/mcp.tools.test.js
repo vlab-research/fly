@@ -1181,6 +1181,28 @@ describe('mcp.tools: list_bail_events', () => {
       expect(body.items[0].bailed_user_ids).to.eql(['u1']);
     });
 
+    it('degrades one event, not the list, when its lookup fails with a 5xx', async () => {
+      const { runTool } = loadTools({
+        bailEvents: async () => ({
+          events: [
+            run('e8', { status: 'finished', users_sent: 7, users_failed: 0 }),
+            run('e9', { status: 'finished', users_sent: 1, users_failed: 0 }),
+          ],
+        }),
+        bailAttempts: async (user, bailId, eventId) => {
+          if (eventId === 'e8') throw Object.assign(new Error('exodus 503'), { status: 503 });
+          return [{ userid: 'u1', pageid: 'p', attempted_at: null, error: null }];
+        },
+      });
+      const out = await runTool('list_bail_events', { bail_id: 'b1' }, CONTEXT);
+      const [bad, good] = payloadOf(out).items;
+
+      expect(bad.attempts_error).to.equal('exodus 503');
+      expect(bad.bailed_user_id_count).to.equal(7);
+      expect(good.attempts_error).to.equal(null);
+      expect(good.bailed_user_ids).to.eql(['u1']);
+    });
+
     it('falls back to the event when the lookup is refused', async () => {
       const failure = Object.assign(new Error('nope'), { expected: true });
       const { runTool } = loadTools({
