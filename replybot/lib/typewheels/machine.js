@@ -1,4 +1,4 @@
-const util = require('util')
+const { log } = require('../log')
 const _ = require('lodash')
 const { getForm, getMetadata, _group } = require('./utils')
 const { validator, validateRef, invalidMessage, followUpMessage, offMessage } = require('../generic-validator')
@@ -217,9 +217,6 @@ function categorizeEvent(nxt) {
   if (et === 'user_text') return 'TEXT'
   if (et === 'user_media') return 'MEDIA'
   if (et === 'user_reaction') return 'REACTION'
-
-  console.log(`Machine could not categorize event!
-        	       \nEvent: ${util.inspect(nxt, null, 8)}`)
 
   return 'UNKNOWN'
 
@@ -520,7 +517,7 @@ function exec(state, nxt) {
       const { new_owner_app_id } = nxt.payload
       const ourAppId = process.env.FACEBOOK_APP_ID
       if (new_owner_app_id && ourAppId && String(new_owner_app_id) !== String(ourAppId)) {
-        console.log(`Ignoring handover to different app: ${new_owner_app_id}`)
+        log.debug({ user_id: nxt.user_id, new_owner_app_id: String(new_owner_app_id) }, 'handover to another app ignored')
         return _noop()
       }
 
@@ -692,7 +689,7 @@ function exec(state, nxt) {
 
 
     default:
-      throw new TypeError(`Machine did not produce output!\nState: ${util.inspect(state, null, 8)}\nEvent: ${util.inspect(nxt, null, 8)}`)
+      throw new TypeError(`Machine did not produce output for event_type ${nxt.event_type} in state ${state.state}`)
 
   }
 }

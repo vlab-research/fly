@@ -4,7 +4,7 @@ const { getForm } = require('./ourform')
 const { responseVals } = require('../responses/responser')
 const { parseEvent } = require('../event-normalizer')
 const { iowrap, MachineIOError } = require('../errors')
-const util = require('util')
+const { log } = require('../log')
 const Cacheman = require('cacheman')
 const crypto = require('crypto')
 
@@ -29,7 +29,12 @@ class Machine {
       // Greppable twin of EVENT_PLATFORM_GUESSED. Without this the symptom is a
       // confusing formcentral 404 for `undefined`, several layers away from the
       // producer that failed to stamp the account.
-      console.warn('EVENT_ACCOUNT_MISSING', 'no account_id on event:', parsedEvent.event_type, parsedEvent.source.type)
+      log.warn({
+        tag: 'EVENT_ACCOUNT_MISSING',
+        user_id: parsedEvent.user_id,
+        event_type: parsedEvent.event_type,
+        source: parsedEvent.source.type,
+      }, 'no account_id on event')
     }
     // eventPlatform never returns 'synthetic': it reads source.type for real
     // platform events and source.platform for synthetic ones (see utils.js,
@@ -45,7 +50,7 @@ class Machine {
     const shortcode = newState.forms.slice(-1)[0]
 
     if (!newState.md) {
-      throw new Error(`User without metadata: ${userId}. State: ${util.inspect(newState, null, 8)}`)
+      throw new Error(`User without metadata: ${userId}`)
     }
     const { startTime } = newState.md
 
@@ -132,6 +137,7 @@ class Machine {
           user,
           page,
           platform,
+          action: output.action,
           newState
         }
       }
@@ -145,6 +151,7 @@ class Machine {
           user,
           page,
           platform,
+          action: output.action,
           newState
         }
       }
@@ -193,6 +200,7 @@ class Machine {
         user,
         page,
         platform,
+        action: output.action,
         responses,
         payment,
         commands,
@@ -215,6 +223,7 @@ class Machine {
         user,
         page,
         platform,
+        action: output.action,
         newState,
         error: { ...details, tag, message: e.message, stack: e.stack }
       }

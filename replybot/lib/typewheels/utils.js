@@ -1,4 +1,5 @@
 const farmhash = require('farmhash')
+const { log } = require('../log')
 const { RefDecodeError } = require('../errors')
 
 function recursiveJSONParser(obj) {
@@ -172,7 +173,13 @@ function eventPlatform(event) {
     throw new Error(`${PLATFORM_GUESSED_TAG} no platform on event: ${detail}`)
   }
 
-  console.warn(PLATFORM_GUESSED_TAG, 'defaulting to messenger:', detail)
+  log.warn({
+    tag: PLATFORM_GUESSED_TAG,
+    user_id: event && event.user_id,
+    account_id: source.account_id,
+    source_type: source.type,
+    source_platform: source.platform,
+  }, 'no platform on event, defaulting to messenger')
   return 'messenger'
 }
 
