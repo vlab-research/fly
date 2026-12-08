@@ -2,16 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/ioutil"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
+	"github.com/vlab-research/fly/logging"
 )
 
 // TestFirstNonEmpty tests the pure fallback chain. Order is the whole contract:
@@ -71,12 +73,11 @@ func TestCanonicalParamsAreRead(t *testing.T) {
 }
 
 // A canonical platform must NOT be counted as assumed. If it were, the
-// [LINKSNIFFER_PLATFORM_ASSUMED] counter could never reach zero and step 4 of
+// LINKSNIFFER_PLATFORM_ASSUMED counter could never reach zero and step 4 of
 // the envelope rollout would stay permanently blocked.
 func TestCanonicalPlatformIsNotAssumed(t *testing.T) {
 	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	captureSlog(t, &buf)
 
 	e := echo.New()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,8 +97,8 @@ func TestCanonicalPlatformIsNotAssumed(t *testing.T) {
 	s := &Server{&Eventer{&http.Client{}, ts.URL}}
 
 	assert.Nil(t, s.forward(c))
-	assert.NotContains(t, buf.String(), "[LINKSNIFFER_PLATFORM_ASSUMED]")
-	assert.NotContains(t, buf.String(), "[LINKSNIFFER_PLATFORM_INVALID]")
+	assert.NotContains(t, buf.String(), "LINKSNIFFER_PLATFORM_ASSUMED")
+	assert.NotContains(t, buf.String(), "LINKSNIFFER_PLATFORM_INVALID")
 }
 
 // The canonical names win over legacy ones when both are present -- which is
@@ -285,8 +286,7 @@ func TestForwardWithInvalidPlatformLogsItsOwnTag(t *testing.T) {
 	defer ts.Close()
 
 	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(os.Stderr)
+	captureSlog(t, &logBuf)
 
 	q := make(url.Values)
 	q.Set("url", "redcross.org")
@@ -303,8 +303,8 @@ func TestForwardWithInvalidPlatformLogsItsOwnTag(t *testing.T) {
 	err := s.forward(c)
 
 	logOutput := logBuf.String()
-	assert.Contains(t, logOutput, "[LINKSNIFFER_PLATFORM_INVALID]")
-	assert.Contains(t, logOutput, `platform="sms"`)
+	assert.Contains(t, logOutput, "LINKSNIFFER_PLATFORM_INVALID")
+	assert.Contains(t, logOutput, `"platform_param":"sms"`)
 
 	// FAIL LOUD AND FAST. An invalid platform is unreachable through replybot,
 	// which owns these URLs and writes the param from ctx.platform, so this can
@@ -347,9 +347,7 @@ func TestForwardHttpsWithDefaultPlatform(t *testing.T) {
 
 	// Capture log output
 	var logBuf bytes.Buffer
-	oldLogOutput := log.Writer()
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(oldLogOutput)
+	captureSlog(t, &logBuf)
 
 	expectedEvent := `{"user":"123","account_id":"789","page":"789","platform":"messenger","event":{"type":"external","value":{"type":"linksniffer:click","url":"https://redcross.org"}}}`
 
@@ -378,9 +376,9 @@ func TestForwardHttpsWithDefaultPlatform(t *testing.T) {
 
 	// Verify platform assumption was logged
 	logOutput := logBuf.String()
-	assert.Contains(t, logOutput, "[LINKSNIFFER_PLATFORM_ASSUMED]")
-	assert.Contains(t, logOutput, "id=123")
-	assert.Contains(t, logOutput, "account=789")
+	assert.Contains(t, logOutput, "LINKSNIFFER_PLATFORM_ASSUMED")
+	assert.Contains(t, logOutput, `"user_id":"123"`)
+	assert.Contains(t, logOutput, `"account_id":"789"`)
 }
 
 // TestForwardWithExplicitPlatform tests that explicit platform is passed through and NOT logged as assumed.
@@ -389,9 +387,7 @@ func TestForwardWithExplicitPlatform(t *testing.T) {
 
 	// Capture log output
 	var logBuf bytes.Buffer
-	oldLogOutput := log.Writer()
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(oldLogOutput)
+	captureSlog(t, &logBuf)
 
 	expectedEvent := `{"user":"456","account_id":"999","page":"999","platform":"whatsapp","event":{"type":"external","value":{"type":"linksniffer:click","url":"https://example.com"}}}`
 
@@ -420,7 +416,7 @@ func TestForwardWithExplicitPlatform(t *testing.T) {
 
 	// Verify platform assumption was NOT logged
 	logOutput := logBuf.String()
-	assert.NotContains(t, logOutput, "[LINKSNIFFER_PLATFORM_ASSUMED]")
+	assert.NotContains(t, logOutput, "LINKSNIFFER_PLATFORM_ASSUMED")
 }
 
 // TestRedirectOnEventFailureNon200 tests that redirect happens even when botserver returns non-200.
@@ -429,9 +425,7 @@ func TestRedirectOnEventFailureNon200(t *testing.T) {
 
 	// Capture log output
 	var logBuf bytes.Buffer
-	oldLogOutput := log.Writer()
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(oldLogOutput)
+	captureSlog(t, &logBuf)
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -455,9 +449,9 @@ func TestRedirectOnEventFailureNon200(t *testing.T) {
 
 	// Verify event failure was logged
 	logOutput := logBuf.String()
-	assert.Contains(t, logOutput, "[LINKSNIFFER_EVENT_FAILED]")
-	assert.Contains(t, logOutput, "id=user123")
-	assert.Contains(t, logOutput, "account=account456")
+	assert.Contains(t, logOutput, "LINKSNIFFER_EVENT_FAILED")
+	assert.Contains(t, logOutput, `"user_id":"user123"`)
+	assert.Contains(t, logOutput, `"account_id":"account456"`)
 }
 
 // TestRedirectOnEventFailureConnectionRefused tests that redirect happens even when botserver is unreachable.
@@ -466,9 +460,7 @@ func TestRedirectOnEventFailureConnectionRefused(t *testing.T) {
 
 	// Capture log output
 	var logBuf bytes.Buffer
-	oldLogOutput := log.Writer()
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(oldLogOutput)
+	captureSlog(t, &logBuf)
 
 	// Use an invalid URL that will cause connection refused
 	invalidURL := "http://127.0.0.1:1"
@@ -491,7 +483,7 @@ func TestRedirectOnEventFailureConnectionRefused(t *testing.T) {
 
 	// Verify event failure was logged
 	logOutput := logBuf.String()
-	assert.Contains(t, logOutput, "[LINKSNIFFER_EVENT_FAILED]")
+	assert.Contains(t, logOutput, "LINKSNIFFER_EVENT_FAILED")
 }
 
 // TestAccountIDPrefersAccountIDOverPageID tests that account_id query param is preferred.
@@ -632,4 +624,42 @@ func TestErrorsOnLackingID(t *testing.T) {
 	err := s.forward(c)
 	assert.NotNil(t, err)
 	assert.Equal(t, 400, err.(*echo.HTTPError).Code)
+}
+
+func captureSlog(t *testing.T, buf *bytes.Buffer) {
+	t.Helper()
+	prev := slog.Default()
+	slog.SetDefault(logging.New(buf, "linksniffer", slog.LevelInfo))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+}
+
+// A tagged line is JSON with the standard fields and the conversation ids as
+// fields, and its tag stays greppable as text.
+func TestTaggedLineIsJSONWithConversationFields(t *testing.T) {
+	var buf bytes.Buffer
+	captureSlog(t, &buf)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer ts.Close()
+
+	q := make(url.Values)
+	q.Set("url", "example.com/private-path")
+	q.Set("vlab_user", "user-1")
+	q.Set("vlab_account", "acct-1")
+	req := httptest.NewRequest(http.MethodGet, "/?"+q.Encode(), nil)
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+
+	assert.Nil(t, (&Server{&Eventer{&http.Client{}, ts.URL}}).forward(c))
+
+	var line map[string]any
+	assert.Nil(t, json.Unmarshal(buf.Bytes(), &line), buf.String())
+	assert.Equal(t, "warn", line["level"])
+	assert.Equal(t, "linksniffer", line["service"])
+	assert.Equal(t, "LINKSNIFFER_PLATFORM_ASSUMED", line["tag"])
+	assert.Equal(t, "user-1", line["user_id"])
+	assert.Equal(t, "acct-1", line["account_id"])
+	assert.Equal(t, "messenger", line["platform"])
+	assert.NotEmpty(t, line["ts"])
+	assert.NotEmpty(t, line["msg"])
+	assert.False(t, strings.Contains(buf.String(), "private-path"), "the destination URL is not logged")
 }
