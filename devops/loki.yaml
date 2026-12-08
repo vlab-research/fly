@@ -30,7 +30,8 @@ promtail:
             - kafka-headless.default.svc.cluster.local:29092
             group_id: loki
             topics:
-            - vlab-prod-payment
+            # Payment events are records, not logs: they stay in the database
+            # and dinersclub's own log lines, and are not ingested here.
             - ^promtail.*
             labels:
               job: kafka

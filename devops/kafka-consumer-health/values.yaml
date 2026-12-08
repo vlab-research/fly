@@ -45,8 +45,9 @@ groups:
   - { env: production, group: scribble-states,          topic: vlab-prod-state,       drainSeconds: 600,  severity: warning }
   - { env: production, group: scribble-responses,       topic: vlab-prod-response,    drainSeconds: 600,  severity: warning }
   - { env: production, group: scribble-chat-log,        topic: vlab-prod-chat-log,    drainSeconds: 600,  severity: warning }
-  # NOTE: loki (vlab-prod-payment) is the log pipeline, not an app consumer, so
-  # it is excluded.
+  # NOTE: promtail's loki group is the log pipeline, not an app consumer, so it
+  # has no row. It no longer subscribes to vlab-prod-payment (the topic is not
+  # scraped into Loki; see devops/loki.yaml).
 
   # ---- staging (vlab-staging-* topics) --------------------------------------
   # All warning: staging must never page once severity routing exists.
