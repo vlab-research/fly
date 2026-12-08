@@ -4,9 +4,7 @@
 steps which keep participant personal data out of Loki come first. Tracked in
 Linear as **VIR-149** (which absorbed VIR-129). Decisions are in
 [§7](#7-decisions-2026-12-01). Retention (60 days) is live. Rollout (§5):
-**A2 built, not deployed** (2026-12-08, branch `nandan/vir-149-a2-dinersclub`);
-**B in review** (PR #297); **C built, not deployed** (2026-12-08,
-branch `nandan/vir-149-c-guard`); the rest not started.
+A1–A4 and B **deployed** 2026-12-08; C (guard) merged, its exodus and linksniffer fixes not yet deployed; P and D not started.
 
 **Goals, in order:**
 
@@ -141,7 +139,7 @@ several lines.
 | LOGGING.md label list | omits `component`, `node_name`, `filename` |
 | LOGGING.md: "`replybot`, `dean` and `dinersclub` belong to Fly" | `container="dashboard"` is **both** Fly's `gbv-dashboard` and vlab's `vlab-dashboard`. Tell them apart with `app` |
 | Task brief: "`debugger.js` has similar dumps" | it does, but it is a local CLI and adds no production volume |
-| `planning/platform-guess-expiry.md` gates G1, G2 and G5 | rely on `kubectl logs ... \| grep` over the replybot dumps (`"source":"synthetic"` inside the `EVENT:` line, `User without metadata` and `token not found` inside the `REPORT` dump). **Removing the dumps breaks these gates.** They must be rewritten as LogQL over the new summary line (§5 step B) |
+| `planning/platform-guess-expiry.md` gates G1, G2 and G5 | rely on `kubectl logs ... \| grep` over the replybot dumps (`"source":"synthetic"` inside the `EVENT:` line, `User without metadata` and `token not found` inside the `REPORT` dump). **Removing the dumps breaks these gates.** They must be rewritten as LogQL over the new summary line (§5 step B). **Correction (step B):** G2 is a SQL query over `states` and does not read logs; the log-based gates are G1, **G4** and G5. Those three were rewritten |
 | hermes README: "greppable log tags" | true, but the lines have ANSI escapes around level and target, and none have appeared since 2026-11-10 |
 
 ---
@@ -281,9 +279,9 @@ summarize(rawEvent, state, report, durationMs) -> object   // lib/log-summary.js
 | `user_id`, `account_id`, `platform` | `conv` (already computed at `index.js:89`) and the Kafka key |
 | `source`, `event_kind`, `event_ts`, `event_id` | parsed event. `event_kind` from `categorizeEvent` (`machine.js:196`) |
 | `state_from` / `state_to` | `state.state` / `report.newState?.state` |
-| `action` | `report.newState?.previousOutput?.action` |
+| `action` | `report.action`. `previousOutput` is set only on `RESPOND`, so it is stale for every other action; step B adds `action` to the report that `Machine.run` returns, and `publishReport` strips it (`publishedReport` in `transition.js`): the exporter copies the whole `machine_report` value into researchers' exports, so its shape must not change |
 | `shortcode`, `question`, `wait` | `newState.forms.at(-1)`, `newState.question`, `newState.wait?.type` |
-| `published`, `command_ids`, `responses`, `payment` | report flags and counts, **never the payloads** |
+| `published`, `command_ids`, `response_count`, `payment` | report flags and counts, **never the payloads**. The count is `response_count`, not `responses`: `responses` is a never-log key and the redactor would remove it. `payment` is the provider name, or `true` |
 | `error_tag`, `error_code`, `err` | `report.error` or `newState.error` (`thinError`: tag/code/message) |
 
 When `error_tag` is set, the level is `warn`. The `catch` path logs `error`
@@ -459,6 +457,23 @@ record the baselines** (the §1.1 table and the S1–S9 queries) in this doc.
 | A4 | **message-worker** | Log `command_id`/`user_id`/`account_id`/`platform`/`type` instead of the full `value` on success. Move the 23 `fmt.Printf` in `messenger_client.go` (`Marshaled request` holds every outbound body) to the shared `logging` module at debug, without the body. Log `error_code` + `err` for a Meta rejection at `warn`, without the body. ISO 8601 `ts`. Turn sampling off (§7 decision 4). Rename the log field `platform_account_id` → `account_id` (the wire field stays). Migrate off zap to the shared module (2026-12-08 decision 8) | no `[MESSENGER-CLIENT]` lines and no message text. One info line per command. S5 joins replybot to message-worker on `command_id` | S. **Deployed 2026-12-08** (message-worker v0.1.35; vstag rev 153, vprod rev 723): slog via `logging/v0.1.0`, `HandleRecord` logs one info line per command, `errAttrs` reduces provider errors to `error_code`, the printf traces are debug lines without bodies or URLs, tests in `message-worker/logging_test.go`. burrow takes a `*zap.Logger`, so a small slog-backed zap adapter remains until burrow moves. |
 | B | **replybot** | Add `lib/log.js`: pino with a `LOG_LEVEL` gate and `redact` (§3.6, §7 decision 3). Add the pure `summarize()` and its unit tests. Replace `index.js:83-95` with one info line; debug carries only a step trace without payloads. Convert the existing tagged `console.warn`s and the `catch` block to JSON. **Rewrite the platform-guess-expiry gates G1/G2/G5 as LogQL in the same PR** | vstag via the smoke-echo / testrunner flow (vstag replybot was idle in the hour sampled, so synthetic traffic is needed). In vprod: `count_over_time` lines per event ≈ 1. S2–S4 return results. `bytes_over_time` drops ≥ 90%. No `[Object]`, `md`, `qa` or message text in any line | S (1–2 days) |
 | C | **all of the above** | The §3.6 guard: fixture tests in each wrapper, and the CI grep lint. Sweep every Fly service for the never-log keys (`newState`, `state_json`, `md`, `qa`, `payment.details`, `responses`, message text) at any log call site, not only the services above | the lint fails on a planted `console.log(state)`. S9 returns nothing over a day of vprod | S. **Built 2026-12-08, not deployed** (CI only, no image): `devops/lint-logs.py` + `devops/lint-logs.allow` + `.github/workflows/log-lint.yml` (fails on planted `console.log(state)` and `DumpRequestOut`; rules in `documentation/logging.md`); `devops/loki-privacy-check.sh` runs S9 plus never-log-key, raw-digit and dump-marker checks. Sweep fixes: exodus dry-run line (no metadata), linksniffer bad-URL line (no URL), smoke-echo (no webhook bodies or reply text). The lint is red on `main` until B (PR #297) merges, because replybot still has `console.*` and `util.inspect`. S9 over a day of vprod is run by a human after B, A4 and this are live |
+
+**Step B as built (2026-12-08, not deployed).** `replybot/lib/log.js` (pino
+10.4.0, pinned) and the pure `replybot/lib/log-summary.js`, both unit-tested;
+details in `replybot/README.md` § Logging. Differences from the plan above:
+
+- pino's redactor matches `*` at exactly one level and silently ignores `**`,
+  so the never-log keys are listed at every depth from the top to four levels
+  below it. Tests cover each key at each depth.
+- `err` is the first line of the message, at most 300 characters, and `stack`
+  keeps only the frames. Two thrown messages embedded a whole
+  `util.inspect`ed state (`User without metadata`, `Machine did not produce
+  output`); they no longer do. The `User without metadata: <user_id>` prefix
+  that G2's SQL matches is unchanged, and the state is still on the report.
+- `categorizeEvent` no longer logs: an unknown event is `event_kind="UNKNOWN"`
+  on the summary line.
+- The summary carries `err` only for an error this event produced, not one
+  carried over from the previous state.
 
 ### Purge what is already there
 

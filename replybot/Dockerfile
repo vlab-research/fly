@@ -21,4 +21,5 @@ RUN npm ci
 
 COPY . /usr/src/app
 
-CMD [ "npm", "start"]
+# --silent drops npm's "> replybot@1.0.0 start" banner, so every line on stdout is JSON.
+CMD [ "npm", "start", "--silent" ]

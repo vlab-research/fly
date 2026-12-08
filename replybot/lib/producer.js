@@ -1,4 +1,5 @@
 const Kafka = require('node-rdkafka')
+const { log, errFields } = require('./log')
 
 const producer = new Kafka.Producer({
   'metadata.broker.list': process.env.KAFKA_BROKERS,
@@ -17,7 +18,7 @@ producer.connect()
 producer.setPollInterval(1000)
 
 producer.on('event.error', err => {
-  console.error('Error from producer');
+  log.error(errFields(err), 'kafka producer error')
   throw err;
 })
 
@@ -28,7 +29,7 @@ const producerReady = new Promise((resolve, reject) => {
 
 
   producer.on('ready', () => {
-    console.log('producer ready')
+    log.info('kafka producer ready')
     clearTimeout(timeout)
     resolve()
   })

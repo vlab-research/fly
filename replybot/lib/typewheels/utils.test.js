@@ -373,13 +373,13 @@ describe('decodeRecruitmentRef', () => {
 
   it('throws on anything outside the base64url alphabet', () => {
     for (const bad of ['not base64!', 'has.dot', 'plus+slash/', '']) {
-      ;(() => u.decodeRecruitmentRef(bad)).should.throw(/base64url/)
+      (() => u.decodeRecruitmentRef(bad)).should.throw(/base64url/)
     }
   })
 
   it('throws on a non-string', () => {
     for (const bad of [undefined, null, 42, {}, []]) {
-      ;(() => u.decodeRecruitmentRef(bad)).should.throw(/base64url/)
+      (() => u.decodeRecruitmentRef(bad)).should.throw(/base64url/)
     }
   })
 
@@ -388,12 +388,12 @@ describe('decodeRecruitmentRef', () => {
     // characters it cannot use instead of failing, so a string of impossible
     // length decodes to a SHORT buffer and would otherwise read as a valid but
     // different payload.
-    ;(() => u.decodeRecruitmentRef(encodeRef('mnchweek', 'a7f3c20b1e') + 'A'))
+    (() => u.decodeRecruitmentRef(encodeRef('mnchweek', 'a7f3c20b1e') + 'A'))
       .should.throw(/canonical/)
   })
 
   it('throws on an unknown version instead of guessing the layout', () => {
-    ;(() => u.decodeRecruitmentRef(encodeRef('mnchweek', 'a7f3c20b1e', 2)))
+    (() => u.decodeRecruitmentRef(encodeRef('mnchweek', 'a7f3c20b1e', 2)))
       .should.throw(/version/)
   })
 

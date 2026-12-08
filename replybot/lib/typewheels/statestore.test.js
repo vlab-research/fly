@@ -1,6 +1,7 @@
 const { expect } = require('chai')
 const sinon = require('sinon')
 const { StateStore, _resolve, isCapped, cappedState, HISTORY_LIMIT_TAG } = require('./statestore')
+const { log } = require('../log')
 
 // Conversation-keyed state cache.
 //
@@ -74,11 +75,11 @@ describe('StateStore', () => {
     })
 
     it('should support 0 TTL with warning', () => {
-      const consoleSpy = sinon.spy(console, 'warn')
+      const warn = sinon.spy(log, 'warn')
       const stateStore = new StateStore(mockDb, '0s', mockRedis)
       expect(stateStore.ttl).to.equal(0)
-      expect(consoleSpy.calledWith('Warning: TTL "0s" results in 0 seconds expiration. State will not expire.')).to.be.true
-      consoleSpy.restore()
+      expect(warn.calledWith({ ttl: '0s' }, 'state cache TTL is zero seconds, states will not expire')).to.be.true
+      warn.restore()
     })
   })
 
@@ -293,14 +294,14 @@ describe('StateStore', () => {
     // This tag is the only instrument for the rollout canary: missing and it reads
     // zero for the wrong reason, noisy and it is unreadable. Once per event.
     it('B10-6: logs exactly one greppable line, once', async () => {
-      const warn = sinon.spy(console, 'warn')
-      const error = sinon.spy(console, 'error')
-      const log = sinon.spy(console, 'log')
+      const warn = sinon.spy(log, 'warn')
+      const error = sinon.spy(log, 'error')
+      const info = sinon.spy(log, 'info')
 
       await stateStore.getState(conv(undefined, PAGE_A), 'user123', 'event3')
 
       const lines = []
-        .concat(warn.getCalls(), error.getCalls(), log.getCalls())
+        .concat(warn.getCalls(), error.getCalls(), info.getCalls())
         .map(c => c.args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
         .filter(l => l.includes(TAG))
 
@@ -368,9 +369,9 @@ describe('StateStore', () => {
     })
 
     it('N + 1 archived events => capped USER_BLOCKED state tagged HISTORY_LIMIT, no md, one log line', async () => {
-      const warn = sinon.spy(console, 'warn')
-      const error = sinon.spy(console, 'error')
-      const log = sinon.spy(console, 'log')
+      const warn = sinon.spy(log, 'warn')
+      const error = sinon.spy(log, 'error')
+      const info = sinon.spy(log, 'info')
       mockDb.get.resolves(rows(N + 1))
 
       const state = await stateStore.getState(conv('messenger', PAGE_A), 'user123', current)
@@ -381,7 +382,7 @@ describe('StateStore', () => {
       expect(state.md).to.be.undefined
       expect(state.error).to.eql({ tag: HISTORY_LIMIT_TAG, message: `history exceeds ${N} events`, ts: 4242 })
 
-      const lines = taggedLines([warn, error, log])
+      const lines = taggedLines([warn, error, info])
       expect(lines.length, `expected exactly one ${HISTORY_LIMIT_TAG} line, got ${lines.length}`).to.equal(1)
       expect(lines[0]).to.include('user123')
       expect(lines[0]).to.include(PAGE_A)
@@ -402,7 +403,7 @@ describe('StateStore', () => {
     })
 
     it('an unscoped replay (account null) is never capped', async () => {
-      const warn = sinon.spy(console, 'warn')
+      const warn = sinon.spy(log, 'warn')
       mockDb.get.resolves(rows(N + 1))
       const state = await stateStore.getState(null, 'user123', current)
       expect(state.state).to.equal('START')

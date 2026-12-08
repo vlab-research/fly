@@ -1,7 +1,7 @@
 const mocha = require('mocha')
 const chai = require('chai')
 const should = chai.should()
-const { Machine } = require('./transition')
+const { Machine, publishedReport } = require('./transition')
 const { _initialState } = require('./machine')
 const { MachineIOError } = require('../errors')
 const { echo, tyEcho, statementEcho, repeatEcho, delivery, read, qr, text, sticker, multipleChoice, referral, USER_ID, PAGE_ID, reaction, syntheticBail, syntheticPR, optin, payloadReferral, syntheticRedo, synthetic, handover, whatsappReferral, WA_USER_ID, WA_PHONE_NUMBER_ID } = require('./events.test')
@@ -907,5 +907,67 @@ describe('machine.run: a participant writing during a timeout wait', () => {
     should.not.exist(released.error)
     released.newState.state.should.equal('RESPONDING')
     released.commands.map(c => c.message.metadata.ref).should.eql(['q2'])
+  })
+})
+
+
+// The machine_report value is copied whole into researchers' exports, so its
+// keys must stay exactly what they were. `action` exists for replybot's log line.
+describe('publishedReport', () => {
+  const keys = r => Object.keys(publishedReport(r)).sort()
+
+  it('drops action and nothing else, without mutating the report', () => {
+    const report = { publish: true, user: 'u', action: 'RESPOND', newState: { previousOutput: { action: 'RESPOND' } } }
+    const published = publishedReport(report)
+    published.should.not.have.property('action')
+    published.should.eql({ publish: true, user: 'u', newState: { previousOutput: { action: 'RESPOND' } } })
+    report.action.should.equal('RESPOND')
+  })
+
+  it('keeps the published shape of a successful run', async () => {
+    const m = new Machine()
+    m.transition = () => ({ newState: {}, output: { action: 'RESPOND' } })
+    m.actionsResponses = () => ({ actions: [{ type: 'text', text: 'qux' }] })
+    const report = await m.run({ state: 'QOUT' }, 'bar', { event: 'hello', timestamp: Date.now() })
+
+    report.action.should.equal('RESPOND')
+    keys(report).should.eql(['commands', 'newState', 'page', 'payment', 'platform', 'publish', 'responses', 'timestamp', 'user'])
+  })
+
+  it('keeps the published shape of a run with no update', async () => {
+    const m = new Machine()
+    m.getForm = () => Promise.resolve([{ logic: [], fields: [{ type: 'short_text', title: 'foo', ref: 'foo' }] }, 'foo'])
+    const report = await m.run({ state: 'RESPONDING', qa: [], forms: ['foo'] }, 'bar', text)
+
+    report.action.should.equal('NONE')
+    keys(report).should.eql(['newState', 'page', 'platform', 'publish', 'timestamp', 'user'])
+  })
+
+  it('keeps the published shape of a reset', async () => {
+    const m = new Machine()
+    const resetReferral = { ...referral, payload: { ...referral.payload, referral: { ...referral.payload.referral, ref: 'form.reset' } } }
+    const report = await m.run({ state: 'QOUT', qa: [], forms: ['foo'] }, 'bar', resetReferral)
+
+    report.action.should.equal('RESET')
+    keys(report).should.eql(['newState', 'page', 'platform', 'publish', 'timestamp', 'user'])
+  })
+
+  it('keeps the published shape of an actionsResponses failure', async () => {
+    const m = new Machine()
+    m.transition = () => ({ newState: {}, output: { action: 'RESPOND' } })
+    m.actionsResponses = () => Promise.reject(new Error('foo'))
+    const report = await m.run({ state: 'QOUT' }, 'bar', { event: 'hello', timestamp: Date.now() })
+
+    report.action.should.equal('RESPOND')
+    keys(report).should.eql(['error', 'newState', 'page', 'platform', 'publish', 'timestamp', 'user'])
+  })
+
+  it('leaves reports that never carried an action as they were', async () => {
+    const m = new Machine()
+    m.transition = () => { throw new Error('foo') }
+    const report = await m.run({ state: 'QOUT' }, 'bar', { event: 'hello', timestamp: Date.now() })
+
+    should.not.exist(report.action)
+    keys(report).should.eql(['error', 'page', 'platform', 'publish', 'timestamp', 'user'])
   })
 })
