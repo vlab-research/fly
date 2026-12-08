@@ -38,6 +38,7 @@ Designed as a stateless Rust service for simplicity and performance; Kafka is th
 | `KAFKA_BROKERS` | Yes | — | Comma-separated Kafka broker addresses (e.g., `kafka:9092` in dev, `broker1:9092,broker2:9092` in prod) |
 | `BOTSERVER_EVENT_TOPIC` | No | `events` | Kafka topic for publishing events. Alias: `VLAB_EVENT_TOPIC`. |
 | `SYNTHETIC_REQUIRE_CONVERSATION` | No | `false` | When `true`/`1`, `POST /synthetic` returns 400 if `account_id` or `platform` is missing. Off means accept-and-log. See *The conversation triple*. Declared explicitly in `devops/values/{production,staging}.yaml` so flipping it is a committed-file edit, not a live mutation. |
+| `RUST_LOG` | No | `hermes=info` | Log level filter (`tracing` `EnvFilter` syntax, e.g. `hermes=debug`). Unset or unparseable falls back to the default. |
 | `PORT` | No | `3000` | HTTP listen port |
 | `DASHBOARD_URL` | No | — | Unused (placeholder for future template status polling) |
 | `AUTH0_DASHBOARD_SECRET` | No | — | Unused (placeholder for future auth) |
@@ -346,6 +347,31 @@ deployed — otherwise in-flight posters 400 mid-rollout:
 |---|---|
 | absent, or anything but `true`/`1` — the default | accept, stamp what derives, log the gap |
 | `true` or `1` (case-insensitive) | 400, produce nothing |
+
+### Log format
+
+One JSON object per line on stdout, no ANSI colour (`src/logging.rs`):
+
+```json
+{"timestamp":"2026-12-08T19:02:12.628432Z","level":"WARN","message":"[STANDBY] dropped event for thread owned by another app","tag":"STANDBY","account_id":"page1"}
+```
+
+- `timestamp` is RFC 3339 UTC, `level` is tracing's upper case (`INFO`, `WARN`, `ERROR`), and the
+  line text is under `message`, not `msg`. The Fly logging standard
+  (`planning/logging-normalization.md` §3.2) names these `ts`, lowercase `level` and `msg`;
+  renaming them needs a custom event formatter, so hermes keeps tracing's names.
+- Every anomaly carries `tag` (`DROP`, `STANDBY`, `ERR`, `NO_CONVERSATION_*`, ...) as a field, and
+  the bracketed `[TAG]` text stays at the start of `message`, so both `|= "DROP"` and
+  `| json | tag="DROP"` match.
+- **No webhook body is ever logged, at any level.** Lines carry ids and kinds only: `object`,
+  `field`, `account_id` (or `entry_id`), `reason`, `provider`, `poster`, `event_type`. Values read
+  out of a webhook pass through `logging::label`, which keeps lowercase id-shaped strings and
+  replaces anything else with `invalid`, so a malformed payload cannot put a name, number or text
+  in a field. `tests/logging.rs` posts payloads with a phone number, profile name and message
+  text through dropped, standby and no-conversation paths at trace level and asserts none of it
+  (and no `\x1b[`) is in the output.
+- Kafka delivery failures log `user_id` (the key) and the error; a failed dashboard forward logs
+  the HTTP status, not the response body.
 
 Greppable log tags, deliberately distinct so "the poster did not send it" is never confused
 with "hermes could not derive it":
