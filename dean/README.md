@@ -201,6 +201,20 @@ bug already fixed in `Timeouts`: unrelated events (moviehouse clips, earlier
 payments) falsely exhausted the budget, biased hardest against respondents
 furthest through a survey. Regression tests: `payment_scoping_test.go`.
 
+## Logging
+
+Dean writes one JSON object per line on stdout through the shared
+`github.com/vlab-research/fly/logging` module (`logging.Init("dean", LOG_LEVEL)`;
+standard in `planning/logging-normalization.md` §3). `LOG_LEVEL` is `debug`,
+`info` (default), `warn` or `error`. Event values are never logged.
+
+| `msg` | Level | Fields | Meaning |
+|---|---|---|---|
+| `event sent` | info | `user_id`, `account_id`, `platform`, `event_type` | one line per event POSTed to hermes, so "what did Dean send to X" is `{container="dean"} \|= "<user_id>"` |
+| `dean run finished` | info | `events_sent` | the per-run summary |
+| `botserver rejected event` | error | `user_id`, `account_id`, `platform`, `event_type`, `status`, `err` | a non-200 from hermes. Dean then exits non-zero. `err` keeps the text `Non 200 response from Botserver: <code>` |
+| `dean failed`, `dean cannot start` | error | `err` | fatal startup or query faults |
+
 ## Testing
 
 ### Running Tests
@@ -249,6 +263,7 @@ docker rm vlab-cockroach
 
 Dean uses environment variables for configuration. Key variables include:
 
+- `LOG_LEVEL`: `debug`, `info` (default), `warn` or `error`.
 - `DEAN_TIMEOUT_MAX_PAST`: Maximum duration in the past to trigger timeouts (e.g., "24h", "20d"). Timeouts older than this will be ignored.
 - `DEAN_TIMEOUT_BLACKLIST`: Comma-separated list of form shortcodes to exclude from timeout processing
 - `DEAN_FOLLOWUP_PLATFORMS`: Comma-separated allowlist of platforms (`messenger`, `whatsapp`) that receive follow-ups; unknown or empty is a startup error. See "`DEAN_FOLLOWUP_PLATFORMS`" above.
