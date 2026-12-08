@@ -49,11 +49,17 @@ type UserTarget struct {
 	DestinationForm string // always set by caller; resolved before passing to sender
 }
 
+// sendTimeout bounds one POST. hermes answers /synthetic as soon as the event
+// is queued for Kafka, in milliseconds. A send that hangs blocks the whole run,
+// and readers call a run interrupted after 2 minutes without a saved attempt,
+// so this must stay well under that.
+const sendTimeout = 10 * time.Second
+
 // New creates a new Sender instance
 func New(botserverURL string, rateLimit time.Duration, dryRun bool) *Sender {
 	return &Sender{
 		botserverURL: botserverURL,
-		client:       &http.Client{},
+		client:       &http.Client{Timeout: sendTimeout},
 		rateLimit:    rateLimit,
 		dryRun:       dryRun,
 	}

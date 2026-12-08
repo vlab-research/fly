@@ -544,3 +544,51 @@ func TestBuildBailoutEvent_UserListBail(t *testing.T) {
 		t.Errorf("Expected platform=messenger, got %s", event.Platform)
 	}
 }
+
+// A send that hangs times out as a failed attempt carrying its error, and the
+// run goes on to the next user.
+func TestSendBailouts_HungSendTimesOut(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var event BailoutEvent
+		json.Unmarshal(body, &event)
+		if event.User == "hung" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	sender := New(server.URL, 0, false)
+	if sender.client.Timeout != sendTimeout {
+		t.Fatalf("Expected the client to time out after %v, got %v", sendTimeout, sender.client.Timeout)
+	}
+	sender.client.Timeout = 50 * time.Millisecond
+
+	users := []UserTarget{
+		{UserID: "hung", PageID: "page1", Platform: "whatsapp", DestinationForm: "exit-form"},
+		{UserID: "next", PageID: "page1", Platform: "whatsapp", DestinationForm: "exit-form"},
+	}
+	var attempts []Attempt
+	start := time.Now()
+	if err := sender.SendBailouts(context.Background(), users, nil, collect(&attempts)); err != nil {
+		t.Fatalf("Expected the run to continue past a timed-out send, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Expected the hung send to time out quickly, took %v", elapsed)
+	}
+
+	if len(attempts) != 2 {
+		t.Fatalf("Expected 2 attempts, got %d", len(attempts))
+	}
+	if attempts[0].Err == nil || !strings.Contains(attempts[0].Err.Error(), "Timeout") {
+		t.Errorf("Expected the hung send to fail with a timeout, got %v", attempts[0].Err)
+	}
+	if attempts[1].Err != nil {
+		t.Errorf("Expected the next send to succeed, got %v", attempts[1].Err)
+	}
+}
