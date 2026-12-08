@@ -73,7 +73,7 @@ versionHermes: &vhermes v0.0.10
 #   (VIR-113, PR #211). Also carries the VIR-46 payment fixes. Pairs with
 #   message-worker v0.1.31.
 versionReplybot: &vreplybot v0.0.233
-versionLinksniffer: &vlinksniffer v0.0.9
+versionLinksniffer: &vlinksniffer v0.0.10
 # v0.0.48: FollowUps measures from states.last_inbound and only nudges
 #   someone who has answered (PR #180). REQUIRES MIGRATION 33 -- the query
 #   names the column -- and DEAN_FOLLOWUP_MAX of 23 hours below.
@@ -104,7 +104,7 @@ versionExporter: &vexporter v0.8.3
 # v0.2.8: bail platform comes from the owner's credential (VIR-60, VIR-64);
 # see production.yaml.
 # v0.2.9: user_list bails may carry conditions (VIR-111); see production.yaml.
-versionExodus: &vexodus v0.2.11
+versionExodus: &vexodus v0.2.12
 # v0.1.31: WhatsApp button and list-row ids carry {value, ref} (VIR-113).
 # v0.1.32: chat-events partitioner matches hermes (murmur2_random).
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
