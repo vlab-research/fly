@@ -81,7 +81,7 @@ already knows how to read it:
 }
 ```
 
-- `current_state` becomes an explicit machine value (e.g. `FRESH`), so an
+- `current_state` becomes an explicit machine value: **`FORGOTTEN`**, so an
   inbound message from a forgotten user starts the machine at `START` **by
   explicit state**, enforcing opt-out/blocked first.
 - 🔴 **Lesson of [`platform-guess-expiry.md`](./platform-guess-expiry.md):
@@ -229,7 +229,7 @@ read or KMS decrypt**, so nothing is quiet for four months again.
 |---|---|---|
 | **A** | Meta backlog runbook + callback URL + attestation table | nothing — urgent |
 | **B** | `ERASE` event + eraser job + repeat-until-quiet + verification/alerts | event envelope (exists); works entirely on hot data |
-| **C** | Fresh-start horizon: archival job (encrypt → object → verify object → delete rows → generate thin record), `F` config per study, `FRESH` machine state, replay regression tests (identity-complete: platform, account_id, user_id — the `platform-guess-expiry` class of bug is the one to test for) | B (same delete machinery), Tier 2 snapshot checkpointing (`cockroachdb-cost-reduction-plan.md`) |
+| **C** | Fresh-start horizon: archival job (encrypt → object → verify object → delete rows → generate thin record), `F` config per study, `FORGOTTEN` machine state, replay regression tests (identity-complete: platform, account_id, user_id — the `platform-guess-expiry` class of bug is the one to test for) | B (same delete machinery), Tier 2 snapshot checkpointing (`cockroachdb-cost-reduction-plan.md`) |
 | **D** | Study-close sweep + manifest + restore flow + lifecycle backstop | C |
 | **E** | Fold into the cost plan's Tier 4: re-measure `messages`, re-provision smaller PVCs **before 2027-09-22** (commitment end) | C+D |
 
