@@ -12,7 +12,7 @@
 #   devops/loki-privacy-check.sh --selftest
 #
 #   -n  namespace, default vprod
-#   -s  window start: anything `date -d` accepts, or 6h / 2d shorthand. Default 24h
+#   -s  window start: anything `date -d` accepts, or 30m / 6h / 2d shorthand. Default 24h
 #   -e  window end, default now
 #   -l  Loki base URL, default http://localhost:3100
 #   -j  containers that log JSON (checks 1 and 2)
@@ -68,6 +68,8 @@ to_epoch() {
   local v=$1
   case $v in
     now) date -u +%s ;;
+    # Matched before `date -d`, which reads a bare "10m" as 10:00 in military zone M.
+    *[0-9]m) date -u -d "${v%m} minutes ago" +%s ;;
     *[0-9]h) date -u -d "${v%h} hours ago" +%s ;;
     *[0-9]d) date -u -d "${v%d} days ago" +%s ;;
     *) date -u -d "$v" +%s ;;
