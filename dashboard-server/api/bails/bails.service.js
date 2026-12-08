@@ -52,6 +52,8 @@ const updateBail = ({ id }, bailId, bail) => exodus(BailsUtil.updateBail(id, bai
 const deleteBail = ({ id }, bailId) => exodus(BailsUtil.deleteBail(id, bailId));
 const previewBail = ({ id }, definition) => exodus(BailsUtil.previewBail(id, definition));
 const bailEvents = ({ id }, bailId) => exodus(BailsUtil.getBailEvents(id, bailId));
+const bailAttempts = ({ id }, bailId, eventId, query) =>
+  exodus(BailsUtil.getBailAttempts(id, bailId, eventId, query));
 const userBailEvents = ({ id }, limit) => exodus(BailsUtil.getUserEvents(id, limit));
 
 module.exports = {
@@ -64,5 +66,6 @@ module.exports = {
   deleteBail,
   previewBail,
   bailEvents,
+  bailAttempts,
   userBailEvents,
 };
