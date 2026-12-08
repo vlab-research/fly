@@ -51,6 +51,9 @@ export RELOADLY_SANDBOX=true
 
 # BotServer
 export BOTSERVER_URL=http://localhost:8080/synthetic
+
+# Logging (optional): debug | info | warn | error, default info
+export LOG_LEVEL=info
 ```
 
 ### Running Tests
@@ -219,6 +222,7 @@ blocking is what caused the 2026-08-17 incident.
 | `dingconnect.go` | DingConnect provider. A **thin adapter**: unmarshal vlab's payment block, call `go-dingconnect`, map the outcome onto `Result` and metrics |
 | `classify.go` | **Pure** mapping from provider error code to recovery class. Decides whether a failure is sent at all |
 | `metrics.go` | Prometheus collectors and the `/metrics` endpoint |
+| `logfields.go` | The fields a payment log line may carry (ids only), and the fault types `checkError` logs one line per |
 
 ## Payment Providers
 
@@ -815,6 +819,7 @@ straight through the queue telling every respondent their payment had failed.
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | BOTSERVER_URL | - | Yes | URL to botserver for sending payment results |
+| LOG_LEVEL | `info` | No | `debug`, `info`, `warn` or `error`. An unknown value is a startup error |
 
 ## Environment Variables
 
@@ -1057,8 +1062,9 @@ a mismatch fails one test instead of killing the run.
 
 ### Error wrapping contract
 
-`Process()` annotates JSON parse failures with the offending Kafka payload and
-wraps with `%w`. Use `%w` (never `%s`) when adding context to an error here:
+`Process()` annotates JSON parse failures with the message's topic, partition
+and offset (never its value, which holds the payout) and keeps the decode
+error reachable through `Unwrap`. Use `%w` (never `%s`) when adding context to an error here:
 the package inspects concrete error types to tell a malformed payload apart
 from a system fault (see the `*json.SyntaxError` branch in `reloadly.go`), and
 `%s` flattens the error to an opaque `*errors.errorString`, silently breaking
@@ -1162,10 +1168,48 @@ not any counter here moved.
 
 ### Logging
 
-All requests logged to stdout:
-- HTTP request dumps (via httputil.DumpRequestOut) for HTTP provider debugging
-- Error messages and stack traces
-- Kafka consumer metrics
+dinersclub logs through the shared Go module `fly/logging`
+([`logging/README.md`](../logging/README.md)): one JSON object per line on
+stdout, following the Fly logging standard in
+`planning/logging-normalization.md` §3. `LOG_LEVEL` sets the level (default
+`info`).
+
+```json
+{"ts":"2026-12-08T19:09:05.128Z","level":"warn","msg":"payment failure withheld","service":"dinersclub","user_id":"<user_id>","account_id":"<account_id>","provider":"reloadly","platform":"whatsapp","payment_id":"payment-1","error_code":"INSUFFICIENT_BALANCE","recovery":"precondition"}
+```
+
+**A payment line carries ids, never the payment.** `user_id`, `account_id`,
+`platform`, `provider`, `payment_id` (the payment block's `id`), `error_code`,
+`recovery`. Never the payout number, operator, amount, provider message text,
+request or response body: those live in the payment event and in the Result
+written to the respondent's state, which is where a payment is investigated.
+The module's guard drops payload keys and refuses to marshal whole structs, but
+the rule is kept at the call site first.
+
+| `msg` | Level | When |
+|---|---|---|
+| `payment succeeded` | info | a payout succeeded; the result is being sent |
+| `payment failure sent` | info | a `respondent` failure; the respondent hears about it |
+| `payment failure withheld` | warn | a `transient`/`precondition` failure; nothing sent, dean re-drives |
+| `unclassified payment error code` | warn | a code `classify.go` does not know (withheld as `precondition`) |
+| `dingconnect pin drift` | warn | `error_tag: "PIN_DRIFT"`, with `error_code`, `drift` (the metric's `reason`) and the library `reason` |
+| `dingconnect delivered value outside expected` | warn | `sku` and `mismatch_pct` (the gap as a percentage of expected), never the values |
+| `dingconnect payment declares tolerance 0` | warn | see "Configuring a payment" |
+| `unmapped dingconnect resolution reason` | warn | add the reason to `resolutionReasonToCode` |
+| `payment processing fault` | error | one line per fault from a batch: `err`, plus the payment's ids, or `topic`/`partition`/`offset` for a message that is not a payment event |
+| `kafka consumer failed`, `dinersclub cannot start` | error | followed by exit 1 |
+| `payment batch`, `payout attempt` | debug | counts and ids only |
+
+The botserver error text `Non 200 response from Botserver: <status>` is
+unchanged and appears as a fault's `err`.
+
+Two sources are outside the table. `spine` logs `Consumed N messages as batch
+from Kafka` with the stdlib `log` package, which the module bridges to a JSON
+`info` line with that text as `msg`. librdkafka writes its own `%4|...` lines
+from C, straight to stderr, so those stay plain text.
+
+Find a payment's lines in Loki with
+`{container="dinersclub"} | json | user_id="<user_id>"`.
 
 ### Cache Metrics
 
@@ -1184,17 +1228,11 @@ misses := cache.Metrics.Misses()
 
 ### Debugging HTTP Provider
 
-Enable request logging:
-```go
-// httputil.DumpRequestOut logs full request to stdout
-dump, _ := httputil.DumpRequestOut(req, true)
-log.Println(string(dump))
-```
-
-This includes:
-- HTTP method and URL
-- All headers
-- Request body
+Requests are not logged at any level: after interpolation they hold the
+researcher's secrets and the payout. Debug from the Result instead — the
+respondent's state holds the provider's response or error message and the
+status code (`e_payment_*`), and a local run against a request bin shows the
+exact request.
 
 ## Common Issues
 
@@ -1246,15 +1284,15 @@ Signature — the pod restarts on a near-exact 5-minute cycle, and the consumer
 group's committed offset never moves while lag climbs:
 
 ```
-Consumed 2 messages as batch from Kafka
+{"level":"info","msg":"Consumed 2 messages as batch from Kafka",...}
 %4|...|MAXPOLL|rdkafka#consumer-1| Application maximum poll interval (300000ms)
       exceeded by 228ms (adjust max.poll.interval.ms ...): leaving group
-DinersClub failed from Kafka error: Local: Group partition assignment lost
+{"level":"error","msg":"kafka consumer failed","err":"Local: Group partition assignment lost",...}
 ```
 
 This is **not** a Kafka fault. A provider call is hanging long enough that the
 batch outruns spine's 300s poll interval; Kafka evicts the group, the batch is
-never committed, `monitor()` calls `log.Fatalf`, and the restarted pod re-reads
+never committed, `monitor()` exits, and the restarted pod re-reads
 the identical messages and hangs again. It cannot self-heal — the alert
 `KafkaConsumerStuck` fires for it.
 

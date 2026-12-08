@@ -2,13 +2,14 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/vlab-research/fly/logging"
 )
 
 // Metrics for dinersclub.
@@ -212,7 +213,7 @@ func serveMetrics(port int) {
 	mux.Handle("/metrics", promhttp.Handler())
 
 	addr := fmt.Sprintf(":%d", port)
-	log.Printf("DinersClub serving metrics on %s/metrics", addr)
+	slog.Info("serving metrics", slog.String("addr", addr), slog.String("path", "/metrics"))
 
 	srv := &http.Server{
 		Addr:              addr,
@@ -220,6 +221,6 @@ func serveMetrics(port int) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil {
-		log.Printf("DinersClub metrics server stopped: %v", err)
+		slog.Error("metrics server stopped", logging.Err(err))
 	}
 }
