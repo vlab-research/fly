@@ -58,7 +58,7 @@ async function onHandover(handover) {
     new_owner_app_id_type: typeof newOwner,
     previous_owner_app_id: passControl.previous_owner_app_id,
     our_app_id: ECHO_APP_ID,
-    metadata: passControl.metadata,
+    metadataKeys: Object.keys(passControl.metadata || {}),
   })
 
   // Only react when control was passed to us specifically.
@@ -101,11 +101,11 @@ async function onMessage(messaging) {
 
   awaitingReply.delete(userId)
   const text = message.text || '(a non-text message)'
-  log('onMessage: got the awaited reply — echoing and handing control back to Fly', { userId, text, flyAppId: FLY_APP_ID })
+  log('onMessage: got the awaited reply — echoing and handing control back to Fly', { userId, textLength: text.length, flyAppId: FLY_APP_ID })
   await sendMessage(userId, `${ECHO_PREFIX}"${text}"${RETURN_SUFFIX}`)
   log('onMessage: echo message sent', { userId })
   await passThreadControl(userId, FLY_APP_ID, { smoke_echo: 'ok', echo_text: text })
-  log('onMessage: passThreadControl back to Fly complete', { userId, flyAppId: FLY_APP_ID, metadata: { smoke_echo: 'ok', echo_text: text } })
+  log('onMessage: passThreadControl back to Fly complete', { userId, flyAppId: FLY_APP_ID })
 }
 
 // Manual recovery endpoint. If a smoke run is interrupted while smoke-echo owns
@@ -152,7 +152,7 @@ const passback = async ctx => {
 
 const handleWebhook = async ctx => {
   const entries = (ctx.request.body && ctx.request.body.entry) || []
-  log('POST /webhook received', { entryCount: entries.length, body: ctx.request.body })
+  log('POST /webhook received', { entryCount: entries.length })
 
   for (const [i, entry] of entries.entries()) {
     // Route by the event's CONTENT, not by which array it arrived in. Facebook

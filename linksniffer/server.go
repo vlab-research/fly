@@ -150,7 +150,7 @@ func (s *Server) forward(c echo.Context) error {
 	if err != nil {
 		// This said "Error sending event" before, which pointed debugging at the
 		// wrong subsystem entirely -- nothing has been sent at this point.
-		log.Printf("[LINKSNIFFER_BAD_URL] id=%s url=%q could not be unescaped: %v", id, u, err)
+		log.Printf("[LINKSNIFFER_BAD_URL] id=%s could not be unescaped: %v", id, err)
 		e := fmt.Errorf("URL could not be unescaped: %v", u)
 		return echo.NewHTTPError(http.StatusBadRequest, e)
 	}
