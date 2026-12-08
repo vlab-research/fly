@@ -1,9 +1,10 @@
 'use strict';
 
 const { healthFindings, platformNotices } = require('./health.service');
+const { log } = require('../../lib/log');
 
 function handle(err, res) {
-  console.error('Health API Error:', err);
+  log.error({ err }, 'health request failed');
   const status = err.status || 500;
   res.status(status).json({ error: { message: err.message } });
 }

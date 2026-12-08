@@ -41,6 +41,7 @@
 const { planReconcile, DEFAULT_RECONCILE_POLICY, parseDuration } = require('./media.core');
 const { classifyAccount } = require('./media.providers');
 const { uploadHandle } = require('./media.handles');
+const { log } = require('../../lib/log');
 
 // --------------------------------------------------------------------------
 // Bounds
@@ -212,11 +213,7 @@ function takeBudget(ordered, assets, limits, used) {
 // --------------------------------------------------------------------------
 
 function defaultLog(level, message, fields) {
-  const line = fields ? `${message} ${JSON.stringify(fields)}` : message;
-  // eslint-disable-next-line no-console
-  (level === 'error' ? console.error : level === 'warn' ? console.warn : console.log)(
-    `[media/reconcile] ${line}`,
-  );
+  log[level](fields || {}, message);
 }
 
 /**
@@ -235,7 +232,7 @@ async function readOwner({ owner, mediaQuery, credentialQuery, log }) {
     ]);
     return { accounts: accounts || [], assets: assets || [], handles: handles || [] };
   } catch (e) {
-    log('error', `could not read state for owner ${owner.email}: ${e.message}`);
+    log('error', 'could not read state for owner', { userid: owner.userid, err: e });
     return null;
   }
 }
@@ -355,7 +352,9 @@ async function reconcile({
       if (!c.ok && !skippedLogged.has(c.accountId)) {
         skippedLogged.add(c.accountId);
         summary.accountsSkipped += 1;
-        say('info', `no handles kept for account ${c.accountId}: ${c.reason}`, {
+        say('info', 'no handles kept for account', {
+          account_id: c.accountId,
+          reason: c.reason,
           platform: c.platform,
           provider: c.provider,
         });
@@ -399,7 +398,7 @@ async function reconcile({
       // fresh handle alone is the correct outcome, not a failure.
     } catch (e) {
       summary.failed += 1;
-      say('warn', `prune failed for ${action.assetId}/${action.accountId}: ${e.message}`);
+      say('warn', 'prune failed', { asset_id: action.assetId, account_id: action.accountId, err: e });
     }
   }
 
@@ -454,7 +453,7 @@ async function reconcile({
         // MinIO may be briefly unavailable; the next tick retries.
         summary.failed += live.length;
         used.actions += live.length;
-        say('warn', `could not fetch bytes for asset ${assetId}: ${e.message}`);
+        say('warn', 'could not fetch bytes for asset', { asset_id: assetId, err: e });
         continue;
       }
 
@@ -488,14 +487,18 @@ async function reconcile({
           summary.failed += 1;
           const failures = (streak.get(action.accountId) || 0) + 1;
           streak.set(action.accountId, failures);
-          say(
-            'warn',
-            `${action.type}:${action.reason} failed for ${assetId}/${action.accountId} ` +
-              `(${action.platform}/${action.provider}): ${e.message}`,
-          );
+          say('warn', 'action failed', {
+            action: action.type,
+            reason: action.reason,
+            asset_id: assetId,
+            account_id: action.accountId,
+            platform: action.platform,
+            provider: action.provider,
+            err: e,
+          });
           if (failures >= max.accountFailures) {
             broken.add(action.accountId);
-            say('warn', `account ${action.accountId} failed ${failures} uploads in a row; skipping it for this run`);
+            say('warn', 'account failed uploads in a row; skipping it for this run', { account_id: action.accountId, failures });
           }
         }
       }
@@ -516,7 +519,8 @@ async function reconcile({
   // schedule or the cap needs to change.
   if (deferred.length) {
     const shown = deferred.slice(0, max.logDeferred);
-    say('warn', `deferred ${deferred.length} action(s) to the next tick — the per-run bound was reached`, {
+    say('warn', 'deferred actions to the next tick: the per-run bound was reached', {
+      deferred: deferred.length,
       maxActions: max.maxActions,
       maxBytes: max.maxBytes,
       deferredBytes: summary.deferredBytes,

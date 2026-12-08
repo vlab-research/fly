@@ -1,6 +1,7 @@
 const { Credential } = require('../../queries');
 const { syncAccountMedia } = require('../media/media.deps');
 const { withoutSecrets } = require('./credentials.core');
+const { log } = require('../../lib/log');
 
 // TODO: create unified error handler to clean this up!
 // and make useful error codes
@@ -13,7 +14,7 @@ exports.createCredential = async function (req, res) {
     syncAccountMedia({ entity: req.body.entity, key: req.body.key, details: req.body.details });
     return res.status(201).json(cred);
   } catch (e) {
-    console.error(e)
+    log.error({ err: e }, 'credentials request failed');
 
     if (e.code && e.code === '23505') {
       return res.status(400).json(e);
@@ -39,7 +40,7 @@ exports.updateCredential = async function (req, res) {
     syncAccountMedia({ entity: req.body.entity, key: req.body.key, details: req.body.details });
     return res.status(200).json(cred);
   } catch (e) {
-    console.error(e)
+    log.error({ err: e }, 'credentials request failed');
     return res.status(500).send(e);
   }
 }
@@ -51,7 +52,7 @@ exports.getCredentials = async function (req, res) {
     const creds = await Credential.get({ email });
     return res.status(200).json(creds.map(withoutSecrets));
   } catch (e) {
-    console.error(e)
+    log.error({ err: e }, 'credentials request failed');
     return res.status(500).send(e);
   }
 }

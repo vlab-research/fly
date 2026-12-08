@@ -1,9 +1,10 @@
 'use strict';
 
 const { startExport, listExports } = require('./exports.service');
+const { log } = require('../../lib/log');
 
 function handle(err, res) {
-  console.error(err);
+  log.error({ err: err }, 'exports request failed');
   res.status(500).end();
 }
 
@@ -17,7 +18,7 @@ exports.getAll = async (req, res) => {
 
     res.status(200).send(await listExports({ email }));
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'exports request failed');
     res.status(500).send(err);
   }
 };
@@ -37,7 +38,7 @@ exports.getBySurvey = async (req, res) => {
 
     res.status(200).send(await listExports({ email, survey_name: survey }));
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'exports request failed');
     res.status(500).send(err);
   }
 };

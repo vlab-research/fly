@@ -23,6 +23,7 @@ const {
 } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const { buildServer } = require('./mcp.server');
+const { log } = require('../../lib/log');
 
 const jsonRpcError = (code, message) => ({
   jsonrpc: '2.0',
@@ -66,7 +67,7 @@ async function handlePost(req, res) {
     // that has already ended.
     await transport.handleRequest(req, res, req.body);
   } catch (err) {
-    console.error('[mcp] request failed:', err);
+    log.error({ err }, 'mcp request failed');
     if (!res.headersSent) {
       res.status(500).json(jsonRpcError(-32603, 'Internal server error'));
     }

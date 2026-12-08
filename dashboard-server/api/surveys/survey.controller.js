@@ -2,6 +2,7 @@
 
 const { Survey } = require('../../queries');
 const { registerSurveyVersion, NO_TYPEFORM_CREDENTIAL } = require('./survey.service');
+const { log } = require('../../lib/log');
 
 // Guards the ::UUID cast in Survey.update, which would otherwise 500 on junk.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -43,11 +44,11 @@ exports.postOne = async (req, res) => {
     // A SurveyFailure is the caller's own bad input and its message is safe to
     // return; anything else is ours and must not be echoed.
     if (err && err.expected) {
-      console.error(err.message);
+      log.error({ err }, 'survey request failed');
       return res.status(400).send(err.message);
     }
 
-    console.error(err);
+    log.error({ err: err }, 'survey request failed');
     res.status(500).send(err);
   }
 };
@@ -64,7 +65,7 @@ exports.getAll = async (req, res) => {
 
     res.status(200).send(surveys);
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'survey request failed');
     res.status(500).send(err);
   }
 };
@@ -96,7 +97,7 @@ exports.putSettings = async (req, res) => {
     res.status(200).send(settings);
 
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'survey request failed');
     res.status(500).send(err);
   }
 };
