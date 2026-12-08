@@ -23,6 +23,9 @@ type BailEvent struct {
 	DefinitionSnapshot json.RawMessage  `json:"definition_snapshot"`
 	Error              *json.RawMessage `json:"error,omitempty"`
 	ExecutionResults   *json.RawMessage `json:"execution_results,omitempty"`
+	// Written by StartRun only; the read queries below do not select them.
+	UsersTargeted *int       `json:"users_targeted,omitempty"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 }
 
 // BailEventSummary is a lightweight projection used for the bail list endpoint.

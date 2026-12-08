@@ -42,15 +42,21 @@ func main() {
         {UserID: "user789", PageID: "page101"},
     }
 
-    // Send bailouts
-    count, err := s.SendBailouts(ctx, users, "exit-form", map[string]interface{}{
-        "reason": "timeout",
-    })
+    // Send bailouts; onAttempt sees every send, failed ones with Err set.
+    // Returning an error from it stops sending.
+    bailed := 0
+    err := s.SendBailouts(ctx, users, map[string]interface{}{"reason": "timeout"},
+        func(a sender.Attempt) error {
+            if a.Err == nil {
+                bailed++
+            }
+            return nil
+        })
 
     if err != nil {
-        log.Printf("Completed with errors: %v", err)
+        log.Printf("Stopped early: %v", err)
     }
-    log.Printf("Successfully bailed %d users", count)
+    log.Printf("Successfully bailed %d users", bailed)
 }
 ```
 
@@ -61,7 +67,7 @@ func main() {
 s := sender.New("http://gbv-botserver/synthetic", 1*time.Second, true)
 
 // This will log what would be sent without making HTTP requests
-count, err := s.SendBailouts(ctx, users, "test-form", nil)
+err := s.SendBailouts(ctx, users, nil, onAttempt)
 ```
 
 ### Single Bailout
@@ -123,8 +129,8 @@ The sender uses a "fail fast and loud" approach:
 
 - Errors are logged immediately when they occur
 - `SendBailouts` continues processing remaining users even if individual sends fail
-- Returns both success count and the last error encountered
-- Context cancellation is checked between each send
+- Every send, successful or not, is reported to `onAttempt` (`Attempt{UserID, PageID, AttemptedAt, Err}`) as soon as it returns; dry runs report successes
+- Returns an error only when it stopped early: context cancelled (checked between sends) or `onAttempt` returned an error
 
 ## Testing
 
