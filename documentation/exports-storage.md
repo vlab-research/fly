@@ -74,7 +74,7 @@ Both endpoints return an array of export status rows, most recent first. Each ro
     "id": "550e8400-...",
     "user_id": "<email>",
     "survey_id": "<survey name>",
-    "status": "Completed",
+    "status": "Finished",
     "export_link": "https://storage.example.com/exports/...",
     "source": "responses",
     "options": { "pivot": true, ... },
