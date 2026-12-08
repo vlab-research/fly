@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
+	"os"
 	"time"
 
 	"github.com/cenkalti/backoff"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgx/v4/pgxpool"
 	"github.com/nandanrao/chance"
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/spine"
 )
 
@@ -28,7 +30,7 @@ type GetProvider func(pool *pgxpool.Pool, event *PaymentEvent) (Provider, error)
 
 func handle(err error) {
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal("dinersclub cannot start", logging.Err(err))
 	}
 }
 
@@ -42,21 +44,13 @@ func (dc *DC) Process(messages []*kafka.Message) error {
 		if err != nil {
 			// Collect and carry on, do NOT return here. spine commits the
 			// batch once checkError has seen the result, so returning early
-			// used to abandon every message after this one -- silently, and
-			// with the offset moving past them. That was invisible only
-			// because checkError called log.Fatalf and the pod died before
-			// the commit; it stopped being invisible the moment it didn't.
+			// would abandon every message after this one -- silently, and
+			// with the offset moving past them.
 			//
-			// Wrap with %w, not %s. This error carries a concrete type that
-			// the package elsewhere inspects to distinguish a malformed
-			// payload from a system fault (see reloadly.go's
-			// *json.SyntaxError branch, which maps it to a user-facing
-			// JSON_SYNTAX_ERROR instead of retrying). Formatting the error
-			// with %s flattens it to an opaque *errors.errorString and
-			// silently breaks errors.As/errors.Is for every caller --
-			// including errors.Join below, which preserves the chain.
+			// The error names the message's position, not its value: the
+			// value is a payment event, payout number included.
 			recordFault("parse")
-			errs = append(errs, fmt.Errorf("Error parsing kakfa message: %s. Error: %w", string(m.Value), err))
+			errs = append(errs, newUnparseableMessage(m, err))
 			continue
 		}
 		tasks = append(tasks, pe)
@@ -66,6 +60,7 @@ func (dc *DC) Process(messages []*kafka.Message) error {
 	// maybe better for providers to have
 	// a fixed pool size, limit concurrent
 	// requests
+	slog.Debug("payment batch", slog.Int("messages", len(messages)), slog.Int("parsed", len(tasks)))
 	outch := chance.Pool(dc.cfg.PoolSize, chance.Flatten(tasks), dc.Work)
 
 	// Drain outch to completion. Returning mid-range leaves the pool's
@@ -92,8 +87,7 @@ func (dc *DC) sendResult(pe *PaymentEvent, res *Result) error {
 	b, err := json.Marshal(res)
 	jm := json.RawMessage(b)
 	if err != nil {
-		e := fmt.Errorf("Error marshalling result into json: %s. Error: %s", res.Error, err)
-		return e
+		return fmt.Errorf("Error marshalling result into json: %w", err)
 	}
 
 	op := func() error {
@@ -176,8 +170,11 @@ func (e *transientResultError) Error() string {
 func (dc *DC) payout(provider Provider, pe *PaymentEvent) (*Result, error) {
 	var res *Result
 	start := time.Now()
+	attempt := 0
 
 	op := func() error {
+		attempt++
+		slog.Debug("payout attempt", append(paymentAttrs(pe), slog.Int("attempt", attempt))...)
 		r, err := provider.Payout(pe)
 		if err != nil {
 			return err
@@ -228,6 +225,7 @@ func (dc *DC) deliver(pe *PaymentEvent, res *Result) error {
 	recordResult(pe, res)
 
 	if res.Success {
+		slog.Info("payment succeeded", paymentAttrs(pe)...)
 		return dc.sendResult(pe, res)
 	}
 
@@ -236,18 +234,21 @@ func (dc *DC) deliver(pe *PaymentEvent, res *Result) error {
 	if res.Error != nil {
 		code = res.Error.Code
 	}
+	attrs := append(paymentAttrs(pe), slog.String("error_code", code), slog.String("recovery", string(recovery)))
 
+	// An unknown code is withheld as a precondition; recoveryByCode in
+	// classify.go is where it gets a class.
 	if !known {
-		log.Printf("DinersClub saw an unclassified %s error code %q for user %s -- withholding it as a precondition. Add it to recoveryByCode in classify.go.",
-			pe.Provider, code, pe.Userid)
+		slog.Warn("unclassified payment error code", attrs...)
 	}
 
+	// The respondent stays in WAIT_EXTERNAL_EVENT and dean re-drives.
 	if recovery.Silent() {
-		log.Printf("DinersClub withholding %s failure for user %s: code=%s recovery=%s. Respondent stays in WAIT_EXTERNAL_EVENT; dean will re-drive the payment.",
-			pe.Provider, pe.Userid, code, recovery)
+		slog.Warn("payment failure withheld", attrs...)
 		return nil
 	}
 
+	slog.Info("payment failure sent", attrs...)
 	return dc.sendResult(pe, res)
 }
 
@@ -303,7 +304,10 @@ func (dc *DC) Job(pe *PaymentEvent) error {
 
 func (dc *DC) Work(i interface{}) interface{} {
 	pe := i.(*PaymentEvent)
-	return dc.Job(pe)
+	if err := dc.Job(pe); err != nil {
+		return &paymentFault{pe, err}
+	}
+	return nil
 }
 
 func contains(s []string, target string) bool {
@@ -337,12 +341,12 @@ func getProvider(pool *pgxpool.Pool, event *PaymentEvent) (Provider, error) {
 
 func monitor(errs <-chan error) {
 	e := <-errs
-	log.Fatalf("DinersClub failed from Kafka error: %v", e)
+	logging.Fatal("kafka consumer failed", logging.Err(e))
 }
 
 // checkError handles a fault from Process. It deliberately does NOT exit.
 //
-// spine commits the batch immediately after this returns, so log.Fatalf was
+// spine commits the batch immediately after this returns, so exiting was
 // the only thing standing between a fault and a lost message -- and it bought
 // that at the price of never committing anything. On 2026-08-17 that turned a
 // hung Reloadly into a crash loop that made zero progress for ~50 minutes:
@@ -357,10 +361,15 @@ func monitor(errs <-chan error) {
 // monitor() still exits, because a Kafka fault is not this: the consumer has
 // lost its group and nothing further will be processed anyway.
 func checkError(err error) {
-	log.Printf("DinersClub processing error (batch committed; respondents stay parked and dean will re-drive): %v", err)
+	for _, e := range splitErrors(err) {
+		slog.Error("payment processing fault", faultAttrs(e)...)
+	}
 }
 
 func main() {
+	if err := logging.Init("dinersclub", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("dinersclub cannot start", logging.Err(err))
+	}
 	cfg := getConfig()
 	pool := getPool(cfg)
 	poster := NewHTTPPoster(cfg.Botserver)

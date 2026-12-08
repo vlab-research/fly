@@ -58,7 +58,7 @@ impl EventProducer for KafkaProducer {
         tokio::spawn(async move {
             let record = FutureRecord::to(&topic).key(&key).payload(&payload);
             if let Err((e, _)) = producer.send(record, Timeout::After(Duration::ZERO)).await {
-                warn!(key = %key, "Kafka delivery failed: {}", e);
+                warn!(tag = "ERR", user_id = %key, err = %e, "Kafka delivery failed");
             }
         });
     }

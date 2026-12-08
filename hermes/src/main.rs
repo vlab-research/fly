@@ -10,15 +10,10 @@ use tower_http::limit::RequestBodyLimitLayer;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "hermes=info".into()),
-        )
-        .init();
+    hermes::logging::init();
 
     let config = Config::from_env().unwrap_or_else(|e| {
-        eprintln!("Config error: {}", e);
+        tracing::error!(err = %e, "config error");
         std::process::exit(1);
     });
 
@@ -26,12 +21,12 @@ async fn main() {
     let timeout_ms = config.kafka_connection_timeout_ms;
 
     let producer = KafkaProducer::new(&config.kafka_brokers).unwrap_or_else(|e| {
-        eprintln!("Failed to create Kafka producer: {}", e);
+        tracing::error!(err = %e, "failed to create Kafka producer");
         std::process::exit(1);
     });
 
     producer.wait_ready(timeout_ms).unwrap_or_else(|e| {
-        eprintln!("Kafka producer failed to become ready: {}", e);
+        tracing::error!(err = %e, "Kafka producer failed to become ready");
         std::process::exit(1);
     });
 
@@ -48,11 +43,11 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
         .await
         .unwrap_or_else(|e| {
-            eprintln!("Failed to bind to port {}: {}", port, e);
+            tracing::error!(port, err = %e, "failed to bind port");
             std::process::exit(1);
         });
 
-    tracing::info!("Listening on port {}", port);
+    tracing::info!(port, "listening");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -83,5 +78,5 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
 
-    tracing::info!("Shutdown signal received, draining...");
+    tracing::info!("shutdown signal received, draining");
 }

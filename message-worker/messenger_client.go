@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -93,11 +94,11 @@ func (c *MessengerClient) metaToken(ctx context.Context, platformAccountID strin
 }
 
 func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, userID string, message interface{}, platformContext json.RawMessage) (*SendMessageResponse, error) {
-	fmt.Printf("[MESSENGER-CLIENT] SendMessage called for user %s, platform_account %s\n", userID, platformAccountID)
+	ids := []any{slog.String("user_id", userID), slog.String("account_id", platformAccountID)}
+	slog.Debug("messenger send", ids...)
 
 	token, err := c.metaToken(ctx, platformAccountID)
 	if err != nil {
-		fmt.Printf("[MESSENGER-CLIENT] Failed to get token: %v\n", err)
 		// NOT a *PlatformError. A token lookup failure never reached the
 		// platform, so classifying it as one is wrong twice over: reportError
 		// tags *PlatformError as "FB", which the state machine turns into
@@ -112,7 +113,6 @@ func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, us
 		// EXPIRED credential already gets via fb code 190.
 		return nil, fmt.Errorf("failed to get token: %w", err)
 	}
-	fmt.Printf("[MESSENGER-CLIENT] Got token for platform_account %s\n", platformAccountID)
 
 	recipient := c.buildRecipient(userID, platformContext)
 
@@ -130,14 +130,8 @@ func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, us
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
-	dataStr := string(data)
-	if len(dataStr) > 200 {
-		dataStr = dataStr[:200] + "..."
-	}
-	fmt.Printf("[MESSENGER-CLIENT] Marshaled request: %s\n", dataStr)
 
 	url := c.baseURL + "/me/messages"
-	fmt.Printf("[MESSENGER-CLIENT] POSTing to URL: %s\n", url)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -146,27 +140,27 @@ func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, us
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
-	fmt.Printf("[MESSENGER-CLIENT] Executing HTTP POST request...\n")
+	slog.Debug("messenger request", append(ids, slog.String("endpoint", "messages"), slog.Int("request_bytes", len(data)))...)
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		fmt.Printf("[MESSENGER-CLIENT] HTTP request failed: %v\n", err)
+		slog.Debug("messenger request failed", append(ids, slog.String("endpoint", "messages"))...)
 		return nil, &PlatformError{
 			StatusCode: 0,
 			Message:    fmt.Sprintf("HTTP request failed: %v", err),
 			Retriable:  true,
+			Transport:  true,
 		}
 	}
 	defer resp.Body.Close()
-	fmt.Printf("[MESSENGER-CLIENT] Got HTTP response, status code: %d\n", resp.StatusCode)
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
-	fmt.Printf("[MESSENGER-CLIENT] Response body: %s\n", string(body))
+	slog.Debug("messenger response", append(ids, slog.String("endpoint", "messages"),
+		slog.Int("status", resp.StatusCode), slog.Int("response_bytes", len(body)))...)
 
 	if resp.StatusCode >= 400 {
-		fmt.Printf("[MESSENGER-CLIENT] HTTP error status %d\n", resp.StatusCode)
 		return nil, c.parseHTTPError(resp.StatusCode, body)
 	}
 
@@ -176,11 +170,11 @@ func (c *MessengerClient) SendMessage(ctx context.Context, platformAccountID, us
 	}
 
 	if fbResp.Error != nil {
-		fmt.Printf("[MESSENGER-CLIENT] Facebook API error: %+v\n", fbResp.Error)
+		slog.Debug("messenger api error", append(ids, slog.Int("error_code", fbResp.Error.Code))...)
 		return nil, c.parseFacebookError(fbResp.Error)
 	}
 
-	fmt.Printf("[MESSENGER-CLIENT] Success! MessageID: %s\n", fbResp.MessageID)
+	slog.Debug("messenger send ok", append(ids, slog.String("message_id", fbResp.MessageID))...)
 	return &SendMessageResponse{
 		MessageID: fbResp.MessageID,
 		Success:   true,
@@ -231,11 +225,11 @@ func isRetriableHTTPStatus(statusCode int) bool {
 }
 
 func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platformAccountID, targetAppID, metadata string) error {
-	fmt.Printf("[MESSENGER-CLIENT] PassThreadControl called for user %s, target_app_id %s\n", userID, targetAppID)
+	ids := []any{slog.String("user_id", userID), slog.String("account_id", platformAccountID)}
+	slog.Debug("messenger pass thread control", append(ids, slog.String("target_app_id", targetAppID))...)
 
 	token, err := c.metaToken(ctx, platformAccountID)
 	if err != nil {
-		fmt.Printf("[MESSENGER-CLIENT] Failed to get token: %v\n", err)
 		// NOT a *PlatformError. A token lookup failure never reached the
 		// platform, so classifying it as one is wrong twice over: reportError
 		// tags *PlatformError as "FB", which the state machine turns into
@@ -250,7 +244,6 @@ func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platfor
 		// EXPIRED credential already gets via fb code 190.
 		return fmt.Errorf("failed to get token: %w", err)
 	}
-	fmt.Printf("[MESSENGER-CLIENT] Got token for platform_account %s\n", platformAccountID)
 
 	body := map[string]interface{}{
 		"recipient": map[string]string{
@@ -262,7 +255,6 @@ func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platfor
 	bodyBytes, _ := json.Marshal(body)
 
 	url := c.baseURL + "/me/pass_thread_control"
-	fmt.Printf("[MESSENGER-CLIENT] POSTing to URL: %s\n", url)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
@@ -271,27 +263,27 @@ func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platfor
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
-	fmt.Printf("[MESSENGER-CLIENT] Executing HTTP POST request for pass_thread_control...\n")
+	slog.Debug("messenger request", append(ids, slog.String("endpoint", "pass_thread_control"), slog.Int("request_bytes", len(bodyBytes)))...)
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		fmt.Printf("[MESSENGER-CLIENT] HTTP request failed: %v\n", err)
+		slog.Debug("messenger request failed", append(ids, slog.String("endpoint", "pass_thread_control"))...)
 		return &PlatformError{
 			StatusCode: 0,
 			Message:    fmt.Sprintf("HTTP request failed: %v", err),
 			Retriable:  true,
+			Transport:  true,
 		}
 	}
 	defer resp.Body.Close()
-	fmt.Printf("[MESSENGER-CLIENT] Got HTTP response, status code: %d\n", resp.StatusCode)
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
 	}
-	fmt.Printf("[MESSENGER-CLIENT] Response body: %s\n", string(respBody))
+	slog.Debug("messenger response", append(ids, slog.String("endpoint", "pass_thread_control"),
+		slog.Int("status", resp.StatusCode), slog.Int("response_bytes", len(respBody)))...)
 
 	if resp.StatusCode >= 400 {
-		fmt.Printf("[MESSENGER-CLIENT] HTTP error status %d\n", resp.StatusCode)
 		return c.parseHTTPError(resp.StatusCode, respBody)
 	}
 
@@ -301,10 +293,10 @@ func (c *MessengerClient) PassThreadControl(ctx context.Context, userID, platfor
 	}
 
 	if fbResp.Error != nil {
-		fmt.Printf("[MESSENGER-CLIENT] Facebook API error: %+v\n", fbResp.Error)
+		slog.Debug("messenger api error", append(ids, slog.Int("error_code", fbResp.Error.Code))...)
 		return c.parseFacebookError(fbResp.Error)
 	}
 
-	fmt.Printf("[MESSENGER-CLIENT] PassThreadControl succeeded\n")
+	slog.Debug("messenger pass thread control ok", ids...)
 	return nil
 }

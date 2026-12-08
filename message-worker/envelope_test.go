@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest/observer"
 )
 
 // ---------------------------------------------------------------------------
@@ -291,8 +288,8 @@ func TestUniversalEvent_DoesNotSatisfyTheEnvelope(t *testing.T) {
 // KafkaProducer literal with no underlying librdkafka handle.
 
 func TestGuardEnvelope_ReportsButDoesNotRefuseByDefault(t *testing.T) {
-	core, logs := observer.New(zapcore.ErrorLevel)
-	kp := &KafkaProducer{topic: "chat-events", logger: zap.New(core)}
+	buf := captureLogs(t)
+	kp := &KafkaProducer{topic: "chat-events"}
 
 	err := kp.guardEnvelope("1541347160", []byte(`{"source":"whatsapp","from":"1541347160"}`))
 
@@ -303,15 +300,15 @@ func TestGuardEnvelope_ReportsButDoesNotRefuseByDefault(t *testing.T) {
 		t.Fatalf("default mode refused to publish: %v -- this can stall every WhatsApp conversation", err)
 	}
 
-	entries := logs.FilterMessage(EnvelopeMissingTag).All()
-	if len(entries) != 1 {
-		t.Fatalf("expected exactly 1 %s line, got %d", EnvelopeMissingTag, len(entries))
+	entries := logLines(t, buf)
+	if len(entries) != 1 || entries[0]["tag"] != EnvelopeMissingTag {
+		t.Fatalf("expected exactly 1 %s line, got %v", EnvelopeMissingTag, entries)
 	}
-	if entries[0].Level != zapcore.ErrorLevel {
-		t.Errorf("%s logged at %s; it is a producer bug and must be loud", EnvelopeMissingTag, entries[0].Level)
+	if entries[0]["level"] != "error" {
+		t.Errorf("%s logged at %s; it is a producer bug and must be loud", EnvelopeMissingTag, entries[0]["level"])
 	}
 
-	fields := entries[0].ContextMap()
+	fields := entries[0]
 	if !reflect.DeepEqual(fields["missing"], []interface{}{"account_id", "platform"}) {
 		t.Errorf("missing field = %v, want both components named", fields["missing"])
 	}
@@ -323,23 +320,19 @@ func TestGuardEnvelope_ReportsButDoesNotRefuseByDefault(t *testing.T) {
 func TestGuardEnvelope_NeverLogsTheBody(t *testing.T) {
 	// The body carries participant message content. The guard reports identity
 	// only -- key, topic, which fields are missing.
-	core, logs := observer.New(zapcore.ErrorLevel)
-	kp := &KafkaProducer{topic: "chat-events", logger: zap.New(core)}
+	buf := captureLogs(t)
+	kp := &KafkaProducer{topic: "chat-events"}
 
 	secret := `{"source":"whatsapp","text":{"body":"PARTICIPANT_SECRET"}}`
 	kp.guardEnvelope("1541347160", []byte(secret))
 
-	for _, e := range logs.All() {
-		for k, v := range e.ContextMap() {
-			if s, ok := v.(string); ok && strings.Contains(s, "PARTICIPANT_SECRET") {
-				t.Fatalf("guard logged the event body in field %q", k)
-			}
-		}
+	if strings.Contains(buf.String(), "PARTICIPANT_SECRET") {
+		t.Fatalf("guard logged the event body: %s", buf.String())
 	}
 }
 
 func TestGuardEnvelope_StrictModeRefuses(t *testing.T) {
-	kp := (&KafkaProducer{topic: "chat-events", logger: zap.NewNop()}).WithStrictEnvelope(true)
+	kp := (&KafkaProducer{topic: "chat-events"}).WithStrictEnvelope(true)
 
 	err := kp.guardEnvelope("1541347160", []byte(`{"source":"whatsapp"}`))
 	if err == nil {
@@ -357,14 +350,14 @@ func TestGuardEnvelope_PassesACompleteEnvelopeInBothModes(t *testing.T) {
 	}
 
 	for _, strict := range []bool{false, true} {
-		core, logs := observer.New(zapcore.ErrorLevel)
-		kp := (&KafkaProducer{topic: "chat-events", logger: zap.New(core)}).WithStrictEnvelope(strict)
+		buf := captureLogs(t)
+		kp := (&KafkaProducer{topic: "chat-events"}).WithStrictEnvelope(strict)
 
 		if err := kp.guardEnvelope("1541347160", body); err != nil {
 			t.Errorf("strict=%v: guard rejected a complete envelope: %v", strict, err)
 		}
-		if n := logs.FilterMessage(EnvelopeMissingTag).Len(); n != 0 {
-			t.Errorf("strict=%v: guard logged %d spurious %s lines", strict, n, EnvelopeMissingTag)
+		if strings.Contains(buf.String(), EnvelopeMissingTag) {
+			t.Errorf("strict=%v: guard logged a spurious %s line", strict, EnvelopeMissingTag)
 		}
 	}
 }
@@ -381,7 +374,7 @@ func TestProcessSendMessage_WhatsAppEchoOnTheWireCarriesTheEnvelope(t *testing.T
 	defer bot.Close()
 
 	clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
-	worker := NewWorker(clients, producer, bot.URL(), zap.NewNop())
+	worker := NewWorker(clients, producer, bot.URL())
 
 	cmdJSON, _ := json.Marshal(whatsappSendCommand())
 	if err := worker.ProcessCommand(context.Background(), cmdJSON); err != nil {
@@ -423,7 +416,7 @@ func TestProcessSendMessage_MessengerPublishesNothingDirectly(t *testing.T) {
 	cmd.PlatformAccountID = "935593143497601"
 
 	clients := map[types.PlatformType]MessageSender{types.PlatformMessenger: sender}
-	worker := NewWorker(clients, producer, bot.URL(), zap.NewNop())
+	worker := NewWorker(clients, producer, bot.URL())
 
 	cmdJSON, _ := json.Marshal(cmd)
 	if err := worker.ProcessCommand(context.Background(), cmdJSON); err != nil {

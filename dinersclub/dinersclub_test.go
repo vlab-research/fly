@@ -141,7 +141,7 @@ func TestDinersClubErrorsOnMalformedJSONMessages(t *testing.T) {
 	err := getDC(ts).Process(msgs)
 	assert.NotNil(t, err)
 
-	// Process annotates the parse failure with the offending payload before
+	// Process annotates the parse failure with the message's position before
 	// returning it, so the returned error is a wrapper -- a bare type
 	// assertion cannot see through it. errors.As is the assertion that
 	// actually expresses the contract: the error chain must still carry the

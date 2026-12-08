@@ -1638,10 +1638,8 @@ github.com/vishvananda/netns v0.0.0-20180720170159-13995c7128cc/go.mod h1:ZjcWmF
 github.com/vishvananda/netns v0.0.0-20191106174202-0a2b9b5464df/go.mod h1:JP3t17pCcGlemwknint6hfoeCVQrEMVwxRLRjXpq+BU=
 github.com/vishvananda/netns v0.0.0-20200728191858-db3c7e526aae/go.mod h1:DD4vA1DwXk04H54A1oHXtwZmA0grkVMdPxx/VGLCah0=
 github.com/vishvananda/netns v0.0.0-20210104183010-2eb08e3e575f/go.mod h1:DD4vA1DwXk04H54A1oHXtwZmA0grkVMdPxx/VGLCah0=
-github.com/vlab-research/go-dingconnect v0.3.1 h1:RqtUdAilo/5DrYrceFk69ZBiX9ziMfxatprt9IRKKsU=
-github.com/vlab-research/go-dingconnect v0.3.1/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
-github.com/vlab-research/go-dingconnect v0.3.2 h1:g6ZWK5UAOveK7pnj76Mzm11fXrReBXfBxnLsYO+pe3A=
-github.com/vlab-research/go-dingconnect v0.3.2/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
+github.com/vlab-research/fly/logging v0.1.0 h1:WlqgQk4WeNbUzJ507dJUB6ltdec4pzg0ohRotxhgZxM=
+github.com/vlab-research/fly/logging v0.1.0/go.mod h1:Nzfa9hZyDrq+tjlD8jf6iZ7CfyNeSvsG+EBF61usTwE=
 github.com/vlab-research/go-dingconnect v0.4.0 h1:nHJjaP/Td55CF+0mKq2r4CrzWEYgGZS+n3aub9efY5I=
 github.com/vlab-research/go-dingconnect v0.4.0/go.mod h1:27uj/DEvT8x6cRuimexFS1ceKibZKjo5zTAZqSqOrjE=
 github.com/vlab-research/go-reloadly v0.0.23 h1:faK9AIQUW+u6b/T2JF42rsn8XnPTz6ouKqqmxM0YSlU=
