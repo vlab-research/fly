@@ -994,8 +994,10 @@ table, and the threshold is `0` for that reason. If it fires often, the
 frequency is itself the finding.
 
 1. Read the code and decide what it means. The provider's docs are the source;
-   the log line `DinersClub saw an unclassified <provider> error code ...`
-   carries the message alongside it.
+   the dinersclub line `{"msg":"unclassified payment error code",...}` gives
+   the `provider`, `error_code`, `user_id` and `payment_id`; the provider's
+   message for it is in that respondent's state (`e_payment_*`), not in the
+   log.
 2. Add it to `recoveryByCode` **and to the table in `classify_test.go`** — the
    test asserts that every code in the map is pinned there, so an unpinned
    addition fails the build. That is intentional: a code's class changes what a
@@ -1030,8 +1032,8 @@ test payment stays quiet.
 
 1. The `code` label says what is wrong; `recoveryByCode` in
    `dinersclub/classify.go` says what each code means, and the dinersclub log
-   line `DinersClub withholding <provider> failure for user ...` carries the
-   user alongside it.
+   line `{"msg":"payment failure withheld",...}` carries the `user_id`,
+   `provider` and `error_code` alongside it.
 2. **Decide whose it is.** `AUTH_ERROR` / `AuthenticationFailed` is the
    researcher re-authorising. `IMPOSSIBLE_AMOUNT`, `INVALID_AMOUNT*`,
    `INVALID_SKU_CODE`, `INVALID_PAYMENT_DETAILS` and the JSON codes are the
@@ -1080,8 +1082,9 @@ single largest DingConnect failure mode — with no alert watching it.
      AND state_json->'wait'->'value'->>'type' = 'payment:dingconnect'
    GROUP BY 1 ORDER BY 3 DESC;
    ```
-   This counts everyone waiting on DingConnect, not only drift; the user id in
-   the `PIN DRIFT` log line ties a form to the drift.
+   This counts everyone waiting on DingConnect, not only drift; the drift
+   lines tie a form to it: `{container="dinersclub"} | json | error_tag="PIN_DRIFT"`
+   gives each drifted payment's `user_id`, `payment_id` and `reason`.
 3. **This is the researcher's to fix, not ours.** The pin has to be re-declared
    against the current catalogue. `reason="out_of_window"` means the SendValue
    still resolves but delivers outside the declared tolerance;
