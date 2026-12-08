@@ -97,3 +97,97 @@ func (d *DB) FinishRun(ctx context.Context, runID uuid.UUID, usersBailed int) er
 	}
 	return nil
 }
+
+// AttemptCounts aggregates one run's attempts.
+type AttemptCounts struct {
+	Sent          int
+	Failed        int
+	LastAttemptAt *time.Time
+}
+
+// GetAttemptCounts aggregates the attempts of each of the given runs in one
+// query. Runs with no attempts are absent from the map.
+func (d *DB) GetAttemptCounts(ctx context.Context, runIDs []uuid.UUID) (map[uuid.UUID]AttemptCounts, error) {
+	counts := make(map[uuid.UUID]AttemptCounts, len(runIDs))
+	if len(runIDs) == 0 {
+		return counts, nil
+	}
+
+	rows, err := d.pool.Query(ctx, `
+		SELECT run_id,
+		       count(*) FILTER (WHERE error IS NULL),
+		       count(*) FILTER (WHERE error IS NOT NULL),
+		       max(attempted_at)
+		FROM chatroach.bail_attempts
+		WHERE run_id = ANY($1::uuid[])
+		GROUP BY run_id
+	`, runIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count attempts: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var runID uuid.UUID
+		var c AttemptCounts
+		var last time.Time
+		if err := rows.Scan(&runID, &c.Sent, &c.Failed, &last); err != nil {
+			return nil, fmt.Errorf("failed to scan attempt counts: %w", err)
+		}
+		c.LastAttemptAt = &last
+		counts[runID] = c
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating attempt counts: %w", err)
+	}
+	return counts, nil
+}
+
+// AttemptFilter selects a run's attempts by outcome.
+type AttemptFilter string
+
+const (
+	AttemptsAll    AttemptFilter = ""
+	AttemptsSent   AttemptFilter = "sent"
+	AttemptsFailed AttemptFilter = "failed"
+)
+
+// GetAttempts returns one page of a run's attempts, ordered by userid and
+// pageid: the primary key's order, so the page is read without a sort.
+func (d *DB) GetAttempts(ctx context.Context, runID uuid.UUID, filter AttemptFilter, limit, offset int) ([]Attempt, error) {
+	var outcome string
+	switch filter {
+	case AttemptsAll:
+	case AttemptsSent:
+		outcome = "AND error IS NULL"
+	case AttemptsFailed:
+		outcome = "AND error IS NOT NULL"
+	default:
+		return nil, fmt.Errorf("unknown attempt filter %q", filter)
+	}
+
+	rows, err := d.pool.Query(ctx, `
+		SELECT userid, pageid, attempted_at, error
+		FROM chatroach.bail_attempts
+		WHERE run_id = $1 `+outcome+`
+		ORDER BY userid, pageid
+		LIMIT $2 OFFSET $3
+	`, runID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get attempts for run %s: %w", runID, err)
+	}
+	defer rows.Close()
+
+	attempts := []Attempt{}
+	for rows.Next() {
+		var a Attempt
+		if err := rows.Scan(&a.UserID, &a.PageID, &a.AttemptedAt, &a.Error); err != nil {
+			return nil, fmt.Errorf("failed to scan attempt: %w", err)
+		}
+		attempts = append(attempts, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating attempts: %w", err)
+	}
+	return attempts, nil
+}

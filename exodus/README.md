@@ -18,6 +18,7 @@ exodus/
   main.go              # Entry point, mode switching (api/executor)
   config/config.go     # Environment variable parsing (caarlos0/env)
   types/types.go       # Domain types: Bail (with user_id), BailDefinition, Condition, Execution, Action
+  types/runs.go        # Pure RunProgress: a run's status and counts from its event row and attempt aggregate
   db/
     db.go              # Connection pool, generic Query method
     bails.go           # CRUD for chatroach.bails table (GetBailsByUser, CreateBail, UpdateBail, DeleteBail)
@@ -33,6 +34,7 @@ exodus/
   api/
     server.go          # Echo HTTP server setup and route registration (user-scoped routes)
     handlers.go        # Handler implementations for all endpoints (user-scoped)
+    runs.go            # Run progress on events, and the attempts endpoint
     types.go           # Request/response structs
   chart/               # Helm chart (CronJob + Deployment)
   Dockerfile           # Multi-stage build (golang:1.23-alpine -> alpine)
@@ -133,6 +135,58 @@ All bail endpoints are scoped under `/users/:userId`. A bail belongs to a user a
 | `DELETE` | `/users/:userId/bails/:id` | Delete a bail |
 | `GET` | `/users/:userId/bails/:id/events` | Get event history for a bail |
 | `GET` | `/users/:userId/bail-events?limit=N` | Get recent events for a user (default 100, max 1000) |
+| `GET` | `/users/:userId/bails/:id/events/:eventId/attempts?status=sent\|failed&limit=N&offset=M` | One page of a run's attempts (default 100, max 1000) |
+
+### Run status and counts
+
+Every event the API returns — in `events`, `last_event`, `last_run` and the list's summaries —
+carries a run's progress, worked out on read by the pure `types.RunProgress` from the event
+row, the current time and, for an unfinished run only, one aggregate of its `bail_attempts`
+rows. Nothing stores it.
+
+| Field | Unfinished run | Finished run | Run before migration 49 | Error event |
+|---|---|---|---|---|
+| `status` | `running` if the later of its last `attempted_at` and `timestamp` is within `types.RunStaleAfter` (2 minutes), else `interrupted` | `finished` | `finished` | null |
+| `users_sent` | attempt rows with no error | `users_bailed` | `users_bailed` | null |
+| `users_failed` | attempt rows with an error | `users_targeted` − `users_bailed` | null (never recorded) | null |
+| `users_not_reached` | `users_targeted` − attempt rows | 0 | `users_matched` − `users_bailed` | null |
+| `users_targeted`, `finished_at` | the columns | the columns | null (`finished_at` as backfilled) | null |
+
+A finished run needs no aggregate because the executor sets `finished_at` only once every
+target was attempted and every attempt saved, with `users_bailed` the successes. `users_bailed`
+is returned equal to `users_sent`, so it counts sends while a run is going even though the
+column is written only when it finishes. A run is recognised as older than migration 49 by its
+null `users_targeted`: every run the executor has started since sets it.
+
+`running` and `interrupted` can be told apart because the executor saves attempts at least
+every 10 seconds (`executor.attemptBatchInterval`) and each send times out after 10 seconds;
+`executor/stale_test.go` keeps the save interval well inside `RunStaleAfter`.
+
+The unfinished runs among one response's events are counted with one grouped query
+(`db.GetAttemptCounts`, `WHERE run_id = ANY($1) GROUP BY run_id`).
+
+### Last run
+
+Bail responses carry `last_run` beside `last_event`: the bail's latest `execution` event, in the
+same shape as `last_event` (the summary in the list, the full event otherwise), or null if it
+has none. They differ when an error event follows the run, which is what the executor writes
+when a run stops on a save failure or a panic; without `last_run` such a bail would show only
+the error, never "interrupted, X of N". The list finds every bail's last run in one query
+(`db.GetLatestRunSummariesByBailIDs`). Latest-per-bail queries order by `timestamp DESC, id DESC`
+so two events with the same timestamp always resolve the same way.
+
+### Run attempts
+
+`GET /users/:userId/bails/:id/events/:eventId/attempts` answers
+`{"attempts": [{"userid", "pageid", "attempted_at", "error"}]}`, ordered by
+`userid, pageid`, the primary key's order, so a page is read without a sort and pages never
+overlap. `status` is `sent` (no error), `failed`,
+or absent for both; `limit` is 1–1000 (default 100) and `offset` ≥ 0 (default 0), each refused
+with `400 invalid_status` / `invalid_limit` / `invalid_offset` otherwise. The bail must belong
+to the user (`404 bail_not_found`) and the event to the bail and user (`404 event_not_found`).
+A run before migration 49 answers with its `execution_results.user_ids` as sent rows, with null
+`pageid` and `attempted_at`, sorted by userid and paged the same way; its `failed` list is empty, as is an error
+event's.
 
 Create, update and preview each refuse a `user_list` definition naming an account the caller
 has not connected, with `400 invalid_pageids` and a message listing every offending pageid:
@@ -153,7 +207,7 @@ people. Preview applies it too, so a CSV can be checked before any bail exists.
 
 ### How errors reach the caller
 
-`respondError` (`api/server.go`) writes `{"error": "<code>", "message": "<detail>"}`. The handlers map a missing bail to `404 bail_not_found` and everything else from the database to `500 database_error`, so which one the caller sees depends entirely on the db layer's error being recognisable.
+`respondError` (`api/server.go`) writes `{"error": "<code>", "message": "<detail>"}`. The handlers map a missing bail to `404 bail_not_found`, a missing event to `404 event_not_found` (`db.ErrEventNotFound`, wrapped the same way as below), and everything else from the database to `500 database_error`, so which one the caller sees depends entirely on the db layer's error being recognisable.
 
 **The db layer signals "no such bail" with the wrapped sentinel `db.ErrBailNotFound`, and handlers must test it with `errors.Is`.** A direct comparison against `pgx.ErrNoRows` does not work: `db/bails.go` converts the driver's `ErrNoRows` into its own error before returning, so an equality check never matches and a missing bail is reported as a 500 database failure. That was a live bug — `GET /users/:userId/bails/:id` for an unknown id answered `500 database_error: bail not found: <uuid>` — and `api/handlers_test.go#TestHandlers_UnknownBailIsNotFound` exists to keep it fixed. Test doubles for `DBInterface` must return the same wrapped sentinel; a mock returning a bare `pgx.ErrNoRows` is what hid the bug from the suite.
 

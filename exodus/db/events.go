@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,21 +24,24 @@ type BailEvent struct {
 	DefinitionSnapshot json.RawMessage  `json:"definition_snapshot"`
 	Error              *json.RawMessage `json:"error,omitempty"`
 	ExecutionResults   *json.RawMessage `json:"execution_results,omitempty"`
-	// Written by StartRun only; the read queries below do not select them.
+	// Null on runs written before bail_attempts existed; FinishedAt is also
+	// null while a run is going and after it is interrupted.
 	UsersTargeted *int       `json:"users_targeted,omitempty"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 }
 
 // BailEventSummary is a lightweight projection used for the bail list endpoint.
 // It omits the large audit fields (definition_snapshot, error, execution_results)
-// so the query can be fully satisfied by the idx_bail_events_bail index.
+// so the scan over a bail's history is satisfied by the idx_bail_events_bail index.
 type BailEventSummary struct {
-	ID           uuid.UUID
-	BailID       *uuid.UUID
-	EventType    string
-	Timestamp    time.Time
-	UsersMatched int
-	UsersBailed  int
+	ID            uuid.UUID
+	BailID        *uuid.UUID
+	EventType     string
+	Timestamp     time.Time
+	UsersMatched  int
+	UsersBailed   int
+	UsersTargeted *int
+	FinishedAt    *time.Time
 }
 
 // RecordEvent inserts a new bail event into the database
@@ -77,10 +81,11 @@ func (d *DB) RecordEvent(ctx context.Context, event *BailEvent) error {
 func (d *DB) GetEventsByBailID(ctx context.Context, bailID uuid.UUID) ([]*BailEvent, error) {
 	query := `
 		SELECT id, bail_id, user_id, bail_name, event_type, timestamp,
-		       users_matched, users_bailed, definition_snapshot, error, execution_results
+		       users_matched, users_bailed, definition_snapshot, error, execution_results,
+		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE bail_id = $1
-		ORDER BY timestamp DESC
+		ORDER BY timestamp DESC, id DESC
 	`
 
 	rows, err := d.pool.Query(ctx, query, bailID)
@@ -108,10 +113,11 @@ func (d *DB) GetLatestEventsByBailIDs(ctx context.Context, bailIDs []uuid.UUID) 
 	query := `
 		SELECT DISTINCT ON (bail_id)
 		       id, bail_id, user_id, bail_name, event_type, timestamp,
-		       users_matched, users_bailed, definition_snapshot, error, execution_results
+		       users_matched, users_bailed, definition_snapshot, error, execution_results,
+		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE bail_id = ANY($1::uuid[])
-		ORDER BY bail_id, timestamp DESC
+		ORDER BY bail_id, timestamp DESC, id DESC
 	`
 
 	rows, err := d.pool.Query(ctx, query, bailIDs)
@@ -144,20 +150,40 @@ func (d *DB) GetLatestEventsByBailIDs(ctx context.Context, bailIDs []uuid.UUID) 
 // avoids the large JSON audit columns (definition_snapshot, error,
 // execution_results) so the query remains fast even as event history grows.
 func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*BailEventSummary, error) {
+	return d.latestSummaries(ctx, bailIDs, false)
+}
+
+// GetLatestRunSummariesByBailIDs is GetLatestEventSummariesByBailIDs over
+// execution events only, so a bail's last run is found even when an error
+// event was recorded after it.
+func (d *DB) GetLatestRunSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*BailEventSummary, error) {
+	return d.latestSummaries(ctx, bailIDs, true)
+}
+
+func (d *DB) latestSummaries(ctx context.Context, bailIDs []uuid.UUID, executionsOnly bool) (map[uuid.UUID]*BailEventSummary, error) {
 	latest := make(map[uuid.UUID]*BailEventSummary, len(bailIDs))
 	if len(bailIDs) == 0 {
 		return latest, nil
 	}
 
+	// The latest row per bail is found from idx_bail_events_bail alone; only
+	// those rows are then looked up for the two columns the index does not store.
 	query := `
-		SELECT DISTINCT ON (bail_id)
-		       id, bail_id, event_type, timestamp, users_matched, users_bailed
-		FROM chatroach.bail_events
-		WHERE bail_id = ANY($1::uuid[])
-		ORDER BY bail_id, timestamp DESC
+		WITH latest AS (
+		  SELECT DISTINCT ON (bail_id)
+		         id, bail_id, event_type, timestamp, users_matched, users_bailed
+		  FROM chatroach.bail_events
+		  WHERE bail_id = ANY($1::uuid[])
+		    AND (NOT $2::BOOL OR event_type = 'execution')
+		  ORDER BY bail_id, timestamp DESC, id DESC
+		)
+		SELECT l.id, l.bail_id, l.event_type, l.timestamp, l.users_matched, l.users_bailed,
+		       e.users_targeted, e.finished_at
+		FROM latest l
+		JOIN chatroach.bail_events e ON e.id = l.id
 	`
 
-	rows, err := d.pool.Query(ctx, query, bailIDs)
+	rows, err := d.pool.Query(ctx, query, bailIDs, executionsOnly)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest event summaries for bails: %w", err)
 	}
@@ -172,6 +198,8 @@ func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uui
 			&summary.Timestamp,
 			&summary.UsersMatched,
 			&summary.UsersBailed,
+			&summary.UsersTargeted,
+			&summary.FinishedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan event summary: %w", err)
@@ -193,10 +221,11 @@ func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uui
 func (d *DB) GetEventsByUser(ctx context.Context, userID uuid.UUID, limit int) ([]*BailEvent, error) {
 	query := `
 		SELECT id, bail_id, user_id, bail_name, event_type, timestamp,
-		       users_matched, users_bailed, definition_snapshot, error, execution_results
+		       users_matched, users_bailed, definition_snapshot, error, execution_results,
+		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE user_id = $1
-		ORDER BY timestamp DESC
+		ORDER BY timestamp DESC, id DESC
 		LIMIT $2
 	`
 
@@ -248,6 +277,8 @@ func scanEvent(row pgx.Row) (*BailEvent, error) {
 		&event.DefinitionSnapshot,
 		&event.Error,
 		&event.ExecutionResults,
+		&event.UsersTargeted,
+		&event.FinishedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -273,6 +304,8 @@ func scanEvents(rows pgx.Rows) ([]*BailEvent, error) {
 			&event.DefinitionSnapshot,
 			&event.Error,
 			&event.ExecutionResults,
+			&event.UsersTargeted,
+			&event.FinishedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan event: %w", err)
@@ -285,4 +318,28 @@ func scanEvents(rows pgx.Rows) ([]*BailEvent, error) {
 	}
 
 	return events, nil
+}
+
+// ErrEventNotFound is returned when an operation names a bail event that does
+// not exist. It is wrapped, so test for it with errors.Is.
+var ErrEventNotFound = errors.New("bail event not found")
+
+// GetEventByID returns one bail event.
+func (d *DB) GetEventByID(ctx context.Context, id uuid.UUID) (*BailEvent, error) {
+	query := `
+		SELECT id, bail_id, user_id, bail_name, event_type, timestamp,
+		       users_matched, users_bailed, definition_snapshot, error, execution_results,
+		       users_targeted, finished_at
+		FROM chatroach.bail_events
+		WHERE id = $1
+	`
+
+	event, err := scanEvent(d.pool.QueryRow(ctx, query, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrEventNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get event %s: %w", id, err)
+	}
+	return event, nil
 }
