@@ -2,8 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
@@ -85,7 +84,7 @@ func (s *MessageScribbler) Marshal(msg *kafka.Message) (Writeable, error) {
 	conv := ConversationFromEnvelope(msg.Value)
 	account, missing := conv.MessagesAccountID()
 	if missing {
-		log.Print(accountMissingLine(msg.TopicPartition, conv.Platform))
+		slog.Error("event has no account_id, archived with account_id=''", accountMissingAttrs(msg.TopicPartition, conv.Platform)...)
 	}
 	return &Message{
 		Userid:    string(msg.Key),
@@ -96,10 +95,18 @@ func (s *MessageScribbler) Marshal(msg *kafka.Message) (Writeable, error) {
 	}, nil
 }
 
-// accountMissingLine names the event by its Kafka coordinates rather than its
+// accountMissingAttrs names the event by its Kafka coordinates rather than its
 // user id: a WhatsApp user id is a phone number, and the coordinates are enough
 // to fetch the event while the topic retains it.
-func accountMissingLine(tp kafka.TopicPartition, platform string) string {
-	return fmt.Sprintf("ERROR %s: event has no account_id, archived with account_id='' event=%s platform=%q",
-		MessagesAccountMissingTag, tp, platform)
+func accountMissingAttrs(tp kafka.TopicPartition, platform string) []any {
+	attrs := []any{
+		slog.String("tag", MessagesAccountMissingTag),
+		slog.Int("partition", int(tp.Partition)),
+		slog.Int64("offset", int64(tp.Offset)),
+		slog.String("platform", platform),
+	}
+	if tp.Topic != nil {
+		attrs = append(attrs, slog.String("topic", *tp.Topic))
+	}
+	return attrs
 }

@@ -1,10 +1,11 @@
 package main
 
 import (
-	"log"
+	"log/slog"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/go-playground/validator/v10"
+	"github.com/vlab-research/fly/logging"
 )
 
 type Writeable interface {
@@ -53,7 +54,7 @@ func Write(v *validator.Validate, scribbler Scribbler, messages []*kafka.Message
 				return err
 			}
 			// Log validation error but continue processing
-			log.Printf("Validation error for record: %v", err)
+			slog.Warn("record skipped: validation failed", logging.Err(err))
 			continue
 		}
 		validData = append(validData, d)

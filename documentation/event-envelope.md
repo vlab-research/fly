@@ -625,7 +625,7 @@ write error as fatal, so a required identity would let a producer that stopped s
 fields crash-loop the archival sink and archive nothing at all. Instead the row is stored:
 
 - a missing `account_id` is written as `''`, the "account unknown" sentinel, and logs one
-  `ERROR MESSAGES_ACCOUNT_MISSING` line naming the event's Kafka coordinates. Not `NULL`,
+  `error` line tagged `MESSAGES_ACCOUNT_MISSING` (`tag` field) naming the event's Kafka coordinates. Not `NULL`,
   because `messages.account_id` is headed for `NOT NULL` (Phase 3.2), where one NULL would
   fail the whole batch and crash-loop the sink.
 - a missing `platform` is written as `NULL`. That column is not headed for `NOT NULL`.
