@@ -1,8 +1,17 @@
 # Logging normalization across Fly
 
-**Status:** approved plan, 2026-12-01. Decisions are in
-[§7](#7-decisions-2026-12-01). Step 0's retention is live; steps 1–8 are not
-started.
+**Status:** approved plan, 2026-12-01; reordered 2026-12-08 so that the
+steps which keep participant personal data out of Loki come first. Tracked in
+Linear as **VIR-149** (which absorbed VIR-129). Decisions are in
+[§7](#7-decisions-2026-12-01). Retention (60 days) is live; the rollout in §5
+is not started.
+
+**Goals, in order:**
+
+1. No participant personal data and no survey answers in any log line Loki
+   stores (§3.4), with a test that keeps it that way (§3.6).
+2. None left in Loki: purge or age out what is there (§5 step P).
+3. One JSON line per unit of work, so Loki can be searched (§3.1–3.3).
 
 **Why now:** since 2026-12-01 Cloud Logging no longer ingests `k8s_container`
 logs (`infra/envs/prod/logging.tf`), which leaves Loki as the only store of
@@ -11,8 +20,8 @@ hard to search, mostly because of replybot, and it holds participant phone
 numbers.
 
 Read first: `devops/LOGGING.md` (on `docs/logging-and-doc-corrections`, not yet
-on `main`), `devops/loki.yaml`, `planning/gcp-cost-reduction.md` § A (on
-`docs/gcp-cost-review`), `documentation/event-envelope.md`.
+on `main`), `devops/loki.yaml`, `planning/gcp-cost-reduction.md` § A,
+`documentation/event-envelope.md`.
 
 ---
 
@@ -117,7 +126,7 @@ several lines.
 | Labels | `namespace`, `container`, `pod`, `app`, `job`, `stream`, **plus `component`, `node_name`, `filename`**, and `topic`/`partition`/`group` on `job="kafka"`. LOGGING.md lists only the first six |
 | Promtail pipeline | `cri: {}` only. No JSON parsing, no multiline handling, no drops |
 | Disk | 20.3 GB used of 48.9 GB after 61 days (since the 2026-10-01 reinstall), so **~0.33 GB/day** compressed, from about 2.6 GB/day of raw lines (~8× compression) |
-| Retention | **Changed today.** Helm revision 2 (17:23 UTC 2026-12-01) sets `retention_period: 2160h` (90 days) with the compactor. The values come from the **uncommitted** `devops/loki.yaml` in `../fly-gcp-cost-review`. Until then no retention was set |
+| Retention | 60 days with the compactor (§4.3). Until 2026-12-01 no retention was set |
 | `max_entries_limit_per_query` | 5000. One replybot pod writes ~4,000 lines a minute, so **one request returns about one pod-minute** of replybot |
 | Query speed | A one-hour substring search for a user id over `vprod/replybot` took 6.4 s. **Two 24 h regex queries over vprod timed out** (no answer after 280 s) |
 
@@ -125,12 +134,12 @@ several lines.
 
 | Doc says | Reality |
 |---|---|
-| LOGGING.md: Loki has "no retention" | true until 17:23 UTC today. Now 90 days, set from an uncommitted file |
+| LOGGING.md: Loki has "no retention" | true until 2026-12-01. 90 days from then, 60 days since 2026-12-03 (§4.3) |
 | `gcp-cost-reduction.md` quick win 3: "Retention is 720h (30 days)" | never true. The 2022 values and the 2026-10 reinstall set no retention |
 | LOGGING.md label list | omits `component`, `node_name`, `filename` |
 | LOGGING.md: "`replybot`, `dean` and `dinersclub` belong to Fly" | `container="dashboard"` is **both** Fly's `gbv-dashboard` and vlab's `vlab-dashboard`. Tell them apart with `app` |
 | Task brief: "`debugger.js` has similar dumps" | it does, but it is a local CLI and adds no production volume |
-| `planning/platform-guess-expiry.md` gates G1, G2 and G5 | rely on `kubectl logs ... \| grep` over the replybot dumps (`"source":"synthetic"` inside the `EVENT:` line, `User without metadata` and `token not found` inside the `REPORT` dump). **Removing the dumps breaks these gates.** They must be rewritten as LogQL over the new summary line (§5 step 1) |
+| `planning/platform-guess-expiry.md` gates G1, G2 and G5 | rely on `kubectl logs ... \| grep` over the replybot dumps (`"source":"synthetic"` inside the `EVENT:` line, `User without metadata` and `token not found` inside the `REPORT` dump). **Removing the dumps breaks these gates.** They must be rewritten as LogQL over the new summary line (§5 step B) |
 | hermes README: "greppable log tags" | true, but the lines have ANSI escapes around level and target, and none have appeared since 2026-11-10 |
 
 ---
@@ -235,6 +244,13 @@ success is not logged at all.
 | Message bodies, outbound or inbound (piped answers make question text personal) | message-worker `Marshaled request`, `command processed successfully` `value`, replybot `EVENT:` `message.text` |
 | Raw webhook bodies (WhatsApp sender number and profile name) | hermes `[DROP]`/`[STANDBY]`/`[NO_CONVERSATION_*]` |
 | `md` contents (hidden fields: `{{hidden:phone}}`) | replybot `STATE:` |
+| Payment events: payout number, operator, amount | **promtail reads the `vlab-prod-payment` Kafka topic itself** (`devops/loki.yaml`, `job="kafka"`), so every payment event is stored in Loki verbatim. dinersclub `main.go:59` prints the whole Kafka message when it fails to parse. `dingconnect.go:408,469` print amounts next to the user id |
+| Whole Kafka messages or database rows, in any error | dinersclub `main.go:59` (`string(m.Value)`) |
+
+The rule behind the table: **log identifiers, kinds, counts and error codes;
+never a value a participant typed or that describes them.** An id
+(`user_id`, `event_id`, `command_id`, `payment_id`) plus a timestamp is
+enough to find the record in the database, which is where it belongs.
 
 These may appear at `debug`, which is off in production. Even at debug,
 secrets are always redacted (pino `redact` paths, a `slog` `ReplaceAttr`, a
@@ -243,7 +259,7 @@ Python filter).
 **`user_id` is the exception: it is logged raw for now** (§7 decision 1). It is
 the key every search uses (S2–S5), and for WhatsApp it *is* a phone number. It
 is logged raw because Loki is no more widely readable than
-CockroachDB, which holds the same ids, and to treat Loki as a PII store: 90-day
+CockroachDB, which holds the same ids, and to treat Loki as a PII store: 60-day
 retention, Grafana behind oauth2-proxy, no export. The alternative is the
 export's keyed pseudonym (`documentation/export-pii-masking.md` on
 `feature/export-pii-mask`). It would make every search from a ticket's user id
@@ -279,6 +295,22 @@ too, and Loki's compressed growth should drop from ~0.33 to under ~0.1 GB/day
 once message-worker is also done.
 
 ---
+
+### 3.6 Guard: a test that fails if personal data reaches a logger
+
+Each language's logger wrapper is the one place lines are built, so the guard
+lives there and in its tests:
+
+| Language | Mechanism | Test |
+|---|---|---|
+| Node (replybot, dashboard-server) | `lib/log.js`: pino `redact` with `remove: true` for the never-log keys (`*.md`, `*.qa`, `*.state_json`, `*.newState`, `*.responses`, `*.payment.details`, `*.text`, `*.body`, `*.message`), and `summarize()` builds the info line from an allow-list of fields | feed `summarize()` and the logger a real state fixture with a phone number in `md`, a `qa` answer and payment details; assert none of those strings appear in the output |
+| Go (dinersclub, message-worker, dean, exodus, …) | the per-service `logging.go`: a `slog` `ReplaceAttr` that drops the same keys at any level | same fixture test per service |
+| Rust (hermes) | body fields only at `debug`, which is off in production | assert the info-level line for a dropped payload has no body |
+| All | a CI grep lint over Fly sources for patterns that dump whole objects into logs: `util.inspect(`, `DumpRequestOut`, `string(m.Value)` inside a log or error, `console.log(` of a state, `%+v` of an event | fails the build |
+
+And one check against Loki itself after each deploy (S9 in §4.4): a regex
+for a phone number over every Fly container, excluding the `user_id` field,
+returns nothing.
 
 ## 4. Loki and promtail
 
@@ -347,12 +379,12 @@ disk would have filled around early February. Sizing:
 | Scenario | Compressed GB/day | 60 days | 90 days |
 |---|---:|---:|---:|
 | Today | ~0.68 | ~41 GB | ~61 GB (does not fit) |
-| After replybot (step 1) | ~0.25 (estimate) | ~15 GB | ~23 GB |
-| After steps 1–4 | ~0.16 (estimate; CockroachDB becomes the largest source) | ~10 GB | ~15 GB |
+| After replybot (step B) | ~0.25 (estimate) | ~15 GB | ~23 GB |
+| After A–C and D1 | ~0.16 (estimate; CockroachDB becomes the largest source) | ~10 GB | ~15 GB |
 
 The estimates assume compression stays at ~8×. JSON with repeated keys usually
 compresses better than that. **Recommendation:** keep 50 Gi and 60 days. After
-step 4, measure again and decide whether to lengthen retention (60 days is the
+D1, measure again and decide whether to lengthen retention (60 days is the
 decision for now, §7 decision 2) rather
 than shrink the disk. Add an alert on `kubelet_volume_stats_available_bytes`
 for `storage-loki-0`, in the same shape as the MinIO one in
@@ -394,6 +426,11 @@ sum by (error_code) (count_over_time({namespace="vprod",container="message-worke
 
 # S8  every error in Fly, last 6 h
 {namespace="vprod",level="error"}
+
+# S9  privacy check (§3.6): a long digit run in the free-text fields, one day. Expect no lines.
+#     user_id and account_id are left out on purpose: they are ids, logged raw (§7 decision 1).
+{namespace="vprod",container=~"replybot|message-worker|dinersclub|hermes|dean|exodus"}
+  | json | line_format "{{.msg}} {{.err}} {{.tag}}" |~ "[0-9]{9,15}"
 ```
 
 Put `|= "<literal>"` before `| json`. A line filter on the raw text is much
@@ -404,22 +441,40 @@ cheaper than parsing every line.
 ## 5. Rollout
 
 Each step is one PR and one deploy. Ship it to `vstag` first, then `vprod`
-through `devops/values/<env>.yaml` (IaC rule). The steps are ordered by bytes
-removed per unit of risk. **Before step 1, record the baselines** (the §1.1
-table and the S1–S8 queries) in this doc.
+through `devops/values/<env>.yaml` (IaC rule). **Privacy steps come first**
+(A–C, then P), ordered by how much personal data each keeps out of Loki per
+unit of risk; the volume and searchability steps (D) follow. **Before the first step,
+record the baselines** (the §1.1 table and the S1–S9 queries) in this doc.
+
+### Privacy: stop personal data reaching Loki
 
 | # | Service | Change | Verify | Effort |
 |---|---|---|---|---|
-| 0 | Loki | Commit the 90-day retention from `docs/gcp-cost-review`. Add the Loki disk alert. Fix LOGGING.md (§8) | `helm get values loki` matches the file. The alert appears in Prometheus rules | XS |
-| 1 | **replybot** | Add `lib/log.js`: pino with a `LOG_LEVEL` gate and `redact` for secrets (§7 decision 3). Add the pure `summarize()` and its unit tests. Replace `index.js:83-95` with one info line and the debug dumps. Convert the existing tagged `console.warn`s and the `catch` block to JSON. **Rewrite the platform-guess-expiry gates G1/G2/G5 as LogQL in the same PR** | vstag via the smoke-echo / testrunner flow (vstag replybot was idle in the hour sampled, so synthetic traffic is needed). In vprod: `count_over_time` lines per event ≈ 1. S2–S4 return results. `bytes_over_time` drops ≥ 90%. No `[Object]` in any line | S (1–2 days) |
-| 2 | **message-worker** | Move the 23 `fmt.Printf` in `messenger_client.go` to `logger.Debug` with fields. Log `command_id`/`user_id`/`account_id`/`platform`/`type` instead of the full `value` on success. Log `error_code` + `err` for a Meta rejection at `warn`, without the body. Use an encoder config with `ts` as ISO 8601. Turn sampling off (§7 decision 4). Rename the log field `platform_account_id` → `account_id` (the wire field stays) | no `[MESSENGER-CLIENT]` lines. One info line per command. S5 joins replybot to message-worker on `command_id` | S |
-| 3 | **dinersclub** | Delete the `DumpRequestOut` log (secrets). Move to slog JSON (step 5 recipe) | a staging HTTP-provider payout logs no headers or body | XS |
-| 4 | **exodus** | A tick summary at info (bails seen, ready, users bailed, errors). `not ready` at debug. Move to slog JSON. Stop echo logging `/health` | lines/day drop ~90%. S7 still answers "why not" at debug, and the failure reason (bail-systems "Failed executions leave no event") stays at `error` | S |
-| 5 | **Go stdlib services**: dean, scribble, linksniffer, formcentral | Add one `logging.go` (~25 lines) per service: `slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, opts)))` with `ReplaceAttr` renaming `time`→`ts`, lowercasing `level` and adding `service`. That alone turns every existing `log.Printf` into JSON at info. Then convert the tagged lines to fields (`tag`, `account_id`, …), and in dean add one info line per emitted event (`user_id`, `account_id`, `platform`, `event_type`) so S4 covers Dean | `{container="dean"} \| json` parses every line | XS each, S for dean |
-| 6 | **hermes** | Enable `tracing-subscriber`'s `json` feature, `.json().with_ansi(false)`. Turn the `[DROP]`/`[STANDBY]` body dumps into fields (`object`, `field`, `account_id`) with the body only at debug | no `\x1b[` in any hermes line. Tags still match | XS |
-| 7 | **dashboard-server**, **exporter** | dashboard-server: the replybot `log.js`, and a JSON morgan format that skips `/health`. exporter: a stdlib `logging.Formatter` subclass writing JSON with `exc_info` into `stack` | no multi-line output. The `/health` drop stage removed from promtail | S |
-| 8 | **promtail** | Add the `json` + `labels: level` stage (§4.2) once steps 1–2 are live, so the label is meaningful | `{level="error"}` returns lines. Stream count (`/loki/api/v1/series`) grows by less than 4× | XS |
-| 9 | CockroachDB (next sprint, §7 decision 5) | A crdb log config that keeps the `STORAGE` channel at WARNING on stderr | `db` lines/day drop | S, coordinate with the CockroachDB work |
+| A1 | **promtail** | Remove `vlab-prod-payment` from the `kafka` scrape in `devops/loki.yaml` and `helm upgrade` Loki. Payment events are records, not logs: the database and dinersclub's own lines are where a payment is investigated. Check `gcp-cost-reduction.md` and the alert rules for any query on `topic="vlab-prod-payment"` first | no new lines in `{job="kafka",topic="vlab-prod-payment"}`. The `loki` consumer group disappears from the topic | XS |
+| A2 | **dinersclub** | Delete the `DumpRequestOut` log (secrets and payout body). `main.go:59`: log topic, partition and offset of an unparseable message, not `string(m.Value)`. Result and error lines carry `user_id`, provider, `payment_id`, `error_code`, `recovery` only, never the number, operator or amount (`dingconnect.go:408,469`: log the sku and the size of the mismatch). Move to slog JSON (the D2 recipe) with the §3.6 guard | a staging payout logs no headers, body, number or amount. Guard test passes | S |
+| A3 | **hermes** | Enable `tracing-subscriber`'s `json` feature, `.json().with_ansi(false)`. Turn the `[DROP]`/`[STANDBY]`/`[NO_CONVERSATION_*]` body dumps into fields (`object`, `field`, `account_id`) with the body only at debug | no `\x1b[` and no webhook body in any hermes line. Tags still match | XS |
+| A4 | **message-worker** | Log `command_id`/`user_id`/`account_id`/`platform`/`type` instead of the full `value` on success. Move the 23 `fmt.Printf` in `messenger_client.go` (`Marshaled request` holds every outbound body) to `logger.Debug` with fields, without the body. Log `error_code` + `err` for a Meta rejection at `warn`, without the body. ISO 8601 `ts`. Turn sampling off (§7 decision 4). Rename the log field `platform_account_id` → `account_id` (the wire field stays) | no `[MESSENGER-CLIENT]` lines and no message text. One info line per command. S5 joins replybot to message-worker on `command_id` | S |
+| B | **replybot** | Add `lib/log.js`: pino with a `LOG_LEVEL` gate and `redact` (§3.6, §7 decision 3). Add the pure `summarize()` and its unit tests. Replace `index.js:83-95` with one info line and the debug dumps. Convert the existing tagged `console.warn`s and the `catch` block to JSON. **Rewrite the platform-guess-expiry gates G1/G2/G5 as LogQL in the same PR** | vstag via the smoke-echo / testrunner flow (vstag replybot was idle in the hour sampled, so synthetic traffic is needed). In vprod: `count_over_time` lines per event ≈ 1. S2–S4 return results. `bytes_over_time` drops ≥ 90%. No `[Object]`, `md`, `qa` or message text in any line | S (1–2 days) |
+| C | **all of the above** | The §3.6 guard: fixture tests in each wrapper, and the CI grep lint. Sweep every Fly service for the never-log keys (`newState`, `state_json`, `md`, `qa`, `payment.details`, `responses`, message text) at any log call site, not only the services above | the lint fails on a planted `console.log(state)`. S9 returns nothing over a day of vprod | S |
+
+### Purge what is already there
+
+| # | Change | Verify |
+|---|---|---|
+| P | After A–C are live in vprod, call the last deploy date **D**. Delete, for each affected stream, everything before D: `container` `replybot`, `message-worker`, `dinersclub`, `hermes` in `vprod` and `vstag`, and `{job="kafka",topic="vlab-prod-payment"}`. Use Loki's delete API (the compactor's delete requests; Loki here is 2.4.2, so confirm it is enabled and supported on a small time range first). If it is not available, shorten `retention_period` in `devops/loki.yaml` for one compaction cycle and set it back to 60 days. Without either, the data ages out at **D + 60 days**. **Never delete data needed as incident evidence without its owner's sign-off** | the same streams return nothing before D. S9 over the oldest remaining day returns nothing |
+
+### Volume and searchability
+
+| # | Service | Change | Verify | Effort |
+|---|---|---|---|---|
+| D1 | **exodus** | A tick summary at info (bails seen, ready, users bailed, errors). `not ready` at debug. Move to slog JSON. Stop echo logging `/health` | lines/day drop ~90%. S7 still answers "why not" at debug, and the failure reason (bail-systems "Failed executions leave no event") stays at `error` | S |
+| D2 | **Go stdlib services**: dean, scribble, linksniffer, formcentral | Add one `logging.go` (~25 lines) per service: `slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, opts)))` with `ReplaceAttr` renaming `time`→`ts`, lowercasing `level`, adding `service` and dropping the §3.6 keys. That alone turns every existing `log.Printf` into JSON at info. Then convert the tagged lines to fields (`tag`, `account_id`, …), and in dean add one info line per emitted event (`user_id`, `account_id`, `platform`, `event_type`) so S4 covers Dean | `{container="dean"} \| json` parses every line | XS each, S for dean |
+| D3 | **dashboard-server**, **exporter** | dashboard-server: the replybot `log.js`, and a JSON morgan format that skips `/health`. exporter: a stdlib `logging.Formatter` subclass writing JSON with `exc_info` into `stack` | no multi-line output. The `/health` drop stage removed from promtail | S |
+| D4 | **promtail**, **Loki** | Add the `json` + `labels: level` stage (§4.2) once B and A4 are live, so the label is meaningful. Add the Loki disk alert (§4.3). Apply §8 to LOGGING.md | `{level="error"}` returns lines. Stream count (`/loki/api/v1/series`) grows by less than 4×. The alert appears in Prometheus rules | XS |
+| D5 | CockroachDB (next sprint, §7 decision 5) | A crdb log config that keeps the `STORAGE` channel at WARNING on stderr | `db` lines/day drop | S, coordinate with the CockroachDB work |
+
+Pseudonymizing `user_id` (VIR-130) comes after A–C, once every service logs
+through one wrapper per language.
 
 **Shared helpers.** The Go services build from per-service Docker contexts, so
 a shared Go module would need either a published module or a change to every
@@ -464,13 +519,13 @@ before each step:
    the label string, so its lines match the Go and Python ones. One shared
    `lib/log.js` wraps it in replybot and dashboard-server.
 4. **zap sampling in message-worker: off.** A send storm is when every line
-   matters, and the volume is small after step 2.
+   matters, and the volume is small after A4.
 5. **vlab and third-party containers are the next sprint**, after the Fly
-   services (steps 0–8). Step 9 (CockroachDB) moves there too.
-6. **`level` becomes a Loki label** in step 8, as proposed in §4.1.
+   services (A–D4). D5 (CockroachDB) moves there too.
+6. **`level` becomes a Loki label** in D4, as proposed in §4.1.
 7. **Messenger `(#551)` 400s are not a logging concern.** They are expected
    behaviour on the Messenger side; logging them once at `warn` with
-   `error_code` (step 2) is enough.
+   `error_code` (A4) is enough.
 
 ---
 
