@@ -3,6 +3,7 @@ const { BotSpine } = require('@vlab-research/botspine')
 const { producer, producerReady } = require('./producer')
 const { SpineSupervisor } = require('./spine-supervisor/spine-supervisor')
 const { conversationFromRawEvent } = require('./typewheels/utils')
+const { publishedReport } = require('./typewheels/transition')
 const { log, errFields } = require('./log')
 const { summarize, summaryLevel, eventIdentity } = require('./log-summary')
 const KAFKA_COMMANDS_TOPIC = process.env.KAFKA_COMMANDS_TOPIC || 'commands'
@@ -34,7 +35,7 @@ async function publishReport(report, conv) {
     user: report.user,
     account_id,
     platform,
-    event: { type: 'machine_report', value: report }
+    event: { type: 'machine_report', value: publishedReport(report) }
   }
 
   // TODO: secure!!

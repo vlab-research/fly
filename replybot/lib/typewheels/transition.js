@@ -231,4 +231,12 @@ class Machine {
   }
 }
 
-module.exports = { Machine }
+// The machine_report value posted to hermes. `action` is for replybot's own log
+// line only: the exporter copies the whole value into researchers' exports, so
+// the published shape must not grow.
+function publishedReport(report) {
+  const { action: __action, ...published } = report
+  return published
+}
+
+module.exports = { Machine, publishedReport }

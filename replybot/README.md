@@ -121,7 +121,9 @@ The standard it follows, and why, is `planning/logging-normalization.md` §3.
 `published`, `command_ids`, `response_count`, `payment` (the provider, or `true`),
 `error_tag`/`error_code`/`err`, `duration_ms`. It is `warn` when the event produced an
 error (the report's own, or a new one on the state; an error carried over from the
-previous state is not repeated) and `info` otherwise. It is written after the
+previous state is not repeated) and `info` otherwise. `action` comes from the report `Machine.run`
+returns; `publishedReport()` removes it before the report is posted as `machine_report`,
+because the exporter copies that value whole into researchers' exports. It is written after the
 publishes succeed. If anything throws, the event gets one `error` line,
 `event processing failed`, with `user_id`, `account_id`, `platform`, `event_ts`, `err`
 and `stack` instead.

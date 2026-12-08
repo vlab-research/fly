@@ -280,7 +280,7 @@ summarize(rawEvent, state, report, durationMs) -> object   // lib/log-summary.js
 | `user_id`, `account_id`, `platform` | `conv` (already computed at `index.js:89`) and the Kafka key |
 | `source`, `event_kind`, `event_ts`, `event_id` | parsed event. `event_kind` from `categorizeEvent` (`machine.js:196`) |
 | `state_from` / `state_to` | `state.state` / `report.newState?.state` |
-| `action` | `report.action`. `previousOutput` is set only on `RESPOND`, so it is stale for every other action; step B adds `action` to the report that `Machine.run` returns |
+| `action` | `report.action`. `previousOutput` is set only on `RESPOND`, so it is stale for every other action; step B adds `action` to the report that `Machine.run` returns, and `publishReport` strips it (`publishedReport` in `transition.js`): the exporter copies the whole `machine_report` value into researchers' exports, so its shape must not change |
 | `shortcode`, `question`, `wait` | `newState.forms.at(-1)`, `newState.question`, `newState.wait?.type` |
 | `published`, `command_ids`, `response_count`, `payment` | report flags and counts, **never the payloads**. The count is `response_count`, not `responses`: `responses` is a never-log key and the redactor would remove it. `payment` is the provider name, or `true` |
 | `error_tag`, `error_code`, `err` | `report.error` or `newState.error` (`thinError`: tag/code/message) |
