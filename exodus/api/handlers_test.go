@@ -19,25 +19,26 @@ import (
 
 // mockDB implements the database interface for testing
 type mockDB struct {
-	bails                     []*db.Bail
-	events                    []*db.BailEvent
-	queryFunc                 func(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error)
-	createFunc                func(ctx context.Context, bail *db.Bail) error
-	updateFunc                func(ctx context.Context, bail *db.Bail) error
-	deleteFunc                func(ctx context.Context, id uuid.UUID) error
-	latestEventsFunc          func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEvent, error)
-	latestEventsCallCount     int
-	latestEventsLastCalled    []uuid.UUID
-	latestSummariesFunc       func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error)
-	latestSummariesCallCount  int
-	latestSummariesLastCalled []uuid.UUID
-	credentials               map[string]platform.Credential
-	credentialsError          error
-	credentialsCallCount      int
-	attemptCounts             map[uuid.UUID]db.AttemptCounts
-	attemptCountsCalls        [][]uuid.UUID
-	attempts                  map[uuid.UUID][]db.Attempt
-	attemptsCalls             []attemptsCall
+	bails                       []*db.Bail
+	events                      []*db.BailEvent
+	queryFunc                   func(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error)
+	createFunc                  func(ctx context.Context, bail *db.Bail) error
+	updateFunc                  func(ctx context.Context, bail *db.Bail) error
+	deleteFunc                  func(ctx context.Context, id uuid.UUID) error
+	latestEventsFunc            func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEvent, error)
+	latestEventsCallCount       int
+	latestEventsLastCalled      []uuid.UUID
+	latestSummariesFunc         func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error)
+	latestSummariesCallCount    int
+	latestSummariesLastCalled   []uuid.UUID
+	latestRunSummariesCallCount int
+	credentials                 map[string]platform.Credential
+	credentialsError            error
+	credentialsCallCount        int
+	attemptCounts               map[uuid.UUID]db.AttemptCounts
+	attemptCountsCalls          [][]uuid.UUID
+	attempts                    map[uuid.UUID][]db.Attempt
+	attemptsCalls               []attemptsCall
 }
 
 type attemptsCall struct {
@@ -170,6 +171,15 @@ func (m *mockDB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs [
 	if m.latestSummariesFunc != nil {
 		return m.latestSummariesFunc(ctx, bailIDs)
 	}
+	return m.latestSummaries(bailIDs, false), nil
+}
+
+func (m *mockDB) GetLatestRunSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error) {
+	m.latestRunSummariesCallCount++
+	return m.latestSummaries(bailIDs, true), nil
+}
+
+func (m *mockDB) latestSummaries(bailIDs []uuid.UUID, executionsOnly bool) map[uuid.UUID]*db.BailEventSummary {
 	latest := make(map[uuid.UUID]*db.BailEventSummary, len(bailIDs))
 	wanted := make(map[uuid.UUID]struct{}, len(bailIDs))
 	for _, id := range bailIDs {
@@ -180,6 +190,9 @@ func (m *mockDB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs [
 			continue
 		}
 		if _, ok := wanted[*event.BailID]; !ok {
+			continue
+		}
+		if executionsOnly && event.EventType != "execution" {
 			continue
 		}
 		existing, ok := latest[*event.BailID]
@@ -196,7 +209,7 @@ func (m *mockDB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs [
 			}
 		}
 	}
-	return latest, nil
+	return latest
 }
 
 func (m *mockDB) GetEventsByUser(ctx context.Context, userID uuid.UUID, limit int) ([]*db.BailEvent, error) {

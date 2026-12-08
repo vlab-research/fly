@@ -493,8 +493,8 @@ type BailEventSummary struct {
 // RunFields are an execution run's progress, shared by BailEvent and
 // BailEventSummary. users_bailed carries the same number as users_sent for
 // clients that predate it. Status and the users_* counts are null on an error
-// event; users_targeted and finished_at are also null on runs that predate
-// bail_attempts (see RunRecord).
+// event; users_targeted, finished_at and users_failed are also null on runs
+// that predate bail_attempts (see RunRecord).
 type RunFields struct {
 	UsersTargeted   *int       `json:"users_targeted"`
 	FinishedAt      *time.Time `json:"finished_at"`

@@ -85,7 +85,7 @@ func (d *DB) GetEventsByBailID(ctx context.Context, bailID uuid.UUID) ([]*BailEv
 		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE bail_id = $1
-		ORDER BY timestamp DESC
+		ORDER BY timestamp DESC, id DESC
 	`
 
 	rows, err := d.pool.Query(ctx, query, bailID)
@@ -117,7 +117,7 @@ func (d *DB) GetLatestEventsByBailIDs(ctx context.Context, bailIDs []uuid.UUID) 
 		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE bail_id = ANY($1::uuid[])
-		ORDER BY bail_id, timestamp DESC
+		ORDER BY bail_id, timestamp DESC, id DESC
 	`
 
 	rows, err := d.pool.Query(ctx, query, bailIDs)
@@ -150,6 +150,17 @@ func (d *DB) GetLatestEventsByBailIDs(ctx context.Context, bailIDs []uuid.UUID) 
 // avoids the large JSON audit columns (definition_snapshot, error,
 // execution_results) so the query remains fast even as event history grows.
 func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*BailEventSummary, error) {
+	return d.latestSummaries(ctx, bailIDs, false)
+}
+
+// GetLatestRunSummariesByBailIDs is GetLatestEventSummariesByBailIDs over
+// execution events only, so a bail's last run is found even when an error
+// event was recorded after it.
+func (d *DB) GetLatestRunSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*BailEventSummary, error) {
+	return d.latestSummaries(ctx, bailIDs, true)
+}
+
+func (d *DB) latestSummaries(ctx context.Context, bailIDs []uuid.UUID, executionsOnly bool) (map[uuid.UUID]*BailEventSummary, error) {
 	latest := make(map[uuid.UUID]*BailEventSummary, len(bailIDs))
 	if len(bailIDs) == 0 {
 		return latest, nil
@@ -163,7 +174,8 @@ func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uui
 		         id, bail_id, event_type, timestamp, users_matched, users_bailed
 		  FROM chatroach.bail_events
 		  WHERE bail_id = ANY($1::uuid[])
-		  ORDER BY bail_id, timestamp DESC
+		    AND (NOT $2::BOOL OR event_type = 'execution')
+		  ORDER BY bail_id, timestamp DESC, id DESC
 		)
 		SELECT l.id, l.bail_id, l.event_type, l.timestamp, l.users_matched, l.users_bailed,
 		       e.users_targeted, e.finished_at
@@ -171,7 +183,7 @@ func (d *DB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uui
 		JOIN chatroach.bail_events e ON e.id = l.id
 	`
 
-	rows, err := d.pool.Query(ctx, query, bailIDs)
+	rows, err := d.pool.Query(ctx, query, bailIDs, executionsOnly)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest event summaries for bails: %w", err)
 	}
@@ -213,7 +225,7 @@ func (d *DB) GetEventsByUser(ctx context.Context, userID uuid.UUID, limit int) (
 		       users_targeted, finished_at
 		FROM chatroach.bail_events
 		WHERE user_id = $1
-		ORDER BY timestamp DESC
+		ORDER BY timestamp DESC, id DESC
 		LIMIT $2
 	`
 

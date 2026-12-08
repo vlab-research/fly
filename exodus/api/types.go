@@ -23,10 +23,13 @@ type UpdateBailRequest struct {
 	Enabled     *bool                 `json:"enabled,omitempty"`
 }
 
-// BailResponse wraps a bail with its most recent event
+// BailResponse wraps a bail with its most recent event and its most recent
+// execution run. They differ when an error event was recorded after the run,
+// as the executor does when a run stops on a save failure or panic.
 type BailResponse struct {
 	Bail      *types.Bail      `json:"bail"`
 	LastEvent *types.BailEvent `json:"last_event,omitempty"`
+	LastRun   *types.BailEvent `json:"last_run"`
 }
 
 // BailListItemResponse wraps a bail with a lightweight summary of its most
@@ -35,6 +38,7 @@ type BailResponse struct {
 type BailListItemResponse struct {
 	Bail      *types.Bail             `json:"bail"`
 	LastEvent *types.BailEventSummary `json:"last_event,omitempty"`
+	LastRun   *types.BailEventSummary `json:"last_run"`
 }
 
 // BailsListResponse contains a list of bails with their events

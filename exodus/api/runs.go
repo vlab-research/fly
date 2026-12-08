@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
@@ -122,8 +123,9 @@ func parseAttemptsQuery(status, limitStr, offsetStr string) (filter db.AttemptFi
 }
 
 // legacyAttempts pages through the user_ids a run recorded in
-// execution_results before bail_attempts existed. Those runs recorded only
-// successes, so every row is sent and the failed filter is always empty.
+// execution_results before bail_attempts existed, sorted as GetAttempts sorts.
+// Those runs recorded only successes, so every row is sent and the failed
+// filter is always empty.
 func legacyAttempts(results *json.RawMessage, filter db.AttemptFilter, limit, offset int) ([]AttemptResponse, error) {
 	rows := []AttemptResponse{}
 	if filter == db.AttemptsFailed || results == nil {
@@ -137,6 +139,7 @@ func legacyAttempts(results *json.RawMessage, filter db.AttemptFilter, limit, of
 		return nil, fmt.Errorf("failed to read execution_results: %w", err)
 	}
 
+	sort.Strings(parsed.UserIDs)
 	if offset >= len(parsed.UserIDs) {
 		return rows, nil
 	}
@@ -185,11 +188,13 @@ func runFields(run types.RunRecord, counts db.AttemptCounts, now time.Time) (fie
 	}, usersBailed
 }
 
-// countedRunIDs lists the events whose counts come from bail_attempts.
+// countedRunIDs lists the runs whose counts come from bail_attempts, once each.
 func countedRunIDs(events []runEvent) []uuid.UUID {
 	var ids []uuid.UUID
+	seen := make(map[uuid.UUID]bool)
 	for _, e := range events {
-		if e.record.EventType == "execution" && !e.record.IsLegacy() {
+		if e.record.NeedsAttemptCounts() && !seen[e.id] {
+			seen[e.id] = true
 			ids = append(ids, e.id)
 		}
 	}
@@ -248,20 +253,31 @@ func summaryWithProgress(dbSummary *db.BailEventSummary, counts map[uuid.UUID]db
 	return summary
 }
 
-// lastEventWithProgress converts the most recent of events, if any. On error,
-// code is the error code to answer with.
-func (s *Server) lastEventWithProgress(ctx context.Context, events []*db.BailEvent) (*types.BailEvent, string, error) {
+// latestEventAndRun converts the most recent of events and the most recent
+// execution among them, either nil if there is none. events must be newest
+// first. On error, code is the error code to answer with.
+func (s *Server) latestEventAndRun(ctx context.Context, events []*db.BailEvent) (lastEvent, lastRun *types.BailEvent, code string, err error) {
 	if len(events) == 0 {
-		return nil, "", nil
+		return nil, nil, "", nil
 	}
-	latest := events[:1]
-	counts, err := s.eventAttemptCounts(ctx, latest)
+	picked := []*db.BailEvent{events[0]}
+	for _, e := range events {
+		if e.EventType == "execution" {
+			picked = append(picked, e)
+			break
+		}
+	}
+
+	counts, err := s.eventAttemptCounts(ctx, picked)
 	if err != nil {
-		return nil, "database_error", err
+		return nil, nil, "database_error", err
 	}
-	converted, err := eventsWithProgress(latest, counts, time.Now())
+	converted, err := eventsWithProgress(picked, counts, time.Now())
 	if err != nil {
-		return nil, "conversion_error", fmt.Errorf("failed to convert event: %w", err)
+		return nil, nil, "conversion_error", fmt.Errorf("failed to convert event: %w", err)
 	}
-	return converted[0], "", nil
+	if len(converted) == 2 {
+		lastRun = converted[1]
+	}
+	return converted[0], lastRun, "", nil
 }

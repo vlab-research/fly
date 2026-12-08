@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,7 +126,7 @@ func TestGetRunAttempts_Defaults(t *testing.T) {
 
 func TestGetRunAttempts_LegacyRunPagesThroughUserIDs(t *testing.T) {
 	f := newRunFixture(t)
-	run := f.addRun("execution", time.Now(), nil, 5, 4, nil, `{"user_ids": ["a", "b", "c", "d"]}`)
+	run := f.addRun("execution", time.Now(), nil, 5, 4, nil, `{"user_ids": ["c", "a", "d", "b"]}`)
 
 	tests := []struct {
 		query string
@@ -253,7 +254,8 @@ func TestGetBailEvents_RunProgress(t *testing.T) {
 
 	recent := now.Add(-10 * time.Second)
 	old := now.Add(-time.Hour)
-	f.mock.attemptCounts[finished.ID] = db.AttemptCounts{Sent: 7, Failed: 1, LastAttemptAt: &old}
+	// A finished run is counted from its row, so this aggregate must go unused.
+	f.mock.attemptCounts[finished.ID] = db.AttemptCounts{Sent: 99, Failed: 99, LastAttemptAt: &old}
 	f.mock.attemptCounts[running.ID] = db.AttemptCounts{Sent: 2, LastAttemptAt: &recent}
 	f.mock.attemptCounts[interrupted.ID] = db.AttemptCounts{Sent: 3589, LastAttemptAt: &old}
 
@@ -269,19 +271,20 @@ func TestGetBailEvents_RunProgress(t *testing.T) {
 	if len(f.mock.attemptCountsCalls) != 1 {
 		t.Fatalf("want one aggregate query, got %d", len(f.mock.attemptCountsCalls))
 	}
-	if got := f.mock.attemptCountsCalls[0]; len(got) != 3 {
-		t.Errorf("only runs with attempt rows should be aggregated, got %v", got)
+	if got := f.mock.attemptCountsCalls[0]; len(got) != 2 {
+		t.Errorf("only unfinished runs should be aggregated, got %v", got)
 	}
 
 	type want struct {
-		status                           string
-		bailed, sent, failed, notReached int
+		status                   string
+		bailed, sent, notReached int
+		failed                   *int
 	}
 	wants := map[uuid.UUID]want{
-		finished.ID:    {types.RunFinished, 7, 7, 1, 0},
-		running.ID:     {types.RunRunning, 2, 2, 0, 3},
-		interrupted.ID: {types.RunInterrupted, 3589, 3589, 0, 750},
-		legacy.ID:      {types.RunFinished, 8, 8, 0, 2},
+		finished.ID:    {types.RunFinished, 7, 7, 0, intp(1)},
+		running.ID:     {types.RunRunning, 2, 2, 3, intp(0)},
+		interrupted.ID: {types.RunInterrupted, 3589, 3589, 750, intp(0)},
+		legacy.ID:      {types.RunFinished, 8, 8, 2, nil},
 	}
 	for _, e := range resp.Events {
 		if e.ID == errEvent.ID {
@@ -291,10 +294,11 @@ func TestGetBailEvents_RunProgress(t *testing.T) {
 			continue
 		}
 		w := wants[e.ID]
+		failedOK := (w.failed == nil) == (e.UsersFailed == nil) && (w.failed == nil || *w.failed == *e.UsersFailed)
 		if e.Status == nil || *e.Status != w.status || e.UsersBailed != w.bailed || *e.UsersSent != w.sent ||
-			*e.UsersFailed != w.failed || *e.UsersNotReached != w.notReached {
+			!failedOK || *e.UsersNotReached != w.notReached {
 			t.Errorf("event %s: got status=%v bailed=%d sent=%v failed=%v notReached=%v, want %+v",
-				e.ID, deref(e.Status), e.UsersBailed, *e.UsersSent, *e.UsersFailed, *e.UsersNotReached, w)
+				e.ID, deref(e.Status), e.UsersBailed, *e.UsersSent, e.UsersFailed, *e.UsersNotReached, w)
 		}
 	}
 
@@ -355,6 +359,106 @@ func TestGetBail_LastEventRunProgress(t *testing.T) {
 	if len(f.mock.attemptCountsCalls) != 1 || len(f.mock.attemptCountsCalls[0]) != 1 || f.mock.attemptCountsCalls[0][0] != run.ID {
 		t.Errorf("want counts for the latest run only, got %v", f.mock.attemptCountsCalls)
 	}
+}
+
+// After a save failure or panic the executor records an error event right
+// after the unfinished run, so last_event is the error and last_run the run.
+func TestLastRun_SurvivesALaterErrorEvent(t *testing.T) {
+	f := newRunFixture(t)
+	now := time.Now()
+	run := f.addRun("execution", now.Add(-time.Hour), nil, 4339, 0, intp(4339), "")
+	errEvent := f.addRun("error", now.Add(-time.Hour+time.Second), nil, 0, 0, nil, "")
+	// events are returned newest first by the db layer
+	f.mock.events[0], f.mock.events[1] = errEvent, run
+	old := now.Add(-time.Hour)
+	f.mock.attemptCounts[run.ID] = db.AttemptCounts{Sent: 3589, LastAttemptAt: &old}
+
+	onlyErrorsBail := uuid.New()
+	f.mock.bails = append(f.mock.bails, &db.Bail{ID: onlyErrorsBail, UserID: f.userID, Name: "e", Definition: f.defJSON})
+	f.mock.events = append(f.mock.events, &db.BailEvent{ID: uuid.New(), BailID: &onlyErrorsBail, UserID: f.userID,
+		EventType: "error", Timestamp: now, DefinitionSnapshot: f.defJSON})
+
+	checkRun := func(t *testing.T, id uuid.UUID, status *string, sent, notReached *int) {
+		t.Helper()
+		if id != run.ID || status == nil || *status != types.RunInterrupted || *sent != 3589 || *notReached != 750 {
+			t.Errorf("last_run = %s %v %v %v, want interrupted run %s with 3589 sent and 750 not reached",
+				id, deref(status), sent, notReached, run.ID)
+		}
+	}
+
+	t.Run("list", func(t *testing.T) {
+		f.mock.attemptCountsCalls = nil
+		rec := f.get(t, "/users/"+f.userID.String()+"/bails")
+		var resp BailsListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		for _, item := range resp.Bails {
+			switch item.Bail.ID {
+			case f.bailID:
+				if item.LastEvent == nil || item.LastEvent.ID != errEvent.ID {
+					t.Errorf("last_event = %+v, want the error event", item.LastEvent)
+				}
+				if item.LastRun == nil {
+					t.Fatal("last_run is null")
+				}
+				checkRun(t, item.LastRun.ID, item.LastRun.Status, item.LastRun.UsersSent, item.LastRun.UsersNotReached)
+			case onlyErrorsBail:
+				if item.LastRun != nil {
+					t.Errorf("a bail with no run must have a null last_run, got %+v", item.LastRun)
+				}
+			}
+		}
+		if f.mock.latestRunSummariesCallCount != 1 || len(f.mock.attemptCountsCalls) != 1 {
+			t.Errorf("want one latest-run query and one aggregate, got %d and %d",
+				f.mock.latestRunSummariesCallCount, len(f.mock.attemptCountsCalls))
+		}
+		if !strings.Contains(rec.Body.String(), `"last_run":null`) {
+			t.Errorf("last_run must be present as null when there is no run: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("get", func(t *testing.T) {
+		f.mock.attemptCountsCalls = nil
+		rec := f.get(t, "/users/"+f.userID.String()+"/bails/"+f.bailID.String())
+		var resp BailResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		if resp.LastEvent == nil || resp.LastEvent.ID != errEvent.ID {
+			t.Errorf("last_event = %+v, want the error event", resp.LastEvent)
+		}
+		if resp.LastRun == nil {
+			t.Fatal("last_run is null")
+		}
+		checkRun(t, resp.LastRun.ID, resp.LastRun.Status, resp.LastRun.UsersSent, resp.LastRun.UsersNotReached)
+		if len(f.mock.attemptCountsCalls) != 1 {
+			t.Errorf("want one aggregate, got %d", len(f.mock.attemptCountsCalls))
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		body := strings.NewReader(`{"enabled": false}`)
+		req := httptest.NewRequest(http.MethodPut, "/users/"+f.userID.String()+"/bails/"+f.bailID.String(), body)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.server.Router().ServeHTTP(rec, req)
+		var resp BailResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		if resp.LastRun == nil {
+			t.Fatal("last_run is null")
+		}
+		checkRun(t, resp.LastRun.ID, resp.LastRun.Status, resp.LastRun.UsersSent, resp.LastRun.UsersNotReached)
+	})
+
+	t.Run("get with no run", func(t *testing.T) {
+		rec := f.get(t, "/users/"+f.userID.String()+"/bails/"+onlyErrorsBail.String())
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"last_run":null`) {
+			t.Errorf("want last_run null: %d %s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func deref(s *string) string {

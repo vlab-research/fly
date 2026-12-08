@@ -70,9 +70,10 @@ func TestGetAttempts_FiltersAndPagesInOrder(t *testing.T) {
 
 	base := time.Now().UTC().Truncate(time.Microsecond)
 	failure := "boom"
-	// Inserted out of order; u2 and u1 share a timestamp, as do the two pageids of u3.
+	// Pages follow userid, pageid regardless of when or in what order the
+	// attempts were made.
 	mustRecord(t, d, run.ID, []Attempt{
-		{UserID: "u4", PageID: "p", AttemptedAt: base.Add(2 * time.Second), Error: &failure},
+		{UserID: "u4", PageID: "p", AttemptedAt: base.Add(-time.Hour), Error: &failure},
 		{UserID: "u2", PageID: "p", AttemptedAt: base},
 		{UserID: "u3", PageID: "q", AttemptedAt: base.Add(time.Second)},
 		{UserID: "u1", PageID: "p", AttemptedAt: base},
@@ -116,7 +117,7 @@ func TestGetAttempts_FiltersAndPagesInOrder(t *testing.T) {
 	}
 
 	failed, _ := d.GetAttempts(ctx, run.ID, AttemptsFailed, 10, 0)
-	if len(failed) != 1 || failed[0].Error == nil || *failed[0].Error != failure || !failed[0].AttemptedAt.Equal(base.Add(2*time.Second)) {
+	if len(failed) != 1 || failed[0].Error == nil || *failed[0].Error != failure || !failed[0].AttemptedAt.Equal(base.Add(-time.Hour)) {
 		t.Errorf("failed row = %+v", failed)
 	}
 
@@ -173,6 +174,78 @@ func TestGetEventByID_AndReadsIncludeRunColumns(t *testing.T) {
 	s := summaries[bail.ID]
 	if s == nil || s.ID != run.ID || s.FinishedAt == nil || s.UsersTargeted == nil || *s.UsersTargeted != 3 || s.UsersBailed != 3 {
 		t.Errorf("summary %+v", s)
+	}
+}
+
+func TestLatestSummaries_LastRunAndTieBreak(t *testing.T) {
+	pool := TestPool()
+	defer pool.Close()
+	Before(pool)
+	d := &DB{pool: pool}
+	ctx := context.Background()
+
+	bail := createRunTestBail(t, d, SetupTestUser(t, pool))
+	onlyErrors := createRunTestBail(t, d, SetupTestUser(t, pool))
+	tied := createRunTestBail(t, d, SetupTestUser(t, pool))
+
+	insert := func(b *Bail, id uuid.UUID, eventType string, ts time.Time, targeted *int) {
+		t.Helper()
+		MustExec(t, pool, `
+			INSERT INTO chatroach.bail_events
+			  (id, bail_id, user_id, bail_name, event_type, timestamp, users_matched, users_bailed,
+			   users_targeted, definition_snapshot)
+			VALUES ($1, $2, $3, $4, $5, $6, 5, 0, $7, $8)
+		`, id, b.ID, b.UserID, b.Name, eventType, ts, targeted, b.Definition)
+	}
+
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	five := 5
+	runID := uuid.New()
+	errID := uuid.New()
+	insert(bail, uuid.New(), "execution", base.Add(-time.Hour), &five)
+	insert(bail, runID, "execution", base, &five)
+	insert(bail, errID, "error", base.Add(time.Second), nil)
+	insert(onlyErrors, uuid.New(), "error", base, nil)
+
+	low := uuid.MustParse("00000000-0000-0000-0000-000000000001")
+	high := uuid.MustParse("ffffffff-0000-0000-0000-000000000001")
+	insert(tied, low, "execution", base, &five)
+	insert(tied, high, "execution", base, &five)
+
+	ids := []uuid.UUID{bail.ID, onlyErrors.ID, tied.ID}
+
+	events, err := d.GetLatestEventSummariesByBailIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetLatestEventSummariesByBailIDs failed: %v", err)
+	}
+	if events[bail.ID] == nil || events[bail.ID].ID != errID {
+		t.Errorf("latest event: want the error event %s, got %+v", errID, events[bail.ID])
+	}
+	if events[tied.ID] == nil || events[tied.ID].ID != high {
+		t.Errorf("tied timestamps: want the higher id %s, got %+v", high, events[tied.ID])
+	}
+
+	runs, err := d.GetLatestRunSummariesByBailIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("GetLatestRunSummariesByBailIDs failed: %v", err)
+	}
+	if r := runs[bail.ID]; r == nil || r.ID != runID || r.EventType != "execution" || r.UsersTargeted == nil || *r.UsersTargeted != 5 {
+		t.Errorf("latest run: want %s, got %+v", runID, r)
+	}
+	if _, ok := runs[onlyErrors.ID]; ok {
+		t.Errorf("a bail with only error events has no run, got %+v", runs[onlyErrors.ID])
+	}
+	if runs[tied.ID] == nil || runs[tied.ID].ID != high {
+		t.Errorf("tied runs: want the higher id %s, got %+v", high, runs[tied.ID])
+	}
+
+	latest, err := d.GetLatestEventsByBailIDs(ctx, []uuid.UUID{tied.ID})
+	if err != nil || latest[tied.ID] == nil || latest[tied.ID].ID != high {
+		t.Errorf("GetLatestEventsByBailIDs tie: %+v, %v", latest[tied.ID], err)
+	}
+	history, err := d.GetEventsByBailID(ctx, tied.ID)
+	if err != nil || len(history) != 2 || history[0].ID != high {
+		t.Errorf("GetEventsByBailID tie: want %s first, got %v", high, err)
 	}
 }
 

@@ -13,6 +13,7 @@ func TestRunProgress(t *testing.T) {
 	type want struct {
 		status                   string // "" means null
 		sent, failed, notReached int
+		failedNull               bool
 		countsNull               bool
 	}
 
@@ -24,9 +25,9 @@ func TestRunProgress(t *testing.T) {
 		want   want
 	}{
 		{
-			name:   "finished run counts its attempts",
-			run:    RunRecord{EventType: "execution", Timestamp: start, FinishedAt: at(time.Minute), UsersMatched: 10, UsersTargeted: n(8)},
-			counts: AttemptCounts{Sent: 7, Failed: 1, LastAttemptAt: at(time.Minute)},
+			name:   "finished run is counted from its own row, not its attempts",
+			run:    RunRecord{EventType: "execution", Timestamp: start, FinishedAt: at(time.Minute), UsersMatched: 10, UsersBailed: 7, UsersTargeted: n(8)},
+			counts: AttemptCounts{Sent: 99, Failed: 99},
 			now:    start.Add(time.Hour),
 			want:   want{status: RunFinished, sent: 7, failed: 1, notReached: 0},
 		},
@@ -71,29 +72,29 @@ func TestRunProgress(t *testing.T) {
 		},
 		{
 			name:   "not reached is counted against targeted, not matched",
-			run:    RunRecord{EventType: "execution", Timestamp: start, FinishedAt: at(time.Minute), UsersMatched: 200, UsersTargeted: n(100)},
-			counts: AttemptCounts{Sent: 100, LastAttemptAt: at(time.Minute)},
-			now:    start.Add(time.Hour),
-			want:   want{status: RunFinished, sent: 100},
+			run:    RunRecord{EventType: "execution", Timestamp: start, UsersMatched: 200, UsersTargeted: n(100)},
+			counts: AttemptCounts{Sent: 60, LastAttemptAt: at(time.Minute)},
+			now:    start.Add(2 * time.Minute),
+			want:   want{status: RunRunning, sent: 60, notReached: 40},
 		},
 		{
 			name:   "more attempts than targeted never gives negative not reached",
-			run:    RunRecord{EventType: "execution", Timestamp: start, FinishedAt: at(time.Minute), UsersMatched: 2, UsersTargeted: n(2)},
-			counts: AttemptCounts{Sent: 3},
-			now:    start.Add(time.Hour),
-			want:   want{status: RunFinished, sent: 3},
+			run:    RunRecord{EventType: "execution", Timestamp: start, UsersMatched: 2, UsersTargeted: n(2)},
+			counts: AttemptCounts{Sent: 3, LastAttemptAt: at(time.Minute)},
+			now:    start.Add(2 * time.Minute),
+			want:   want{status: RunRunning, sent: 3},
 		},
 		{
 			name: "legacy run is finished and counted from users_bailed",
 			run:  RunRecord{EventType: "execution", Timestamp: start, FinishedAt: &start, UsersMatched: 10, UsersBailed: 8},
 			now:  start.Add(time.Hour),
-			want: want{status: RunFinished, sent: 8, notReached: 2},
+			want: want{status: RunFinished, sent: 8, notReached: 2, failedNull: true},
 		},
 		{
 			name: "legacy run without finished_at is still finished",
 			run:  RunRecord{EventType: "execution", Timestamp: start, UsersMatched: 3, UsersBailed: 3},
 			now:  start.Add(10 * time.Hour),
-			want: want{status: RunFinished, sent: 3},
+			want: want{status: RunFinished, sent: 3, failedNull: true},
 		},
 		{
 			name: "error event has no status or counts",
@@ -120,13 +121,36 @@ func TestRunProgress(t *testing.T) {
 			if got.UsersSent == nil || *got.UsersSent != tt.want.sent {
 				t.Errorf("sent = %v, want %d", got.UsersSent, tt.want.sent)
 			}
-			if got.UsersFailed == nil || *got.UsersFailed != tt.want.failed {
+			if tt.want.failedNull {
+				if got.UsersFailed != nil {
+					t.Errorf("failed = %d, want null", *got.UsersFailed)
+				}
+			} else if got.UsersFailed == nil || *got.UsersFailed != tt.want.failed {
 				t.Errorf("failed = %v, want %d", got.UsersFailed, tt.want.failed)
 			}
 			if got.UsersNotReached == nil || *got.UsersNotReached != tt.want.notReached {
 				t.Errorf("not reached = %v, want %d", got.UsersNotReached, tt.want.notReached)
 			}
 		})
+	}
+}
+
+func TestNeedsAttemptCounts(t *testing.T) {
+	now := time.Now()
+	n := 3
+	for _, tc := range []struct {
+		name string
+		run  RunRecord
+		want bool
+	}{
+		{"unfinished new run", RunRecord{EventType: "execution", UsersTargeted: &n}, true},
+		{"finished new run", RunRecord{EventType: "execution", UsersTargeted: &n, FinishedAt: &now}, false},
+		{"legacy run", RunRecord{EventType: "execution"}, false},
+		{"error event", RunRecord{EventType: "error", UsersTargeted: &n}, false},
+	} {
+		if got := tc.run.NeedsAttemptCounts(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

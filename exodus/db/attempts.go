@@ -152,8 +152,8 @@ const (
 	AttemptsFailed AttemptFilter = "failed"
 )
 
-// GetAttempts returns one page of a run's attempts, in the order they were
-// made. userid and pageid break ties so that pages never overlap.
+// GetAttempts returns one page of a run's attempts, ordered by userid and
+// pageid: the primary key's order, so the page is read without a sort.
 func (d *DB) GetAttempts(ctx context.Context, runID uuid.UUID, filter AttemptFilter, limit, offset int) ([]Attempt, error) {
 	var outcome string
 	switch filter {
@@ -170,7 +170,7 @@ func (d *DB) GetAttempts(ctx context.Context, runID uuid.UUID, filter AttemptFil
 		SELECT userid, pageid, attempted_at, error
 		FROM chatroach.bail_attempts
 		WHERE run_id = $1 `+outcome+`
-		ORDER BY attempted_at, userid, pageid
+		ORDER BY userid, pageid
 		LIMIT $2 OFFSET $3
 	`, runID, limit, offset)
 	if err != nil {

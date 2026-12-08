@@ -907,7 +907,8 @@ Authorization: Bearer {token}
         "users_sent": 0,
         "users_failed": 0,
         "users_not_reached": 0
-      }
+      },
+      "last_run": { "...same shape as last_event, execution events only; null if none" }
     }
   ]
 }
@@ -929,9 +930,12 @@ Authorization: Bearer {token}
 ```json
 {
   "bail": { "..." },
-  "last_event": { "..." }
+  "last_event": { "..." },
+  "last_run": { "..." }
 }
 ```
+
+`last_run` is the latest execution event, or null (see "Last run").
 
 **Errors**: 400 (invalid UUID), 404 (not found), 500 (database error)
 
@@ -1055,8 +1059,8 @@ runs sent to is read from the attempts endpoint below.
 #### Run status and counts
 
 Nothing stores a run's status; the exodus API works it out on every read from the event
-row, one grouped aggregate of the run's `bail_attempts`, and the current time
-(`types.RunProgress`):
+row and the current time, plus, for an unfinished run, one grouped aggregate of its
+`bail_attempts` (`types.RunProgress`):
 
 | `finished_at` | later of last `attempted_at` and `timestamp` | `status` |
 |---|---|---|
@@ -1064,15 +1068,26 @@ row, one grouped aggregate of the run's `bail_attempts`, and the current time
 | null | within 2 minutes | `running` |
 | null | older than 2 minutes | `interrupted` |
 
-`users_sent` and `users_failed` count attempt rows without and with an error, and
-`users_not_reached` is `users_targeted` minus all attempt rows, so people the
-`EXODUS_MAX_BAIL_USERS` cap left out never show as not reached. `users_bailed` is returned
-equal to `users_sent`. Runs before migration 49 (null `users_targeted`) are `finished`, with
-`users_sent` = `users_bailed`, `users_failed` = 0 and `users_not_reached` =
+For an unfinished run, `users_sent` and `users_failed` count attempt rows without and with an
+error, and `users_not_reached` is `users_targeted` minus all attempt rows, so people the
+`EXODUS_MAX_BAIL_USERS` cap left out never show as not reached. A finished run is counted from
+its own row: the executor finishes a run only once every target was attempted and saved, so
+`users_sent` = `users_bailed`, `users_failed` = `users_targeted` − `users_bailed` and
+`users_not_reached` = 0. `users_bailed` is always returned equal to `users_sent`. Runs before
+migration 49 (null `users_targeted`) are `finished`, with `users_sent` = `users_bailed`,
+`users_failed` null (failures were not recorded then) and `users_not_reached` =
 `users_matched` − `users_bailed`. An error event has all five fields null.
 
 The 2 minutes is safe because the executor saves attempts at least every 10 seconds while a
-run goes; only a single send hanging for longer makes a live run read as interrupted.
+run goes, and each send times out after 10 seconds.
+
+#### Last run
+
+`GET /users/:userId/bails`, `GET /users/:userId/bails/:id` and `PUT /users/:userId/bails/:id`
+also return `last_run`: the bail's latest `execution` event in the same shape as `last_event`,
+or null if it has none. When a run stops on a save failure or a panic the executor records
+an error event right after it, so `last_event` is the error while `last_run` still shows the
+run as "interrupted, X of N". Events with equal timestamps are ordered by `id DESC`.
 
 ### Get Run Attempts
 
@@ -1081,8 +1096,8 @@ GET /users/:userId/bails/:id/events/:eventId/attempts?status=sent|failed&limit=1
 Authorization: Bearer {token}
 ```
 
-One page of the conversations a run tried to send to, ordered by `attempted_at`, then
-`userid`, `pageid`. `status` omitted returns both outcomes.
+One page of the conversations a run tried to send to, ordered by `userid`, `pageid` (the
+table's primary key, so a page is read without sorting the run). `status` omitted returns both outcomes.
 
 Query parameters:
 - `status`: `sent` (no error) or `failed`; omit for both
@@ -1100,7 +1115,7 @@ Query parameters:
 ```
 
 For a run before migration 49 the rows are its `execution_results.user_ids`, as sent rows
-with null `pageid` and `attempted_at`, paged the same way; its `failed` list is empty. An
+with null `pageid` and `attempted_at`, sorted by userid and paged the same way; its `failed` list is empty. An
 error event has no attempts.
 
 **Errors**: 400 (`invalid_user_id`, `invalid_bail_id`, `invalid_event_id`, `invalid_status`,

@@ -11,8 +11,9 @@ const (
 
 // RunStaleAfter is how long an unfinished run can go without a saved attempt
 // before it reads as interrupted. The executor saves attempts at least every
-// 10 seconds (executor.attemptBatchInterval), so a live run is never this far
-// behind unless a single send hangs; executor tests keep the two in step.
+// 10 seconds (executor.attemptBatchInterval) and each send times out after 10
+// seconds, so a live run is never this far behind; executor tests keep the
+// save interval in step with it.
 const RunStaleAfter = 2 * time.Minute
 
 // RunRecord is the part of a bail_events row that run status and counts are
@@ -34,6 +35,14 @@ func (r RunRecord) IsLegacy() bool {
 	return r.UsersTargeted == nil
 }
 
+// NeedsAttemptCounts reports whether RunProgress needs the run's attempt
+// aggregate. A finished run's counts follow from its own row: the executor
+// finishes a run only once every target was attempted and every attempt saved,
+// with users_bailed set to the successes.
+func (r RunRecord) NeedsAttemptCounts() bool {
+	return r.EventType == "execution" && !r.IsLegacy() && r.FinishedAt == nil
+}
+
 // AttemptCounts aggregates a run's bail_attempts rows.
 type AttemptCounts struct {
 	Sent          int
@@ -42,7 +51,8 @@ type AttemptCounts struct {
 }
 
 // RunOutcome is a run's status and counts. Every field is nil for an error
-// event, which is not a run.
+// event, which is not a run, and UsersFailed is nil for a legacy run, whose
+// failures were never recorded.
 type RunOutcome struct {
 	Status          *string
 	UsersSent       *int
@@ -50,18 +60,26 @@ type RunOutcome struct {
 	UsersNotReached *int
 }
 
-// RunProgress works out a run's status and counts at time now.
+// RunProgress works out a run's status and counts at time now. counts is only
+// read when run.NeedsAttemptCounts().
 func RunProgress(run RunRecord, counts AttemptCounts, now time.Time) RunOutcome {
-	if run.EventType != "execution" {
+	switch {
+	case run.EventType != "execution":
 		return RunOutcome{}
-	}
 
-	if run.IsLegacy() {
+	case run.IsLegacy():
 		return RunOutcome{
 			Status:          runStatusPtr(RunFinished),
 			UsersSent:       countPtr(run.UsersBailed),
-			UsersFailed:     countPtr(0),
 			UsersNotReached: countPtr(nonNegative(run.UsersMatched - run.UsersBailed)),
+		}
+
+	case !run.NeedsAttemptCounts():
+		return RunOutcome{
+			Status:          runStatusPtr(RunFinished),
+			UsersSent:       countPtr(run.UsersBailed),
+			UsersFailed:     countPtr(nonNegative(*run.UsersTargeted - run.UsersBailed)),
+			UsersNotReached: countPtr(0),
 		}
 	}
 
@@ -74,9 +92,6 @@ func RunProgress(run RunRecord, counts AttemptCounts, now time.Time) RunOutcome 
 }
 
 func runStatus(run RunRecord, counts AttemptCounts, now time.Time) string {
-	if run.FinishedAt != nil {
-		return RunFinished
-	}
 	lastActivity := run.Timestamp
 	if counts.LastAttemptAt != nil && counts.LastAttemptAt.After(lastActivity) {
 		lastActivity = *counts.LastAttemptAt

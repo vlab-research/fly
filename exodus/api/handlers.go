@@ -57,8 +57,16 @@ func (s *Server) ListBails(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	latestRuns := make([]runEvent, 0, len(latestByID))
+	lastRunByID, err := s.db.GetLatestRunSummariesByBailIDs(ctx, bailIDs)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+	}
+
+	latestRuns := make([]runEvent, 0, len(latestByID)+len(lastRunByID))
 	for _, summary := range latestByID {
+		latestRuns = append(latestRuns, summaryRun(summary))
+	}
+	for _, summary := range lastRunByID {
 		latestRuns = append(latestRuns, summaryRun(summary))
 	}
 	counts, err := s.attemptCounts(ctx, latestRuns)
@@ -78,9 +86,15 @@ func (s *Server) ListBails(c echo.Context) error {
 			lastEvent = summaryWithProgress(dbSummary, counts, now)
 		}
 
+		var lastRun *types.BailEventSummary
+		if dbSummary, ok := lastRunByID[dbBail.ID]; ok {
+			lastRun = summaryWithProgress(dbSummary, counts, now)
+		}
+
 		bailResponses[i] = &BailListItemResponse{
 			Bail:      typeBail,
 			LastEvent: lastEvent,
+			LastRun:   lastRun,
 		}
 	}
 
@@ -128,7 +142,7 @@ func (s *Server) GetBail(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	lastEvent, code, err := s.lastEventWithProgress(ctx, events)
+	lastEvent, lastRun, code, err := s.latestEventAndRun(ctx, events)
 	if err != nil {
 		return respondError(c, http.StatusInternalServerError, code, err.Error())
 	}
@@ -136,6 +150,7 @@ func (s *Server) GetBail(c echo.Context) error {
 	return c.JSON(http.StatusOK, BailResponse{
 		Bail:      typeBail,
 		LastEvent: lastEvent,
+		LastRun:   lastRun,
 	})
 }
 
@@ -312,7 +327,7 @@ func (s *Server) UpdateBail(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	lastEvent, code, err := s.lastEventWithProgress(ctx, events)
+	lastEvent, lastRun, code, err := s.latestEventAndRun(ctx, events)
 	if err != nil {
 		return respondError(c, http.StatusInternalServerError, code, err.Error())
 	}
@@ -320,6 +335,7 @@ func (s *Server) UpdateBail(c echo.Context) error {
 	return c.JSON(http.StatusOK, BailResponse{
 		Bail:      typeBail,
 		LastEvent: lastEvent,
+		LastRun:   lastRun,
 	})
 }
 
