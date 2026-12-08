@@ -93,7 +93,7 @@ versionScribble: &vscribble v0.0.36
 # withheld and re-driven; see production.yaml.
 # v0.0.56: go-dingconnect v0.4.0 -- a failed operator lookup keeps its own code
 # instead of becoming COULD_NOT_AUTO_DETECT_OPERATOR; see production.yaml.
-versionDinersclub: &vdinersclub v0.0.56
+versionDinersclub: &vdinersclub v0.0.57
 versionFormcentral: &vformcentral v0.0.15
 # v0.7.2: owner-scoped export keys (VIR-23); see production.yaml.
 # v0.8.0: gzip exports; v0.8.1: 24h links, 2-day retention; see production.yaml.
