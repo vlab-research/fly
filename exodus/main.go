@@ -86,7 +86,10 @@ func runExecutor(cfg *config.Config, database *db.DB) {
 	// db.DB implements both BailStore and QueryExecutor interfaces
 	exec := executor.New(database, database, snd, cfg.MaxBailUsers)
 
-	ctx := context.Background()
+	// SIGTERM (a job deadline or pod eviction) stops sending; the run in progress
+	// saves the attempts it has made and is left unfinished.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	log.Println("Starting exodus executor...")
 	if cfg.DryRun {

@@ -60,7 +60,7 @@ func ResetDB(pool *pgxpool.Pool, tables []string) error {
 // This prepares the database for a clean test run
 func Before(pool *pgxpool.Pool) {
 	// Reset exodus tables and any dependent data
-	err := ResetDB(pool, []string{"bail_events", "bails", "responses", "states", "surveys", "users"})
+	err := ResetDB(pool, []string{"bail_attempts", "bail_events", "bails", "responses", "states", "surveys", "users"})
 	if err != nil {
 		log.Fatal(err)
 	}
