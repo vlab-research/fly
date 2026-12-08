@@ -462,7 +462,10 @@ caretaker verify   <request-id>          (the repeat-until-quiet recheck)
 
 - Deployed like dean: a Job for manual/one-off runs, a CronJob for the daily
   planner sweep, both from helm templates; invoked via `devops/` wrapper
-  scripts (the migration-runner pattern — IaC rule).
+  scripts (the migration-runner pattern — IaC rule). **Deliberately
+  in-cluster** — the designed-through out-of-cluster alternative and the
+  reasons it was rejected are recorded in the blast-radius section, so this
+  is not silently relitigated later.
 - **The queue is a table** (`destroy_requests`): scope, reason, requester,
   frozen triples, state (`requested → executing → executed →
   pending_quiet → verified`), attestation. All sequencing, retries, and
@@ -488,11 +491,23 @@ caretaker verify   <request-id>          (the repeat-until-quiet recheck)
 
 ## Blast radius, before and after
 
-> **Threat-model assumption:** full Kubernetes admin compromise is total
-> loss and **out of scope** — nothing in this plan defends that tier (that
-> is RBAC hygiene, cluster-admin access review, and audit logs). What this
-> plan contains is the tier the 2026-12-04 incident actually exercised: **a
-> compromised pod with its own workload identity.**
+> **Threat-model assumption — a deliberate choice (2026-12-08):** everything
+> in this plan, caretaker and the cold-export Job alike, runs **inside the
+> cluster**, so a full Kubernetes admin compromise is total loss —
+> **including the archive** — and is out of scope for this plan to defend
+> (that tier is defended by RBAC hygiene, cluster-admin access review, and
+> audit logs). This was a real decision, not an oversight: caretaker has no
+> Kubernetes dependency (its queue is a table, its storage is GCS, its
+> writes are SQL), and the designed-through alternative — running it and
+> the export Job **outside** the cluster as Cloud Run jobs in the same VPC,
+> with Secret Manager credentials, so that cluster compromise would yield
+> only the hot window — was **rejected on operational grounds: one control
+> plane to guard, not two.** The known consequence is accepted: the
+> Kubernetes admin holds the keys to the kingdom. That is life, for now.
+> Reopen only if guarding a single admin boundary stops being credible.
+
+What this plan *does* defend is the tier the 2026-12-04 incident actually
+exercised: **a compromised pod with its own workload identity, contained.**
 
 Compromise of one production pod / `chatroach` login / `root`:
 
@@ -511,7 +526,7 @@ The ladder an attacker must climb, and what each rung costs them:
 | any single compromised app pod | hot-window conversations + the roster — cold is structurally invisible |
 | deploy/patch a workload with the export Job's read-only SA | cold **read** only; deploy-level capability, loud in GKE audit logs and bucket data-access logs, tied to an `export_status` row |
 | run caretaker Jobs (its SA) | full cold access — the admin surface, smallest and most attested |
-| full cluster admin | total loss — out of scope by assumption |
+| full cluster admin | total loss, **including the archive (a deliberate choice — see the assumption above)** — out of scope by acceptance |
 
 Put plainly: archive data moves from **"readable by every service identity
 in the cluster"** to **"readable by two admin-run surfaces, both logged."**
