@@ -272,7 +272,7 @@ versionExodus: &vexodus v0.2.11
 # v0.1.33: WhatsApp list rows show the text of two-digit options (VIR-118).
 # v0.1.34: Turn and 360dialog send paths; MEDIA_PROVIDERS replaces
 #   MEDIA_HANDLE_USE (VIR-124). REQUIRES MIGRATION 38.
-versionMessageWorker: &vmessageworker v0.1.34
+versionMessageWorker: &vmessageworker v0.1.35
 versionMediaProxy: &vmediaproxy v0.0.1
 # One-shot, not a service: the Phase 1.5 messages backfill
 # (planning/backfill-in-cluster-job.md). Kept here anyway so its image is
