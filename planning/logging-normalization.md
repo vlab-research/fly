@@ -224,7 +224,7 @@ second service needs it.
 | `error` | a human must look: work was dropped or failed without a retry path, an unhandled exception, a corrupt input that was skipped | on |
 | `warn` | an anomaly that was handled: a tagged guess or fallback, a send rejected by Meta and reported, a retry | on |
 | `info` | **one line per unit of work** (event processed, command sent, bail tick summary, cron run, export finished), plus lifecycle (start, ready, shutdown, config summary without secrets) | on |
-| `debug` | payloads and step-by-step traces: full state, report, event, HTTP request and response bodies | **off**. Enabled by `LOG_LEVEL=debug` in a values file, one service and namespace at a time |
+| `debug` | step-by-step traces with ids, kinds and counts only. **Payloads are never written at any level, debug included** (§3.4); a payload is read from the database, joined by `user_id` and `event_ts` | **off**. Enabled by `LOG_LEVEL=debug` in a values file, one service and namespace at a time |
 
 Budget rule: **info grows with the number of events, never faster.** No service
 writes more than about one info line per unit of work. Per-step chatter
@@ -252,9 +252,10 @@ never a value a participant typed or that describes them.** An id
 (`user_id`, `event_id`, `command_id`, `payment_id`) plus a timestamp is
 enough to find the record in the database, which is where it belongs.
 
-These may appear at `debug`, which is off in production. Even at debug,
-secrets are always redacted (pino `redact` paths, a `slog` `ReplaceAttr`, a
-Python filter).
+None of these appear at `debug` either: payloads are never written at any
+level. The wrappers still redact all of them at every level (pino `redact`
+paths, the shared `logging` module's `slog` `ReplaceAttr`, a Python filter),
+so a mistaken call site cannot leak.
 
 **`user_id` is the exception: it is logged raw for now** (§7 decision 1). It is
 the key every search uses (S2–S5), and for WhatsApp it *is* a phone number. It
@@ -286,8 +287,8 @@ summarize(rawEvent, state, report, durationMs) -> object   // lib/log-summary.js
 When `error_tag` is set, the level is `warn`. The `catch` path logs `error`
 with `err`, `stack` and the identifying fields, **not** the event body: the
 body is in `chatroach.messages` under `(user_id, event_ts)`. `LOG_LEVEL=debug`
-also writes `state`, `report` and `event` as JSON fields of one debug line
-(`JSON.stringify`, not `util.inspect`, so nothing is truncated).
+adds only a step trace (ids, kinds, counts, decisions taken) — never
+`state`, `report` or `event` payloads.
 
 Expected effect: **38.0M → ~0.33M lines/day (−99%)** and **1.62 GB → ~0.13 GB
 raw/day** (about 400 B per summary line). The Cloud Logging question goes away
@@ -304,8 +305,8 @@ lives there and in its tests:
 | Language | Mechanism | Test |
 |---|---|---|
 | Node (replybot, dashboard-server) | `lib/log.js`: pino `redact` with `remove: true` for the never-log keys (`*.md`, `*.qa`, `*.state_json`, `*.newState`, `*.responses`, `*.payment.details`, `*.text`, `*.body`, `*.message`), and `summarize()` builds the info line from an allow-list of fields | feed `summarize()` and the logger a real state fixture with a phone number in `md`, a `qa` answer and payment details; assert none of those strings appear in the output |
-| Go (dinersclub, message-worker, dean, exodus, …) | the per-service `logging.go`: a `slog` `ReplaceAttr` that drops the same keys at any level | same fixture test per service |
-| Rust (hermes) | body fields only at `debug`, which is off in production | assert the info-level line for a dropped payload has no body |
+| Go (dinersclub, message-worker, dean, exodus, …) | the shared `logging` module (`fly/logging`): a `slog` `ReplaceAttr` that drops the same keys at any level. PoC note: leaf attrs drop anywhere, including inside groups, but a group attr itself survives — so the lint must also ban dumping raw state/report groups wholesale | one fixture test in the module; consumers only call `Init` |
+| Rust (hermes) | no body fields at any level: `object`, `field`, `account_id` only | assert lines for a dropped payload have no body at any level |
 | All | a CI grep lint over Fly sources for patterns that dump whole objects into logs: `util.inspect(`, `DumpRequestOut`, `string(m.Value)` inside a log or error, `console.log(` of a state, `%+v` of an event | fails the build |
 
 And one check against Loki itself after each deploy (S9 in §4.4): a regex
@@ -451,10 +452,10 @@ record the baselines** (the §1.1 table and the S1–S9 queries) in this doc.
 | # | Service | Change | Verify | Effort |
 |---|---|---|---|---|
 | A1 | **promtail** | Remove `vlab-prod-payment` from the `kafka` scrape in `devops/loki.yaml` and `helm upgrade` Loki. Payment events are records, not logs: the database and dinersclub's own lines are where a payment is investigated. Check `gcp-cost-reduction.md` and the alert rules for any query on `topic="vlab-prod-payment"` first | no new lines in `{job="kafka",topic="vlab-prod-payment"}`. The `loki` consumer group disappears from the topic | XS |
-| A2 | **dinersclub** | Delete the `DumpRequestOut` log (secrets and payout body). `main.go:59`: log topic, partition and offset of an unparseable message, not `string(m.Value)`. Result and error lines carry `user_id`, provider, `payment_id`, `error_code`, `recovery` only, never the number, operator or amount (`dingconnect.go:408,469`: log the sku and the size of the mismatch). Move to slog JSON (the D2 recipe) with the §3.6 guard | a staging payout logs no headers, body, number or amount. Guard test passes | S |
-| A3 | **hermes** | Enable `tracing-subscriber`'s `json` feature, `.json().with_ansi(false)`. Turn the `[DROP]`/`[STANDBY]`/`[NO_CONVERSATION_*]` body dumps into fields (`object`, `field`, `account_id`) with the body only at debug | no `\x1b[` and no webhook body in any hermes line. Tags still match | XS |
-| A4 | **message-worker** | Log `command_id`/`user_id`/`account_id`/`platform`/`type` instead of the full `value` on success. Move the 23 `fmt.Printf` in `messenger_client.go` (`Marshaled request` holds every outbound body) to `logger.Debug` with fields, without the body. Log `error_code` + `err` for a Meta rejection at `warn`, without the body. ISO 8601 `ts`. Turn sampling off (§7 decision 4). Rename the log field `platform_account_id` → `account_id` (the wire field stays) | no `[MESSENGER-CLIENT]` lines and no message text. One info line per command. S5 joins replybot to message-worker on `command_id` | S |
-| B | **replybot** | Add `lib/log.js`: pino with a `LOG_LEVEL` gate and `redact` (§3.6, §7 decision 3). Add the pure `summarize()` and its unit tests. Replace `index.js:83-95` with one info line and the debug dumps. Convert the existing tagged `console.warn`s and the `catch` block to JSON. **Rewrite the platform-guess-expiry gates G1/G2/G5 as LogQL in the same PR** | vstag via the smoke-echo / testrunner flow (vstag replybot was idle in the hour sampled, so synthetic traffic is needed). In vprod: `count_over_time` lines per event ≈ 1. S2–S4 return results. `bytes_over_time` drops ≥ 90%. No `[Object]`, `md`, `qa` or message text in any line | S (1–2 days) |
+| A2 | **dinersclub** | Delete the `DumpRequestOut` log (secrets and payout body). `main.go:59`: log topic, partition and offset of an unparseable message, not `string(m.Value)`. Result and error lines carry `user_id`, provider, `payment_id`, `error_code`, `recovery` only, never the number, operator or amount (`dingconnect.go:408,469`: log the sku and the size of the mismatch; `:378,385`: no raw provider message text). Creates the shared `logging` module (`fly/logging`, see Shared helpers) and adopts it: slog JSON via `slog.SetDefault` with the §3.6 guard; unconverted stdlib `log` calls bridge to JSON at info | a staging payout logs no headers, body, number or amount. Guard test passes | S
+| A3 | **hermes** | Enable `tracing-subscriber`'s `json` feature, `.json().with_ansi(false)`. Turn the `[DROP]`/`[STANDBY]`/`[NO_CONVERSATION_*]` body dumps into fields (`object`, `field`, `account_id`), with no body at any level | no `\x1b[` and no webhook body in any hermes line. Tags still match | XS. **Built, not deployed** (branch `nandan/vir-149-a3-hermes`): JSON, flat, no ANSI; standard keys `ts`/`level`/`service`/`msg` via a small custom formatter; `tag` field plus bracket text in `message`; body dumps are `object`/`field`/`account_id`; guard test `hermes/tests/logging.rs`. Level env var is `RUST_LOG` |
+| A4 | **message-worker** | Log `command_id`/`user_id`/`account_id`/`platform`/`type` instead of the full `value` on success. Move the 23 `fmt.Printf` in `messenger_client.go` (`Marshaled request` holds every outbound body) to the shared `logging` module at debug, without the body. Log `error_code` + `err` for a Meta rejection at `warn`, without the body. ISO 8601 `ts`. Turn sampling off (§7 decision 4). Rename the log field `platform_account_id` → `account_id` (the wire field stays). Migrate off zap to the shared module (2026-12-08 decision 8) | no `[MESSENGER-CLIENT]` lines and no message text. One info line per command. S5 joins replybot to message-worker on `command_id` | S |
+| B | **replybot** | Add `lib/log.js`: pino with a `LOG_LEVEL` gate and `redact` (§3.6, §7 decision 3). Add the pure `summarize()` and its unit tests. Replace `index.js:83-95` with one info line; debug carries only a step trace without payloads. Convert the existing tagged `console.warn`s and the `catch` block to JSON. **Rewrite the platform-guess-expiry gates G1/G2/G5 as LogQL in the same PR** | vstag via the smoke-echo / testrunner flow (vstag replybot was idle in the hour sampled, so synthetic traffic is needed). In vprod: `count_over_time` lines per event ≈ 1. S2–S4 return results. `bytes_over_time` drops ≥ 90%. No `[Object]`, `md`, `qa` or message text in any line | S (1–2 days) |
 | C | **all of the above** | The §3.6 guard: fixture tests in each wrapper, and the CI grep lint. Sweep every Fly service for the never-log keys (`newState`, `state_json`, `md`, `qa`, `payment.details`, `responses`, message text) at any log call site, not only the services above | the lint fails on a planted `console.log(state)`. S9 returns nothing over a day of vprod | S |
 
 ### Purge what is already there
@@ -468,7 +469,7 @@ record the baselines** (the §1.1 table and the S1–S9 queries) in this doc.
 | # | Service | Change | Verify | Effort |
 |---|---|---|---|---|
 | D1 | **exodus** | A tick summary at info (bails seen, ready, users bailed, errors). `not ready` at debug. Move to slog JSON. Stop echo logging `/health` | lines/day drop ~90%. S7 still answers "why not" at debug, and the failure reason (bail-systems "Failed executions leave no event") stays at `error` | S |
-| D2 | **Go stdlib services**: dean, scribble, linksniffer, formcentral | Add one `logging.go` (~25 lines) per service: `slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, opts)))` with `ReplaceAttr` renaming `time`→`ts`, lowercasing `level`, adding `service` and dropping the §3.6 keys. That alone turns every existing `log.Printf` into JSON at info. Then convert the tagged lines to fields (`tag`, `account_id`, …), and in dean add one info line per emitted event (`user_id`, `account_id`, `platform`, `event_type`) so S4 covers Dean | `{container="dean"} \| json` parses every line | XS each, S for dean |
+| D2 | **Go stdlib services**: dean, scribble, linksniffer, formcentral | Adopt the shared `logging` module: call `Init(service, level)` in `main` — `slog.SetDefault` turns every existing `log.Printf` into JSON at info (`ts` RFC 3339 UTC, lowercase `level`, `service` added, §3.6 keys dropped). Then convert the tagged lines to fields (`tag`, `account_id`, …), and in dean add one info line per emitted event (`user_id`, `account_id`, `platform`, `event_type`) so S4 covers Dean | `{container="dean"} \| json` parses every line | XS each, S for dean |
 | D3 | **dashboard-server**, **exporter** | dashboard-server: the replybot `log.js`, and a JSON morgan format that skips `/health`. exporter: a stdlib `logging.Formatter` subclass writing JSON with `exc_info` into `stack` | no multi-line output. The `/health` drop stage removed from promtail | S |
 | D4 | **promtail**, **Loki** | Add the `json` + `labels: level` stage (§4.2) once B and A4 are live, so the label is meaningful. Add the Loki disk alert (§4.3). Apply §8 to LOGGING.md | `{level="error"}` returns lines. Stream count (`/loki/api/v1/series`) grows by less than 4×. The alert appears in Prometheus rules | XS |
 | D5 | CockroachDB (next sprint, §7 decision 5) | A crdb log config that keeps the `STORAGE` channel at WARNING on stderr | `db` lines/day drop | S, coordinate with the CockroachDB work |
@@ -476,12 +477,23 @@ record the baselines** (the §1.1 table and the S1–S9 queries) in this doc.
 Pseudonymizing `user_id` (VIR-130) comes after A–C, once every service logs
 through one wrapper per language.
 
-**Shared helpers.** The Go services build from per-service Docker contexts, so
-a shared Go module would need either a published module or a change to every
-build context. A 25-line `logging.go` copied per service is cheaper, and slog
-is in every service's Go version (1.23–1.26). Node gets one `log.js`, copied
-into replybot and dashboard-server, Python one formatter, Rust one builder
-call. A shared package can wait until a copy drifts.
+**Shared helpers.** One logger per language, one implementation. **Go: the
+shared `logging` module**, a sibling module at `fly/logging` published with
+tags (`logging/vX.Y.Z`) and consumed like `spine` — no Docker-context
+changes. **`slog` (stdlib) is the single Go standard; zap is retired**
+(2026-12-08 decision 8): the `SetDefault` bridge converts the existing
+stdlib `log` sites for free (49 across dean/scribble/linksniffer/formcentral/
+exodus/dinersclub), the §3.6 guard is one `ReplaceAttr`, and the module adds
+no dependency at all. Node: `lib/log.js` (pino, with the same guard and the
+same §3.1 shape) copied into replybot and dashboard-server. Python: one
+`logging.Formatter` subclass. Rust: one builder call. A copied file remains
+the fallback if the published module proves awkward, but is not the plan.
+
+Build mechanics: `go.work` gains `./logging` so consumer tests run against
+the local copy before any tag exists. A consumer's Docker build resolves the
+module from its `logging/vX.Y.Z` tag the same way `spine` is consumed, so
+the tag must be pushed before the first image build that requires it;
+`go.sum` entries settle once the tag is fetchable.
 
 **Breakage to watch for.** Greps that match today's text. Search for them
 before each step:
@@ -490,6 +502,11 @@ before each step:
   READMEs say tests and greps depend on it. Keep it as `err` text.
 - The hermes tags, linksniffer tags and replybot tags listed in docs: keep the
   tag text in the `tag` field so `|= "TAG"` still matches.
+- dinersclub `PIN DRIFT`: `documentation/alerting.md` ties the
+  `dinersclub_dingconnect_pin_drift_total` alert to the `PIN DRIFT` log line.
+  A2 logs the drift as `PIN_DRIFT` (the `states.error_tag` vocabulary) in the
+  line's `error_tag`; the counter is untouched. Update the alerting.md
+  sentence when A2 lands.
 - `devops/find-error.sh` (`kubectl logs | grep`): still works on JSON.
 
 ---
@@ -526,6 +543,28 @@ before each step:
 7. **Messenger `(#551)` 400s are not a logging concern.** They are expected
    behaviour on the Messenger side; logging them once at `warn` with
    `error_code` (A4) is enough.
+
+### 2026-12-08
+
+8. **`slog` is the single Go logger; zap is retired.** Slog is stdlib, its
+   `SetDefault` bridge turns the 49 existing stdlib `log` call sites in
+   dean/scribble/linksniffer/formcentral/exodus/dinersclub into JSON info
+   lines with zero call-site churn, and the §3.6 guard is one
+   `ReplaceAttr`. message-worker (29 zap lines in `kafka.go`/`worker.go`
+   plus the 23 `fmt.Printf` traces) migrates in A4 while its logging surface
+   is being rewritten anyway; media-proxy (7 lines) moves in D2. Verified by
+   PoC on the live toolchain: nested never-log keys drop at any depth,
+   `ts` is forced to UTC/ms, levels lowercase, and a plain `log.Printf`
+   emerges as a compliant JSON line.
+9. **The shared Go wrapper is a published module** — `fly/logging`, a
+   sibling module consumed like `spine` (tagged `logging/vX.Y.Z`), not a
+   copied per-service file. Created in A2; adopted per service in A4/D2.
+10. **No payloads at any log level, debug included.** Payloads (state,
+    report, event bodies, webhook bodies, request/response bodies, raw
+    third-party/provider message text) are never written to logs at any
+    level; they live in the database, joined by `user_id` and `event_ts`.
+    Debug carries step traces with ids, kinds and counts only. This
+    replaces the earlier "payloads at debug, secrets redacted" policy.
 
 ---
 

@@ -1,3 +1,4 @@
+use crate::logging::{label, label_str};
 use axum::{
     async_trait,
     body::{Body, Bytes},
@@ -69,10 +70,7 @@ pub async fn require_meta_signature(
         .unwrap_or(false);
 
     if !valid {
-        error!(
-            "[ERR] webhook signature verification failed for {}",
-            parts.uri.path()
-        );
+        error!(tag = "ERR", path = %parts.uri.path(), "webhook signature verification failed");
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -155,14 +153,18 @@ async fn produce_whatsapp_body(state: &AppState, body: &Value) {
     let entries = match body.get("entry").and_then(|e| e.as_array()) {
         Some(e) => e,
         None => {
-            warn!("[DROP] whatsapp POST with no entry array: {}", body);
+            warn!(
+                tag = "DROP",
+                object = %label(body.get("object")),
+                "[DROP] whatsapp POST with no entry array"
+            );
             return;
         }
     };
 
     for entry in entries {
         if let Err(e) = process_whatsapp_entry(state, entry).await {
-            error!("[ERR] handleWhatsAppEvents: {}", e);
+            error!(tag = "ERR", err = %e, "handleWhatsAppEvents failed");
         }
     }
 }
@@ -171,7 +173,11 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
     let changes = match entry.get("changes").and_then(|c| c.as_array()) {
         Some(c) => c,
         None => {
-            warn!("[DROP] whatsapp entry with no changes array: {}", entry);
+            warn!(
+                tag = "DROP",
+                entry_id = %label(entry.get("id")),
+                "[DROP] whatsapp entry with no changes array"
+            );
             return Ok(());
         }
     };
@@ -180,7 +186,11 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
         let value = match change.get("value") {
             Some(v) => v,
             None => {
-                warn!("[DROP] whatsapp change with no value: {}", change);
+                warn!(
+                    tag = "DROP",
+                    field = %label(change.get("field")),
+                    "[DROP] whatsapp change with no value"
+                );
                 continue;
             }
         };
@@ -194,16 +204,19 @@ async fn process_whatsapp_entry(state: &AppState, entry: &Value) -> Result<(), S
 
         if value.get("messages").is_none() && value.get("statuses").is_none() {
             warn!(
-                "[DROP] whatsapp change with no messages/statuses: {}",
-                change
+                tag = "DROP",
+                field = %label(change.get("field")),
+                account_id = %phone_number_id,
+                "[DROP] whatsapp change with no messages/statuses"
             );
         }
 
         // Log when phone_number_id is empty (no account_id derivable)
         if phone_number_id.is_empty() {
             warn!(
-                "[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change: {}",
-                change
+                tag = "NO_CONVERSATION_WHATSAPP",
+                field = %label(change.get("field")),
+                "[NO_CONVERSATION_WHATSAPP] empty phone_number_id in change"
             );
         }
 
@@ -229,8 +242,12 @@ pub const WEBHOOK_TOKEN_HEADER: &str = "x-vlab-webhook-token";
 fn parse_json_body(provider: &str, account_id: &str, body: &[u8]) -> Result<Value, StatusCode> {
     serde_json::from_slice(body).map_err(|e| {
         error!(
-            "[ERR] {} webhook body is not JSON for account_id {}: {}",
-            provider, account_id, e
+            tag = "ERR",
+            provider,
+            account_id,
+            line = e.line(),
+            column = e.column(),
+            "[ERR] webhook body is not JSON"
         );
         StatusCode::BAD_REQUEST
     })
@@ -246,7 +263,7 @@ where
             Ok((user, bytes)) => state
                 .producer
                 .produce(&state.config.event_topic, user, bytes),
-            Err(e) => error!("[ERR] stamp_whatsapp_event: {}", e),
+            Err(e) => error!(tag = "ERR", err = %e, "[ERR] stamp_whatsapp_event failed"),
         }
     }
 }
@@ -288,21 +305,15 @@ impl FromRequestParts<AppState> for PartnerAccount {
         ) {
             TokenCheck::Valid => Ok(PartnerAccount(account_id)),
             TokenCheck::NoKey => {
-                error!("[ERR] /{} webhook for account_id {} refused: PROVIDER_WEBHOOK_TOKEN_KEY is not set", path, account_id);
+                error!(tag = "ERR", path, account_id = %account_id, "[ERR] webhook refused: PROVIDER_WEBHOOK_TOKEN_KEY is not set");
                 Err(StatusCode::SERVICE_UNAVAILABLE)
             }
             TokenCheck::Missing => {
-                error!(
-                    "[ERR] /{} webhook for account_id {} has no webhook token",
-                    path, account_id
-                );
+                error!(tag = "ERR", path, account_id = %account_id, "[ERR] webhook has no webhook token");
                 Err(StatusCode::UNAUTHORIZED)
             }
             TokenCheck::Invalid => {
-                error!(
-                    "[ERR] /{} webhook for account_id {} has a wrong webhook token",
-                    path, account_id
-                );
+                error!(tag = "ERR", path, account_id = %account_id, "[ERR] webhook has a wrong webhook token");
                 Err(StatusCode::FORBIDDEN)
             }
         }
@@ -322,8 +333,10 @@ pub async fn handle_turn(
         .map(|v| v.to_str().unwrap_or("<non-ascii>"));
     if !is_whatsapp_subscription(subscription) {
         warn!(
-            "[DROP] turn webhook subscription {:?} for account_id {}",
-            subscription, account_id
+            tag = "DROP",
+            account_id = %account_id,
+            subscription = %subscription.map(label_str).unwrap_or_default(),
+            "[DROP] turn webhook subscription is not whatsapp"
         );
         return StatusCode::OK;
     }
@@ -336,8 +349,9 @@ pub async fn handle_turn(
     let events = turn_events(&payload, &account_id);
     if events.is_empty() {
         warn!(
-            "[DROP] turn webhook with no messages/statuses for account_id {}: {}",
-            account_id, payload
+            tag = "DROP",
+            account_id = %account_id,
+            "[DROP] turn webhook with no messages/statuses"
         );
     }
 
@@ -363,8 +377,10 @@ pub async fn handle_d360(
     let (payload, dropped) = retain_account_changes(&payload, &account_id);
     for other in dropped {
         error!(
-            "[DROP] 360dialog webhook for account_id {} carried a change for phone_number_id {:?}; check the number's webhook URL",
-            account_id, other
+            tag = "DROP",
+            account_id = %account_id,
+            other_account_id = %label_str(&other),
+            "[DROP] 360dialog webhook carried a change for another phone_number_id; check the number's webhook URL"
         );
     }
 
@@ -401,7 +417,11 @@ pub async fn handle_webhook(
     let entries = match body.get("entry").and_then(|e| e.as_array()) {
         Some(e) => e.clone(),
         None => {
-            warn!("[DROP] webhook POST with no entry array: {}", body);
+            warn!(
+                tag = "DROP",
+                object = %label(body.get("object")),
+                "[DROP] webhook POST with no entry array"
+            );
             return StatusCode::OK;
         }
     };
@@ -409,7 +429,7 @@ pub async fn handle_webhook(
     for entry in &entries {
         // Per-entry error boundary: log and continue, matching JS try/catch behavior.
         if let Err(e) = process_entry(&state, entry).await {
-            error!("[ERR] handleEvents: {}", e);
+            error!(tag = "ERR", err = %e, "[ERR] handleEvents failed");
         }
     }
 
@@ -436,8 +456,10 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
                         "no recipient"
                     };
                     warn!(
-                        "[NO_CONVERSATION_MESSENGER] could not derive account_id ({}): {}",
-                        reason, event_data
+                        tag = "NO_CONVERSATION_MESSENGER",
+                        reason,
+                        entry_id = %label(entry.get("id")),
+                        "[NO_CONVERSATION_MESSENGER] could not derive account_id"
                     );
                 }
 
@@ -448,7 +470,7 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
                             .produce(&state.config.event_topic, user, bytes);
                     }
                     Err(e) => {
-                        error!("[ERR] stamp_event: {}", e);
+                        error!(tag = "ERR", err = %e, "[ERR] stamp_event failed");
                     }
                 }
             }
@@ -462,10 +484,11 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
     // makes per-user webhook silence undiagnosable, so log each one.
     if let Some(events) = entry.get("standby").and_then(|e| e.as_array()) {
         handled = true;
-        for event_data in events {
+        for _ in events {
             warn!(
-                "[STANDBY] dropped event for thread owned by another app: {}",
-                event_data
+                tag = "STANDBY",
+                account_id = %label(entry.get("id")),
+                "[STANDBY] dropped event for thread owned by another app"
             );
         }
     }
@@ -488,20 +511,26 @@ async fn process_entry(state: &AppState, entry: &Value) -> Result<(), String> {
                         if let Err(e) =
                             handle_template_status_update(&client, &config, &page_id, &value).await
                         {
-                            error!("[ERR] handleTemplateStatusUpdate: {}", e);
+                            error!(tag = "ERR", err = %e, "[ERR] handleTemplateStatusUpdate failed");
                         }
                     });
                 }
             } else {
-                warn!("[DROP] unhandled webhook change: {}", change);
+                warn!(
+                    tag = "DROP",
+                    field = %label(change.get("field")),
+                    account_id = %label(entry.get("id")),
+                    "[DROP] unhandled webhook change"
+                );
             }
         }
     }
 
     if !handled {
         warn!(
-            "[DROP] webhook entry with no processable payload: {}",
-            entry
+            tag = "DROP",
+            account_id = %label(entry.get("id")),
+            "[DROP] webhook entry with no processable payload"
         );
     }
 
@@ -537,8 +566,10 @@ pub async fn handle_synthetic(
     // Missing user is always 400 — it's a malformed POST, not a server error
     if missing.user {
         error!(
-            "[NO_USER] /synthetic from {}: event_type={}",
-            poster, event_type
+            tag = "NO_USER",
+            poster = %poster,
+            event_type = %event_type,
+            "[NO_USER] /synthetic event has no user"
         );
         return StatusCode::BAD_REQUEST;
     }
@@ -548,8 +579,11 @@ pub async fn handle_synthetic(
         // Gate ON: reject if account_id or platform missing
         if missing.account_id || missing.platform {
             error!(
-                "[NO_CONVERSATION] /synthetic missing {} from {}: event_type={}",
-                missing, poster, event_type
+                tag = "NO_CONVERSATION",
+                poster = %poster,
+                event_type = %event_type,
+                missing = %missing,
+                "[NO_CONVERSATION] /synthetic is missing conversation fields"
             );
             return StatusCode::BAD_REQUEST;
         }
@@ -557,8 +591,11 @@ pub async fn handle_synthetic(
         // Gate OFF: warn if account_id or platform are missing (but don't reject)
         if missing.account_id || missing.platform {
             warn!(
-                "[INCOMPLETE_CONVERSATION] /synthetic from {}: missing {} for event_type={}",
-                poster, missing, event_type
+                tag = "INCOMPLETE_CONVERSATION",
+                poster = %poster,
+                event_type = %event_type,
+                missing = %missing,
+                "[INCOMPLETE_CONVERSATION] /synthetic is missing conversation fields"
             );
         }
     }
@@ -619,8 +656,10 @@ pub async fn handle_video_event(
         Ok(ev) => ev,
         Err(reason) => {
             warn!(
-                "[VIDEO_EVENT_REJECTED] {}: event_value_type={:?}",
-                reason, value_type
+                tag = "VIDEO_EVENT_REJECTED",
+                reason = %reason,
+                event_value_type = ?value_type,
+                "[VIDEO_EVENT_REJECTED] video event rejected"
             );
             return StatusCode::BAD_REQUEST;
         }
@@ -628,8 +667,9 @@ pub async fn handle_video_event(
 
     if event.is_incomplete_conversation() {
         warn!(
-            "[INCOMPLETE_CONVERSATION] /video-events: missing account_id/platform for event_value_type={:?}",
-            value_type
+            tag = "INCOMPLETE_CONVERSATION",
+            event_value_type = ?value_type,
+            "[INCOMPLETE_CONVERSATION] /video-events is missing account_id/platform"
         );
     }
 
