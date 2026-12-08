@@ -28,6 +28,7 @@ const {
   PROVIDERS, accountProvider, accountKey, providerLabel, providerCapabilities,
 } = require('../../utils/providers');
 const { isUniqueViolation } = require('../../utils/db');
+const { log, providerErrFields } = require('../../lib/log');
 
 class TemplateFailure extends Error {
   constructor(message, status) {
@@ -68,7 +69,7 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
           .filter(r => r.fb_template_id)
           .map(r => d360Client.getTemplate(key, r.fb_template_id)));
         const failed = bodies.find(b => !b || b.error);
-        if (failed) console.error(`360dialog template status read failed for "${name}":`, failed && failed.error);
+        if (failed) log.error(Object.assign(providerErrFields(failed && failed.error), { template: name }), '360dialog template status read failed');
         return parseListResponse({ data: bodies.filter(b => b && !b.error) });
       },
       deleteTemplate: row => d360Client.deleteTemplate(key, row.fb_template_id, row.name),
@@ -224,7 +225,7 @@ function makeService({ credentialQuery, templateQuery, facebookClient, whatsappC
             }
           }
         } catch (refreshErr) {
-          console.error(`Failed to refresh template status for "${name}" from ${providerLabel(account.provider)}:`, refreshErr);
+          log.error({ err: refreshErr, template: name, provider: providerLabel(account.provider) }, 'template status refresh failed');
         }
       }
     }

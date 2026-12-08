@@ -16,6 +16,7 @@ const { buildAggregates } = require('./aggregate');
 const { evaluate } = require('./evaluate');
 const { rules, platformNotices: noticeTable } = require('./rules');
 const { translateAlerts } = require('./notices');
+const { log } = require('../../lib/log');
 
 // Takes a resolved survey (states.service#resolveSurvey's `ok: true` shape) so
 // the ownership check cannot be bypassed. Returns exactly what
@@ -51,7 +52,7 @@ async function platformNotices() {
     const alerts = await response.json();
     return { notices: translateAlerts(alerts, noticeTable) };
   } catch (err) {
-    console.error('Platform notices unavailable:', err.message);
+    log.error({ err }, 'platform notices unavailable');
     return { notices: [] };
   }
 }

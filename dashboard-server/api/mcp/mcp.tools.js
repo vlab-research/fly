@@ -11,6 +11,7 @@
 const core = require('./mcp.core');
 const service = require('./mcp.service');
 const { scopeGrants } = require('../auth/auth.core');
+const { log } = require('../../lib/log');
 
 /*
  * The scope each tool actually needs.
@@ -643,7 +644,7 @@ async function runTool(name, args, context) {
   } catch (err) {
     if (err && err.expected) return toolError(err.message);
 
-    console.error(`[mcp] tool "${name}" failed for ${context && context.email}:`, err);
+    log.error({ err, tool: name }, 'mcp tool failed');
     return toolError(
       `The "${name}" tool failed unexpectedly: ${err && err.message}. Nothing was ` +
         'changed by the failing step.',

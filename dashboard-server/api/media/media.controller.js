@@ -9,6 +9,7 @@
  */
 
 const { makeService, formatAsset } = require('./media.service');
+const { log } = require('../../lib/log');
 
 function makeHandlers(deps) {
   const service = makeService(deps);
@@ -20,7 +21,7 @@ function makeHandlers(deps) {
     try {
       result = await service.uploadAsset({ email, file: req.file });
     } catch (e) {
-      console.error(e);
+      log.error({ err: e }, 'media request failed');
       return res.status(500).json({ error: e.message || 'Internal server error' });
     }
 
@@ -43,7 +44,7 @@ function makeHandlers(deps) {
     try {
       return res.status(200).json(await service.listAssets({ email }));
     } catch (e) {
-      console.error(e);
+      log.error({ err: e }, 'media request failed');
       return res.status(500).json({ error: e.message || 'Internal server error' });
     }
   }

@@ -10,6 +10,7 @@ const {
   filterByReporter,
 } = require('../../utils/linear/linear.core');
 const { validateCreate, validateReply } = require('./tickets.core');
+const { log } = require('../../lib/log');
 
 function makeHandlers({ linearClient, apiKey, teamId, todoStateId }) {
   function ensureConfigured(res) {
@@ -28,7 +29,7 @@ function makeHandlers({ linearClient, apiKey, teamId, todoStateId }) {
       const mine = sortByCreatedDesc(filterByReporter(issues, email));
       return res.status(200).json(mine.map(formatIssue));
     } catch (e) {
-      console.error('tickets list error:', e);
+      log.error({ err: e }, 'tickets list failed');
       return res.status(502).json({ error: e.message || 'Failed to reach Linear' });
     }
   }
@@ -49,7 +50,7 @@ function makeHandlers({ linearClient, apiKey, teamId, todoStateId }) {
       const issue = await linearClient.createIssue({ title: v.title, description, stateId: todoStateId || undefined });
       return res.status(201).json(formatIssue(issue));
     } catch (e) {
-      console.error('tickets create error:', e);
+      log.error({ err: e }, 'tickets create failed');
       return res.status(502).json({ error: e.message || 'Failed to create issue in Linear' });
     }
   }
@@ -67,7 +68,7 @@ function makeHandlers({ linearClient, apiKey, teamId, todoStateId }) {
       }
       return res.status(200).json(formatIssueDetail(issue));
     } catch (e) {
-      console.error('tickets getOne error:', e);
+      log.error({ err: e }, 'tickets getOne failed');
       return res.status(502).json({ error: e.message || 'Failed to reach Linear' });
     }
   }
@@ -94,7 +95,7 @@ function makeHandlers({ linearClient, apiKey, teamId, todoStateId }) {
         reporterEmail: email,
       });
     } catch (e) {
-      console.error('tickets reply error:', e);
+      log.error({ err: e }, 'tickets reply failed');
       return res.status(502).json({ error: e.message || 'Failed to post reply to Linear' });
     }
   }

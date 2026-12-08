@@ -8,9 +8,10 @@
 
 const { User } = require('../../queries');
 const service = require('./bails.service');
+const { log } = require('../../lib/log');
 
 function handle(err, res) {
-  console.error('Bails API Error:', err);
+  log.error({ err }, 'bails request failed');
   const status = err.status || 500;
   res.status(status).json({ error: { message: err.message } });
 }

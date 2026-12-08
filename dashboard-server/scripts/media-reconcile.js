@@ -40,6 +40,7 @@
 const { Media, Credential, pool } = require('../queries');
 const { STORAGE, MEDIA_RECONCILE, MEDIA_PROVIDERS } = require('../config');
 const { makeStorage } = require('../api/media/storage');
+const { log } = require('../lib/log');
 const { uploadToPlatform } = require('../api/media/media.platform-upload');
 const { reconcile, settingsFrom } = require('../api/media/media.reconcile');
 
@@ -64,16 +65,16 @@ async function main() {
     throw new Error('STORAGE_BACKEND=none: the reconciler needs real bytes to re-upload');
   }
 
-  console.log(
-    '[media/reconcile] starting ' +
-      JSON.stringify({
-        bucket: storage.bucket,
-        refreshMarginMs: policy.refreshMarginMs,
-        prune: policy.prune,
-        maxActions: limits.maxActions,
-        maxBytes: limits.maxBytes,
-        only,
-      }),
+  log.info(
+    {
+      bucket: storage.bucket,
+      refresh_margin_ms: policy.refreshMarginMs,
+      prune: policy.prune,
+      max_actions: limits.maxActions,
+      max_bytes: limits.maxBytes,
+      only,
+    },
+    'media reconcile starting',
   );
 
   return reconcile({
@@ -97,7 +98,7 @@ main()
   .catch(async err => {
     // Only infrastructure-level failures reach here — reconcile() swallows and
     // counts everything per-owner and per-action. See the exit-code note above.
-    console.error(`[media/reconcile] run could not complete: ${err && err.stack ? err.stack : err}`);
+    log.error({ err }, 'media reconcile run could not complete');
     try {
       await pool.end();
     } catch (e) {

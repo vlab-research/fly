@@ -33,6 +33,8 @@ function formatRatio(ratio) {
   return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
 }
 
+const { log } = require('../../lib/log');
+
 function renderMessage(template, { count, active, ratio }) {
   return template
     .replace(/\{count\}/g, String(count))
@@ -40,7 +42,7 @@ function renderMessage(template, { count, active, ratio }) {
     .replace(/\{ratio\}/g, formatRatio(ratio));
 }
 
-function evaluate(aggregates, rules, warn = console.warn) {
+function evaluate(aggregates, rules, warn = detail => log.warn({ detail }, 'health rules warning')) {
   const active = aggregates.active_users || 0;
   const denominator = Math.max(active, 1);
 

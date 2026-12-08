@@ -2,6 +2,7 @@
 const { Credential } = require('../../queries');
 const { TypeformUtil } = require('../../utils');
 const { listForms } = require('./typeform.service');
+const { log } = require('../../lib/log');
 
 
 exports.authorize = async (req, res) => {
@@ -20,7 +21,7 @@ exports.authorize = async (req, res) => {
     res.status(201).json(cred);
 
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'typeform request failed');
     res.status(500).send(err);
   }
 };
@@ -34,7 +35,7 @@ exports.getForm = async (req, res) => {
 
     res.status(200).send(result.forms);
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'typeform request failed');
     res.status(500).send(err);
   }
 };

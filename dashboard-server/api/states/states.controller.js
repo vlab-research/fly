@@ -1,9 +1,10 @@
 'use strict';
 
 const { resolveSurvey, statesSummary, listStates, stateDetail } = require('./states.service');
+const { log } = require('../../lib/log');
 
 function handle(err, res) {
-  console.error('States API Error:', err);
+  log.error({ err }, 'states request failed');
   const status = err.status || 500;
   res.status(status).json({ error: { message: err.message } });
 }

@@ -25,6 +25,7 @@
 const Minio = require('minio');
 
 const { storageKeyFor, publicUrlFor } = require('../media.core');
+const { log } = require('../../../lib/log');
 
 /**
  * Content-Disposition for a stored object.
@@ -56,7 +57,7 @@ function makeNoopStorage(config) {
     keyFor: storageKeyFor,
     publicUrl: (assetId, filename) => publicUrlFor(config.publicBase, assetId, filename),
     async put({ assetId }) {
-      console.warn(`[media/storage] STORAGE_BACKEND=none: discarding bytes for asset ${assetId}`);
+      log.warn({ asset_id: assetId }, 'storage backend none: discarding bytes');
       return { key: storageKeyFor(assetId), stored: false };
     },
     // Throws rather than returning empty bytes. The reconciler re-uploads real
