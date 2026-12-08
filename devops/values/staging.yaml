@@ -944,7 +944,7 @@ exodus:
   - name: BOTSERVER_URL
     value: "http://gbv-hermes/synthetic"
   - name: DRY_RUN
-    value: "false"
+    value: "true"
   - name: EXODUS_RATE_LIMIT
     value: "333ms"
   - name: EXODUS_MAX_BAIL_USERS
