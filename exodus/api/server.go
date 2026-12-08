@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/vlab-research/exodus/db"
 	"github.com/vlab-research/exodus/platform"
+	"github.com/vlab-research/fly/logging"
 )
 
 // DBInterface defines the database operations needed by the API
@@ -42,7 +46,7 @@ func New(database DBInterface) *Server {
 	e := echo.New()
 
 	// Configure middleware
-	e.Use(middleware.Logger())
+	e.Use(accessLog())
 	e.Use(middleware.Recover())
 	e.Use(middleware.CORS())
 
@@ -104,4 +108,41 @@ func respondError(c echo.Context, status int, err string, message string) error 
 // parseTimeout creates a timeout context for database operations
 func parseTimeout(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, 10*time.Second)
+}
+
+// accessLog writes one JSON info line per request, skipping the probe paths
+// so a health check is never logged. It records the path, not the URI: query
+// strings are not ids and are not logged.
+func accessLog() echo.MiddlewareFunc {
+	return middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
+		Skipper:     isProbe,
+		LogMethod:   true,
+		LogURIPath:  true,
+		LogStatus:   true,
+		LogLatency:  true,
+		LogError:    true,
+		HandleError: true,
+		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
+			attrs := []any{
+				slog.String("method", v.Method),
+				slog.String("path", v.URIPath),
+				slog.Int("status", v.Status),
+				slog.Int64("duration_ms", v.Latency.Milliseconds()),
+			}
+			if v.Error != nil {
+				attrs = append(attrs, logging.Err(v.Error))
+			}
+			if v.Status >= http.StatusInternalServerError {
+				slog.Error("http request", attrs...)
+			} else {
+				slog.Info("http request", attrs...)
+			}
+			return nil
+		},
+	})
+}
+
+func isProbe(c echo.Context) bool {
+	p := c.Request().URL.Path
+	return p == "/health" || strings.HasPrefix(p, "/ready") || strings.HasPrefix(p, "/live")
 }

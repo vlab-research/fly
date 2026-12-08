@@ -2,14 +2,16 @@ package main
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v4/pgxpool"
 	"github.com/labstack/echo/v4"
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/trans"
 )
 
@@ -103,21 +105,28 @@ func (s *Server) GetSurveyByParams(c echo.Context) error {
 
 func handle(err error) {
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal("formcentral failed", logging.Err(err))
 	}
 }
 
 func main() {
+	if err := logging.Init("formcentral", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("formcentral cannot start", logging.Err(err))
+	}
+
 	cfg := getConfig()
 	pool := getPool(cfg)
 	server := &Server{pool}
 
 	e := echo.New()
+	e.HideBanner = true
+	e.HidePort = true
 	e.GET("/health", server.Health)
 	e.GET("/surveys", server.GetSurveyByParams)
 	e.GET("/translators/:surveyid", server.GetTranslator)
 	e.POST("/translators", server.CreateTranslator)
 
 	address := fmt.Sprintf(`:%d`, cfg.Port)
-	e.Logger.Fatal(e.Start(address))
+	slog.Info("formcentral listening", slog.String("addr", address))
+	logging.Fatal("formcentral stopped", logging.Err(e.Start(address)))
 }

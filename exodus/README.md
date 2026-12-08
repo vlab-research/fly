@@ -56,6 +56,7 @@ All config is via environment variables (parsed by `caarlos0/env`):
 | `EXODUS_MAX_BAIL_USERS` | `100000` | Max users to bail per bail definition per run |
 | `PORT` | `8080` | API server port (api mode only) |
 | `DRY_RUN` | `false` | Log bailouts without sending to botserver |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` (see Logging) |
 
 Validation is mode-specific: executor requires `BOTSERVER_URL`, api requires `PORT`.
 
@@ -547,6 +548,30 @@ account as `messenger`, and a row whose `state_json` claims the wrong platform s
 the one its credential says. `TestIntegration_ConditionsBail_CrossTenantShortcode` is the
 regression test for the shortcode collision — two owners, one shortcode, each bail seeing
 only its own participants.
+
+## Logging
+
+Both modes write one JSON object per line on stdout through the shared
+`github.com/vlab-research/fly/logging` module (`logging.Init("exodus", LOG_LEVEL)`;
+standard in `planning/logging-normalization.md` §3). `LOG_LEVEL` is `debug`,
+`info` (default), `warn` or `error`. Payloads (definitions, user lists, query
+results) are never logged; bails are named by `bail_id` and `bail_name`.
+
+| `msg` | Level | Fields | Meaning |
+|---|---|---|---|
+| `bail tick` | info | `bails_seen`, `ready`, `users_bailed`, `errors`, `duration_ms` | the one summary line per executor run (every minute) |
+| `bail execution failed` | error | `bail_id`, `bail_name`, `err` | a bail's execution failed. Failures can leave no event row, so this line may be the only record of the reason (`documentation/bail-systems.md`, "Failed executions leave no event") |
+| `bail panicked` | error | `bail_id`, `bail_name`, `panic`, `stack` | a panic recovered during one bail |
+| `bail run finished` | info | `bail_id`, `bail_name`, `users_matched`, `users_targeted`, `users_bailed`, `users_failed` | a bail sent to at least one target |
+| `bail capped`, `bail reached no one` | info | `bail_id`, `bail_name`, counts | the cap applied / every target skipped |
+| `bailout sent`, `bailout dry run` | info | `user_id`, `account_id`, `platform`, `form` | one send |
+| `bailout failed` | warn | `user_id`, `account_id`, `platform`, `err` | one send failed (also recorded in `bail_attempts`) |
+| `bail not ready`, `processing bail`, `bail ready`, `users matched`, `bail matched no users`, `executing bail query`, ... | debug | `bail_id`, `bail_name` | why a bail did or did not fire. Enable with `LOG_LEVEL=debug` |
+| `http request` | info (error for 5xx) | `method`, `path`, `status`, `duration_ms`, `err` | the API's access log. `/health`, `/ready*` and `/live*` are not logged |
+
+Why a bail did not fire:
+`{namespace="vprod",container="exodus"} | json | bail_name="<name>"` at
+`LOG_LEVEL=debug`, or at info look for `bail execution failed`.
 
 ## Known Limitations
 

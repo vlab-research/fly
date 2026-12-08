@@ -298,7 +298,7 @@ out of the body, logged `[MOVIEHOUSE_CONVERSATION_INCOMPLETE]` /
 
 | | linksniffer | moviehouse |
 |---|---|---|
-| absent `platform` | assume `messenger`, log `[LINKSNIFFER_PLATFORM_ASSUMED]` | **omit**, log `[MOVIEHOUSE_CONVERSATION_INCOMPLETE]` |
+| absent `platform` | assume `messenger`, log `LINKSNIFFER_PLATFORM_ASSUMED` | **omit**, log `[MOVIEHOUSE_CONVERSATION_INCOMPLETE]` |
 | invalid `platform` | reject, then assume `messenger` | **reject, assume nothing** |
 | posts per participant | one per click | one per video event **+ one every 30s** |
 | counted by | a second counter that does not gate | `[INCOMPLETE_CONVERSATION]`, the existing step-3 counter |
@@ -354,13 +354,13 @@ Two paths produce those params, and only one of them is trustworthy:
 | a `link_tracking` field — replybot builds the whole URL and writes `vlab_user`, `vlab_account` and `vlab_platform` from the conversation | from `ctx.platform` | always |
 | legacy hand-authored params | **absent → assumed `messenger`** | only if the survey is Messenger |
 
-The assumption is logged as `[LINKSNIFFER_PLATFORM_ASSUMED]` and is deliberate, temporary and
+The assumption is logged as `LINKSNIFFER_PLATFORM_ASSUMED` and is deliberate, temporary and
 *measured*. It is not a new guess — `replybot/lib/typewheels/utils.js:72` already hard-returns
 `'messenger'` for a synthetic event with no platform hint. Moving the guess to the edge makes
 it explicit, single-located and countable rather than silent and deep in the pipeline.
 
 A researcher-supplied `platform` that is not a known transport is rejected rather than
-forwarded (`[LINKSNIFFER_PLATFORM_INVALID]`, then assumed `messenger`), because the value
+forwarded (`LINKSNIFFER_PLATFORM_INVALID`, then assumed `messenger`), because the value
 becomes a component of the conversation identity downstream and a typo would otherwise
 become a poisoned cache key.
 
@@ -482,7 +482,7 @@ track from every cluster service, so "all posters shipped" is not a single rollo
 *populated but assumed*, so they pass a presence check while possibly carrying the wrong
 conversation identity:
 
-1. **`[LINKSNIFFER_PLATFORM_ASSUMED]` must also read zero** — a tracked-link click that assumes
+1. **`LINKSNIFFER_PLATFORM_ASSUMED` must also read zero** — a tracked-link click that assumes
    `messenger` passes the gate, so the gate's own counter cannot see it. Counting only
    `[INCOMPLETE_CONVERSATION]` would declare the rollout safe while WhatsApp webview links were
    still mis-attributed. Closing this is the `link_tracking` survey migration, not a code
@@ -554,8 +554,8 @@ second counter:
 
 | Tag | Meaning | Action |
 |---|---|---|
-| `[LINKSNIFFER_PLATFORM_ASSUMED]` | no `platform` param on a tracked link; `messenger` assumed. Includes `id` and `account`. | migrate the survey to the `link_tracking` field type — **this is the second step-3 counter** |
-| `[LINKSNIFFER_PLATFORM_INVALID]` | `platform` param present but not a known transport; `messenger` assumed | fix the survey's link params |
+| `LINKSNIFFER_PLATFORM_ASSUMED` | no `platform` param on a tracked link; `messenger` assumed. Written as JSON with the tag in the `tag` field; includes `user_id` and `account_id`. | migrate the survey to the `link_tracking` field type — **this is the second step-3 counter** |
+| `LINKSNIFFER_PLATFORM_INVALID` | `platform` param present but not a known transport; `messenger` assumed | fix the survey's link params |
 
 Two are emitted by **moviehouse**, in the participant's **browser console** — so unlike
 every other tag in this document they are *not* greppable in cluster logs. The server-side
@@ -567,8 +567,8 @@ moviehouse omits rather than assumes.
 | `[MOVIEHOUSE_CONVERSATION_INCOMPLETE]` | no `account_id`/`pageId`, or no valid `platform`, on a moviehouse URL. Logged once per page load. | change the survey field's type to `moviehouse` |
 | `[MOVIEHOUSE_PLATFORM_INVALID]` | `platform` present but not a known transport; **none is sent** | fix the survey's link params |
 
-linksniffer also emits `[LINKSNIFFER_EVENT_FAILED]` when the event POST fails and
-`[LINKSNIFFER_BAD_URL]` when the destination cannot be unescaped. Neither is an envelope
+linksniffer also emits `LINKSNIFFER_EVENT_FAILED` when the event POST fails and
+`LINKSNIFFER_BAD_URL` when the destination cannot be unescaped. Neither is an envelope
 concern — the first is the always-redirect guarantee firing, and it means an event was
 *lost*, so it is a gap in the click record rather than a mis-keyed one.
 
@@ -577,7 +577,7 @@ concern — the first is the always-redirect guarantee firing, and it means an e
    here because it is the reason that counter is currently non-zero, and because the
    remediation is the same survey migration rather than a code change.
 
-Counting `[INCOMPLETE_CONVERSATION]` **and `[LINKSNIFFER_PLATFORM_ASSUMED]`** to zero is what
+Counting `[INCOMPLETE_CONVERSATION]` **and `LINKSNIFFER_PLATFORM_ASSUMED`** to zero is what
 licenses step 4. Note that `[INCOMPLETE_CONVERSATION]` proves only that hermes *stamped* the
 fields — it does not prove they are *right* (an assumed platform stamps cleanly), nor that
 they survive into `messages.content`, which is what the replay path reads.
@@ -625,7 +625,7 @@ write error as fatal, so a required identity would let a producer that stopped s
 fields crash-loop the archival sink and archive nothing at all. Instead the row is stored:
 
 - a missing `account_id` is written as `''`, the "account unknown" sentinel, and logs one
-  `ERROR MESSAGES_ACCOUNT_MISSING` line naming the event's Kafka coordinates. Not `NULL`,
+  `error` line tagged `MESSAGES_ACCOUNT_MISSING` (`tag` field) naming the event's Kafka coordinates. Not `NULL`,
   because `messages.account_id` is headed for `NOT NULL` (Phase 3.2), where one NULL would
   fail the whole batch and crash-loop the sink.
 - a missing `platform` is written as `NULL`. That column is not headed for `NOT NULL`.
