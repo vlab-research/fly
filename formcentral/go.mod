@@ -8,6 +8,7 @@ require (
 	github.com/jackc/pgx/v4 v4.18.2
 	github.com/labstack/echo/v4 v4.9.0
 	github.com/stretchr/testify v1.8.1
+	github.com/vlab-research/fly/logging v0.1.0
 	github.com/vlab-research/trans v0.0.12
 )
 
