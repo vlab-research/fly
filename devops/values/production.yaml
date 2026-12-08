@@ -1276,7 +1276,7 @@ exodus:
   - name: DRY_RUN
     value: "false"
   - name: EXODUS_RATE_LIMIT
-    value: "1s"
+    value: "333ms"
   - name: EXODUS_MAX_BAIL_USERS
     value: "100000"
   executor:
@@ -1758,6 +1758,8 @@ cockroachdb:
 
 redis:
   enabled: true
+  commonAnnotations:
+    helm.sh/resource-policy: keep
   image:
     registry: docker.io
     repository: bitnamilegacy/redis

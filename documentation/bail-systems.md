@@ -57,7 +57,7 @@ A **Preview** button performs a dry-run query showing how many users currently m
 
 ### Event History
 
-Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, and error details if any.
+Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, and error details if any. A run that has not finished shows as `running` or `interrupted` with how many of its targets were sent to (see "Run status and counts").
 
 ---
 
@@ -175,14 +175,16 @@ and firing it. An unresolvable target is not sent; it is recorded in the executi
 
 ```json
 {
-  "user_ids": ["u1", "u2"],
   "skipped": [{ "userid": "u3", "pageid": "p_gone", "reason": "credential_not_found" }]
 }
 ```
 
+Runs recorded before migration 49 also carry `"user_ids": [...]` here; later runs record who
+was sent to in `bail_attempts` (see "Event Audit Trail").
+
 `users_matched` counts resolved targets only: a bail listing 100 users of which 97 resolve
 records `users_matched: 97` and three `skipped` entries. A run in which *every* target was
-skipped still records an execution event, with `"user_ids": []` — without one, a bail that
+skipped still records an execution event, finished at insert — without one, a bail that
 reached nobody would show nothing at all in its history, which is indistinguishable from a
 bail that never ran.
 
@@ -759,8 +761,10 @@ Each run:
    d. If timing matches:
       - For `conditions` bails: build SQL query, execute it against the database; every row arrives with its platform already resolved by the credentials join
       - For `user_list` bails: if the definition has `conditions`, first narrow the list to the entries matching them (a condition query restricted to the listed conversations); then look up one messaging credential per distinct `pageid` and partition the entries into resolved targets and skipped ones
-      - Apply `EXODUS_MAX_BAIL_USERS` limit if matched count exceeds it
-      - Send bailouts via botserver, record event — including a run where everything was skipped
+      - De-duplicate targets by `(userid, pageid)`, then apply the `EXODUS_MAX_BAIL_USERS` limit
+      - Insert the run's `bail_events` row — including a run where everything was skipped, which is finished at insert
+      - Send bailouts via botserver, saving every attempt to `bail_attempts` in batches as the run goes
+      - Set the run's `finished_at` and `users_bailed` once every target has been attempted
 3. Exit
 
 ### Error Handling
@@ -771,13 +775,15 @@ Three levels of error isolation:
 |-------|----------|----------|
 | **System** | Database unreachable, invalid config | Exit with non-zero code; Kubernetes retries |
 | **Bail-level** | Invalid definition JSON, SQL error, timing-check failure | Log error, attempt an error event in `bail_events`, continue to next bail |
-| **User-level** | Botserver returns non-200 for one user | Log warning, continue with remaining users; record partial success |
+| **User-level** | Botserver returns non-200 for one user | Log warning, save the attempt with its error, continue with remaining users |
 
 Each bail is wrapped in panic recovery (`defer/recover`) so one bad bail cannot crash the entire executor run. Panics are caught, logged, and recorded as error events.
 
 The error event is only *attempted*: `recordError` composes its JSON by interpolating the error string unescaped, so any message containing a double quote — which every timing error does — produces invalid JSON, fails on insert, and leaves nothing but a log line. See "Failed executions leave no event" under Common Issues.
 
-**Partial success**: If some user sends fail, `users_bailed` will be less than `users_matched` in the recorded event. This still counts as an execution event (not an error event).
+**Partial success**: If some user sends fail, `users_bailed` will be less than `users_matched` in the recorded event, and each failure is an attempt row with its error. This still counts as an execution event (not an error event).
+
+**Interrupted runs**: SIGTERM (the job's `activeDeadlineSeconds`, an eviction), a panic, or attempts that cannot be saved (a failed save is retried once, or not at all once the run is cancelled; then sending stops and an error event is recorded) end a run without `finished_at`. Attempts are saved every 50 rows and at least every 10 seconds, and once more on the way out, so the record shows who was sent to. The run row still counts as the bail's last execution: an `absolute` bail does not run again, and the rest of its list is left for a person to decide on.
 
 ### Rate Limiting
 
@@ -807,16 +813,21 @@ Every bail execution (successful or failed) is recorded in the `bail_events` tab
 | `user_id` | User who owns the bail |
 | `bail_name` | Snapshot of bail name at event time |
 | `event_type` | `"execution"` for success, `"error"` for failures |
-| `timestamp` | When the event occurred |
+| `timestamp` | When the event occurred; for an execution, when the run started |
 | `users_matched` | Number of conversations the bail resolved to a reachable account — the query's rows, or the user list minus its skipped entries |
-| `users_bailed` | Number of users successfully bailed (may differ from matched if sends fail) |
+| `users_targeted` | How many of those the run sends to, after the `EXODUS_MAX_BAIL_USERS` cap (null before migration 49) |
+| `users_bailed` | Number of users successfully bailed, written when the run finishes (may differ from matched if sends fail) |
+| `finished_at` | When the run finished; null while running or if it was interrupted |
 | `definition_snapshot` | Full JSON copy of the bail definition at execution time |
 | `error` | JSON error details (null for successful executions) |
-| `execution_results` | JSON object `{"user_ids": [...]}` listing user IDs successfully bailed, plus `"skipped": [{"userid", "pageid", "reason"}]` when a user list named accounts that did not resolve (null for error events) |
+| `execution_results` | `{"skipped": [{"userid", "pageid", "reason"}]}` when a user list named accounts that did not resolve, else null. Runs before migration 49 also list the user IDs bailed under `user_ids` |
+
+Who each run sent to is in `chatroach.bail_attempts`: one row per `(run_id, userid, pageid)`
+with `attempted_at` and `error` (null on success), indexed on `userid`.
 
 The `definition_snapshot` is critical: it captures exactly what definition was active when the bail ran, providing a full audit trail even if the bail is later edited or deleted.
 
-Events are immutable -- they are only ever inserted, never updated or deleted.
+Events are never deleted. An execution event is updated once, when its run finishes (`finished_at`, `users_bailed`); nothing else updates them.
 
 ---
 
@@ -835,6 +846,7 @@ All bail endpoints are scoped under `/users/:userId/bails`. The `/api/v1` prefix
 | Delete | DELETE | `/users/:userId/bails/:id` | BailSystems.js | handlers.go:DeleteBail |
 | Bail Events | GET | `/users/:userId/bails/:id/events` | BailEvents.js | handlers.go:GetBailEvents |
 | User Events | GET | `/users/:userId/bail-events` | - | handlers.go:GetUserEvents |
+| Run Attempts | GET | `/users/:userId/bails/:id/events/:eventId/attempts` | BailEventDetail.js | runs.go:GetRunAttempts |
 | Preview | POST | `/users/:userId/bails/preview` | BailForm.js | handlers.go:PreviewBail |
 
 ### List Bails
@@ -857,9 +869,11 @@ Authorization: Bearer {token}
 > ORDER BY bail_id, timestamp DESC
 > ```
 >
-> This projection is fully covered by the existing `idx_bail_events_bail` index,
+> The scan over each bail's history is covered by the existing `idx_bail_events_bail` index,
 > avoiding the heavy JSON audit columns (`definition_snapshot`, `error`,
-> `execution_results`) and primary-table lookups. The first batched fix (commit
+> `execution_results`). Only the one latest row per bail is then looked up in the
+> primary index, for `users_targeted` and `finished_at`, and the runs among them are
+> counted with one grouped query over `bail_attempts` (see "Run status and counts"). The first batched fix (commit
 > `8276e15`) reduced the number of rows touched; this second layer reduces the
 > amount of data read per row, which is what caused the timeout to return for
 > users with very large accumulated event history.
@@ -886,8 +900,15 @@ Authorization: Bearer {token}
         "event_type": "execution|error",
         "timestamp": "ISO-8601",
         "users_matched": 0,
-        "users_bailed": 0
-      }
+        "users_bailed": 0,
+        "users_targeted": 0,
+        "finished_at": "ISO-8601|null",
+        "status": "finished|running|interrupted|null",
+        "users_sent": 0,
+        "users_failed": 0,
+        "users_not_reached": 0
+      },
+      "last_run": { "...same shape as last_event, execution events only; null if none" }
     }
   ]
 }
@@ -909,9 +930,12 @@ Authorization: Bearer {token}
 ```json
 {
   "bail": { "..." },
-  "last_event": { "..." }
+  "last_event": { "..." },
+  "last_run": { "..." }
 }
 ```
+
+`last_run` is the latest execution event, or null (see "Last run").
 
 **Errors**: 400 (invalid UUID), 404 (not found), 500 (database error)
 
@@ -1012,10 +1036,15 @@ Returns full event history for a specific bail, most recent first.
       "timestamp": "ISO-8601",
       "users_matched": 0,
       "users_bailed": 0,
+      "users_targeted": 0,
+      "finished_at": "ISO-8601|null",
+      "status": "finished|running|interrupted|null",
+      "users_sent": 0,
+      "users_failed": 0,
+      "users_not_reached": 0,
       "definition_snapshot": {},
       "error": null,
       "execution_results": {
-        "user_ids": ["uid1", "uid2"],
         "skipped": [{"userid": "uid3", "pageid": "page_gone", "reason": "credential_not_found"}]
       }
     }
@@ -1024,7 +1053,74 @@ Returns full event history for a specific bail, most recent first.
 ```
 
 `skipped` is present only when a `user_list` bail named accounts that did not resolve at
-execution time; the entries that did are in `user_ids`.
+execution time. Runs before migration 49 also carry `user_ids`, the ids bailed; who later
+runs sent to is read from the attempts endpoint below.
+
+#### Run status and counts
+
+Nothing stores a run's status; the exodus API works it out on every read from the event
+row and the current time, plus, for an unfinished run, one grouped aggregate of its
+`bail_attempts` (`types.RunProgress`):
+
+| `finished_at` | later of last `attempted_at` and `timestamp` | `status` |
+|---|---|---|
+| set | — | `finished` |
+| null | within 2 minutes | `running` |
+| null | older than 2 minutes | `interrupted` |
+
+For an unfinished run, `users_sent` and `users_failed` count attempt rows without and with an
+error, and `users_not_reached` is `users_targeted` minus all attempt rows, so people the
+`EXODUS_MAX_BAIL_USERS` cap left out never show as not reached. A finished run is counted from
+its own row: the executor finishes a run only once every target was attempted and saved, so
+`users_sent` = `users_bailed`, `users_failed` = `users_targeted` − `users_bailed` and
+`users_not_reached` = 0. `users_bailed` is always returned equal to `users_sent`. Runs before
+migration 49 (null `users_targeted`) are `finished`, with `users_sent` = `users_bailed`,
+`users_failed` null (failures were not recorded then) and `users_not_reached` =
+`users_matched` − `users_bailed`. An error event has all five fields null.
+
+The 2 minutes is safe because the executor saves attempts at least every 10 seconds while a
+run goes, and each send times out after 10 seconds.
+
+#### Last run
+
+`GET /users/:userId/bails`, `GET /users/:userId/bails/:id` and `PUT /users/:userId/bails/:id`
+also return `last_run`: the bail's latest `execution` event in the same shape as `last_event`,
+or null if it has none. When a run stops on a save failure or a panic the executor records
+an error event right after it, so `last_event` is the error while `last_run` still shows the
+run as "interrupted, X of N". Events with equal timestamps are ordered by `id DESC`.
+
+### Get Run Attempts
+
+```
+GET /users/:userId/bails/:id/events/:eventId/attempts?status=sent|failed&limit=100&offset=0
+Authorization: Bearer {token}
+```
+
+One page of the conversations a run tried to send to, ordered by `userid`, `pageid` (the
+table's primary key, so a page is read without sorting the run). `status` omitted returns both outcomes.
+
+Query parameters:
+- `status`: `sent` (no error) or `failed`; omit for both
+- `limit`: integer 1–1000, default 100
+- `offset`: integer ≥ 0, default 0
+
+**Response** (200 OK):
+```json
+{
+  "attempts": [
+    {"userid": "uid1", "pageid": "page1", "attempted_at": "ISO-8601", "error": null},
+    {"userid": "uid2", "pageid": "page1", "attempted_at": "ISO-8601", "error": "botserver returned non-200 status: 500"}
+  ]
+}
+```
+
+For a run before migration 49 the rows are its `execution_results.user_ids`, as sent rows
+with null `pageid` and `attempted_at`, sorted by userid and paged the same way; its `failed` list is empty. An
+error event has no attempts.
+
+**Errors**: 400 (`invalid_user_id`, `invalid_bail_id`, `invalid_event_id`, `invalid_status`,
+`invalid_limit`, `invalid_offset`), 404 (`bail_not_found` when the bail is not the user's,
+`event_not_found` when the event is not that bail's), 500.
 
 ### Get User Events
 
@@ -1172,11 +1268,17 @@ an entry is dropped when the definition is decoded.
   "event_type": "execution|error",
   "timestamp": "ISO-8601",
   "users_matched": 0,
-  "users_bailed": 0
+  "users_bailed": 0,
+  "users_targeted": 0,
+  "finished_at": "ISO-8601|null",
+  "status": "finished|running|interrupted|null",
+  "users_sent": 0,
+  "users_failed": 0,
+  "users_not_reached": 0
 }
 ```
 
-The full `BailEvent` (including `definition_snapshot`, `error`, and `execution_results`) is still returned by `GET /users/:userId/bails/:id`, `POST /users/:userId/bails`, and `PUT /users/:userId/bails/:id`.
+The run fields are described under "Run status and counts". The full `BailEvent` (including `definition_snapshot`, `error`, and `execution_results`) is still returned by `GET /users/:userId/bails/:id`, `POST /users/:userId/bails`, and `PUT /users/:userId/bails/:id`.
 
 ### Error Handling
 
@@ -1442,7 +1544,7 @@ All configuration is via environment variables.
 | `CHATBASE_USER` | `root` | Database user |
 | `CHATBASE_PASSWORD` | *(empty)* | Database password |
 
-Tables are stored in the `chatroach` schema (e.g., `chatroach.bails`, `chatroach.bail_events`). Exodus also reads `chatroach.states`, `chatroach.responses`, `chatroach.surveys` and `chatroach.credentials`; it writes only `bails` and `bail_events`.
+Tables are stored in the `chatroach` schema (e.g., `chatroach.bails`, `chatroach.bail_events`). Exodus also reads `chatroach.states`, `chatroach.responses`, `chatroach.surveys` and `chatroach.credentials`; it writes only `bails`, `bail_events` and `bail_attempts`.
 
 ### Botserver
 
