@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
-	"go.uber.org/zap"
 )
 
 // javaMurmur2 is Kafka's Utils.murmur2, independent of librdkafka.
@@ -81,7 +80,7 @@ func TestPublishLandsOnHermesPartition(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kp, err := NewKafkaProducer([]string{mc.BootstrapServers()}, topic, zap.NewNop())
+	kp, err := NewKafkaProducer([]string{mc.BootstrapServers()}, topic)
 	if err != nil {
 		t.Fatal(err)
 	}

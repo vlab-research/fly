@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 type mockEventProducer struct {
@@ -107,7 +106,7 @@ func TestWorker_ProcessCommand_SendMessage_Success(t *testing.T) {
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformMessenger: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	cmdJSON, _ := json.Marshal(cmd)
 	err := worker.ProcessCommand(context.Background(), cmdJSON)
@@ -152,7 +151,7 @@ func TestWorker_ProcessCommand_LegacySendMessage_Success(t *testing.T) {
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformMessenger: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	cmdJSON, _ := json.Marshal(cmd)
 	err := worker.ProcessCommand(context.Background(), cmdJSON)
@@ -174,7 +173,7 @@ func TestWorker_ProcessCommand_TranslationError(t *testing.T) {
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformMessenger: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	cmd := types.SendMessageCommand{
 		Type:              "send_message",
@@ -233,7 +232,6 @@ func TestWorker_EmitMessageSent(t *testing.T) {
 
 	worker := &Worker{
 		producer: mockProducer,
-		logger:   zap.NewNop(),
 	}
 
 	text := "Test message"
@@ -290,7 +288,6 @@ func TestWorker_EmitMessageFailed(t *testing.T) {
 
 	worker := &Worker{
 		producer: mockProducer,
-		logger:   zap.NewNop(),
 	}
 
 	text := "Test message"
@@ -350,7 +347,6 @@ func TestWorker_EmitMessageFailed_ProducerError(t *testing.T) {
 
 	worker := &Worker{
 		producer: mockProducer,
-		logger:   zap.NewNop(),
 	}
 
 	text := "Test message"
@@ -386,7 +382,7 @@ func TestWorker_ProcessCommand_NoClientForPlatform(t *testing.T) {
 	defer mockBot.Close()
 
 	clients := map[types.PlatformType]MessageSender{}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	text := "Hello"
 	cmd := types.SendMessageCommand{
@@ -449,7 +445,7 @@ func TestWorker_ProcessCommand_SendFailure_ReturnsHandledError(t *testing.T) {
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformMessenger: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	text := "Hello"
 	cmd := types.SendMessageCommand{
@@ -497,7 +493,7 @@ func TestWorker_ProcessCommand_WhatsAppEchoFailure_IsNotHandledError(t *testing.
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformWhatsApp: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	text := "Hello"
 	cmd := types.SendMessageCommand{
@@ -567,7 +563,7 @@ func TestWorker_ReportError_PlatformError(t *testing.T) {
 	mockBot := newMockBotserver()
 	defer mockBot.Close()
 
-	worker := NewWorker(nil, nil, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(nil, nil, mockBot.URL())
 
 	text := "Test message"
 	cmd := types.SendMessageCommand{
@@ -635,7 +631,7 @@ func TestWorker_ReportError_NonPlatformError(t *testing.T) {
 	mockBot := newMockBotserver()
 	defer mockBot.Close()
 
-	worker := NewWorker(nil, nil, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(nil, nil, mockBot.URL())
 
 	text := "Test message"
 	cmd := types.SendMessageCommand{

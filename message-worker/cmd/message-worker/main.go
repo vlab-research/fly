@@ -2,61 +2,59 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"syscall"
 	"time"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/vlab-research/burrow"
+	"github.com/vlab-research/fly/logging"
 	messageworker "github.com/vlab-research/fly/message-worker"
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
-func startHealthServer(port string, logger *zap.Logger) {
+func startHealthServer(port string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
 	go func() {
-		logger.Info("starting health server", zap.String("port", port))
+		slog.Info("starting health server", slog.String("port", port))
 		if err := http.ListenAndServe(":"+port, mux); err != nil {
-			logger.Error("health server failed", zap.Error(err))
+			slog.Error("health server failed", logging.Err(err))
 		}
 	}()
 }
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		os.Exit(1)
+	if err := logging.Init("message-worker", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("message-worker cannot start", logging.Err(err))
 	}
-	defer logger.Sync()
 
-	logger.Info("starting message-worker")
+	slog.Info("starting message-worker")
 
 	healthPort := os.Getenv("HEALTH_PORT")
 	if healthPort == "" {
 		healthPort = "8081"
 	}
-	startHealthServer(healthPort, logger)
+	startHealthServer(healthPort)
 
 	// Load configuration
 	config, err := messageworker.LoadConfigFromEnv()
 	if err != nil {
-		logger.Fatal("failed to load configuration", zap.Error(err))
+		logging.Fatal("failed to load configuration", logging.Err(err))
 	}
 
-	logger.Info("configuration loaded",
-		zap.Strings("kafka_brokers", config.KafkaBrokers),
-		zap.String("group_id", config.KafkaGroupID),
-		zap.String("facebook_graph_url", config.FacebookGraphURL),
-		zap.Int("num_workers", config.NumWorkers))
+	slog.Info("configuration loaded",
+		slog.Any("kafka_brokers", config.KafkaBrokers),
+		slog.String("group_id", config.KafkaGroupID),
+		slog.String("facebook_graph_url", config.FacebookGraphURL),
+		slog.Int("num_workers", config.NumWorkers))
 
 	// Create context for initialization
 	ctx, cancel := context.WithCancel(context.Background())
@@ -66,10 +64,10 @@ func main() {
 	var tokenStore messageworker.TokenStore
 	tokenStore, err = messageworker.NewPostgresTokenStore(ctx, config.DatabaseURL, config.TokenCacheTTL)
 	if err != nil {
-		logger.Fatal("failed to create token store", zap.Error(err))
+		logging.Fatal("failed to create token store", logging.Err(err))
 	}
 	defer tokenStore.Close()
-	logger.Info("token store initialized", zap.Duration("cache_ttl", config.TokenCacheTTL))
+	slog.Info("token store initialized", slog.Duration("cache_ttl", config.TokenCacheTTL))
 
 	// Create Kafka consumer
 	consumer, err := kafka.NewConsumer(&kafka.ConfigMap{
@@ -84,7 +82,7 @@ func main() {
 		"max.poll.interval.ms": 300000,
 	})
 	if err != nil {
-		logger.Fatal("failed to create kafka consumer", zap.Error(err))
+		logging.Fatal("failed to create kafka consumer", logging.Err(err))
 	}
 	defer consumer.Close()
 
@@ -95,10 +93,9 @@ func main() {
 	eventProducer, err := messageworker.NewKafkaProducer(
 		config.KafkaBrokers,
 		config.KafkaEventTopic,
-		logger,
 	)
 	if err != nil {
-		logger.Fatal("failed to create event producer", zap.Error(err))
+		logging.Fatal("failed to create event producer", logging.Err(err))
 	}
 	// message-worker writes to chat-events directly, so the envelope guard is
 	// this service's own responsibility -- nothing upstream stamps for it.
@@ -112,28 +109,28 @@ func main() {
 	messengerClient := messageworker.NewMessengerClient(config.FacebookGraphURL, tokenStore).
 		WithRetryCodes(config.MessengerRetryCodes)
 	clients[types.PlatformMessenger] = messengerClient
-	logger.Info("registered Messenger client",
-		zap.String("url", config.FacebookGraphURL),
-		zap.Ints("retry_codes", config.MessengerRetryCodes))
+	slog.Info("registered Messenger client",
+		slog.String("url", config.FacebookGraphURL),
+		slog.Any("retry_codes", config.MessengerRetryCodes))
 
 	// Create WhatsApp client (real Cloud API HTTP client)
 	whatsappClient := messageworker.NewWhatsAppClient(config.WhatsAppGraphURL, tokenStore).
 		WithRetryCodes(config.WhatsAppRetryCodes).
 		WithProviders(config.Providers)
 	clients[types.PlatformWhatsApp] = whatsappClient
-	logger.Info("registered WhatsApp client",
-		zap.String("url", config.WhatsAppGraphURL),
-		zap.Ints("retry_codes", config.WhatsAppRetryCodes),
-		zap.Any("providers", config.Providers))
+	slog.Info("registered WhatsApp client",
+		slog.String("url", config.WhatsAppGraphURL),
+		slog.Any("retry_codes", config.WhatsAppRetryCodes),
+		slog.Any("providers", providerNames(config.Providers)))
 
 	// Create stub clients for platforms not yet implemented
 	clients[types.PlatformInstagram] = messageworker.NewInstagramClient()
-	logger.Info("registered Instagram client (stub)")
+	slog.Info("registered Instagram client (stub)")
 
 	clients[types.PlatformTelegram] = messageworker.NewTelegramClient()
-	logger.Info("registered Telegram client (stub)")
+	slog.Info("registered Telegram client (stub)")
 
-	logger.Info("platform clients initialized", zap.Int("platforms", len(clients)))
+	slog.Info("platform clients initialized", slog.Int("platforms", len(clients)))
 
 	// Create worker with business logic
 	// Retry behaviour comes from configuration. Until now Config read
@@ -147,28 +144,28 @@ func main() {
 		MaxElapsed:     config.MaxRetryElapsed,
 	}
 
-	worker := messageworker.NewWorker(clients, eventProducer, config.BotserverURL, logger).
+	worker := messageworker.NewWorker(clients, eventProducer, config.BotserverURL).
 		WithRetryConfig(retryConfig)
-	logger.Info("worker initialized with botserver",
-		zap.String("botserver_url", config.BotserverURL),
-		zap.Int("retry_max_attempts", retryConfig.MaxAttempts),
-		zap.Duration("retry_initial_backoff", retryConfig.InitialBackoff),
-		zap.Duration("retry_max_backoff", retryConfig.MaxBackoff),
-		zap.Duration("retry_max_elapsed", retryConfig.MaxElapsed))
+	slog.Info("worker initialized with botserver",
+		slog.String("botserver_url", config.BotserverURL),
+		slog.Int("retry_max_attempts", retryConfig.MaxAttempts),
+		slog.Duration("retry_initial_backoff", retryConfig.InitialBackoff),
+		slog.Duration("retry_max_backoff", retryConfig.MaxBackoff),
+		slog.Duration("retry_max_elapsed", retryConfig.MaxElapsed))
 
 	// Without a media store every media send goes by link, which fails on a
 	// handle-only provider; that degrades those sends to ERROR rather than
 	// stopping the worker for every other message.
 	mediaStore, err := messageworker.NewPostgresMediaStore(ctx, config.DatabaseURL)
 	if err != nil {
-		logger.Error("failed to create media store, media will send by link only", zap.Error(err))
+		slog.Error("failed to create media store, media will send by link only", logging.Err(err))
 	} else {
 		defer mediaStore.Close()
 		worker = worker.WithMedia(mediaStore, tokenStore, config.MediaProviders, config.MediaHandleMargin)
 	}
-	logger.Info("media configured",
-		zap.String("media_providers", config.MediaProviders.String()),
-		zap.Duration("media_handle_margin", config.MediaHandleMargin))
+	slog.Info("media configured",
+		slog.String("media_providers", config.MediaProviders.String()),
+		slog.Duration("media_handle_margin", config.MediaHandleMargin))
 
 	// Create Burrow pool for concurrent processing.
 	//
@@ -180,7 +177,7 @@ func main() {
 	//
 	// NUM_WORKERS is pool-wide and is pure concurrency: workers are bound to
 	// nothing, so its value cannot change which worker sees which key.
-	burrowConfig := burrow.DefaultConfig(logger)
+	burrowConfig := burrow.DefaultConfig(slogZap())
 	burrowConfig.NumWorkers = config.NumWorkers
 	burrowConfig.CommitInterval = 5 * time.Second
 	burrowConfig.CommitBatchSize = 1000
@@ -193,7 +190,7 @@ func main() {
 
 	pool, err := burrow.NewPool(consumer, burrowConfig)
 	if err != nil {
-		logger.Fatal("failed to create burrow pool", zap.Error(err))
+		logging.Fatal("failed to create burrow pool", logging.Err(err))
 	}
 
 	// Subscribe THROUGH THE POOL. burrow's rebalance callback is private and
@@ -202,9 +199,9 @@ func main() {
 	// finished before losing a partition, and every rolling deploy would
 	// replay the uncommitted window as duplicate sends to real people.
 	if err := pool.Subscribe([]string{config.KafkaCommandTopic}); err != nil {
-		logger.Fatal("failed to subscribe to topics", zap.Error(err))
+		logging.Fatal("failed to subscribe to topics", logging.Err(err))
 	}
-	logger.Info("subscribed to command topic", zap.String("topic", config.KafkaCommandTopic))
+	slog.Info("subscribed to command topic", slog.String("topic", config.KafkaCommandTopic))
 
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -212,60 +209,40 @@ func main() {
 
 	go func() {
 		sig := <-sigChan
-		logger.Info("shutdown signal received", zap.String("signal", sig.String()))
+		slog.Info("shutdown signal received", slog.String("signal", sig.String()))
 		cancel()
 	}()
 
 	processFunc := func(ctx context.Context, msg *kafka.Message) error {
-		var baseCmd struct {
-			Type string `json:"type"`
+		rec := messageworker.Record{
+			Partition: msg.TopicPartition.Partition,
+			Offset:    int64(msg.TopicPartition.Offset),
+			Value:     msg.Value,
 		}
-		if err := json.Unmarshal(msg.Value, &baseCmd); err != nil {
-			logger.Error("failed to unmarshal command — skipping",
-				zap.Error(err),
-				zap.ByteString("value", msg.Value))
-			return nil
+		if msg.TopicPartition.Topic != nil {
+			rec.Topic = *msg.TopicPartition.Topic
 		}
-
-		err := worker.ProcessCommand(ctx, msg.Value)
-
-		// The send failed but was already reported to botserver, so the offset
-		// still commits — log the failure rather than claiming success.
-		var handledErr *messageworker.HandledError
-		if errors.As(err, &handledErr) {
-			// An account-level failure stops every send on that number until a
-			// person acts, so it is raised above a warning.
-			log := logger.Warn
-			var accountErr *messageworker.AccountError
-			if errors.As(err, &accountErr) {
-				log = logger.Error
-			}
-			log("command send failed but handled/reported",
-				zap.Error(handledErr.Unwrap()),
-				zap.ByteString("value", msg.Value))
-			return nil
-		}
-
-		if err != nil {
-			logger.Error("failed to process command",
-				zap.Error(err),
-				zap.ByteString("value", msg.Value))
-			return err
-		}
-
-		logger.Info("command processed successfully",
-			zap.ByteString("value", msg.Value))
-
-		return nil
+		return worker.HandleRecord(ctx, rec)
 	}
 
 	// Run the pool (blocks until context cancelled)
-	logger.Info("starting message processing", zap.Int("workers", config.NumWorkers))
+	slog.Info("starting message processing", slog.Int("workers", config.NumWorkers))
 	if err := pool.Run(ctx, processFunc); err != nil && err != context.Canceled {
-		logger.Fatal("pool error", zap.Error(err))
+		logging.Fatal("pool error", logging.Err(err))
 	}
 
-	logger.Info("message-worker stopped gracefully")
+	slog.Info("message-worker stopped gracefully")
+}
+
+// providerNames lists the configured provider names, sorted. The map's values
+// are API roots; the names are enough for the startup line.
+func providerNames(m map[messageworker.Provider]string) []string {
+	names := make([]string, 0, len(m))
+	for p := range m {
+		names = append(names, string(p))
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Helper function for joining strings

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 type mockNativeMessageSender struct {
@@ -60,7 +59,7 @@ func TestWorker_ProcessCommand_NativeLegacy_ReturnsError(t *testing.T) {
 	clients := map[types.PlatformType]MessageSender{
 		types.PlatformMessenger: mockSender,
 	}
-	worker := NewWorker(clients, mockProducer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, mockProducer, mockBot.URL())
 
 	legacyJSON := json.RawMessage(`{
 		"command_id": "cmd_native_123",
@@ -98,7 +97,6 @@ func TestWorker_ProcessCommand_NativeLegacy_NoClient(t *testing.T) {
 		map[types.PlatformType]MessageSender{},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	legacyJSON := json.RawMessage(`{

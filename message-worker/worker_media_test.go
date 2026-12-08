@@ -10,7 +10,6 @@ import (
 
 	"github.com/vlab-research/fly/message-worker/mediaresolve"
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 // stubMediaStore is a MediaStore test double, following the same pattern as
@@ -90,7 +89,7 @@ func newProviderMediaWorker(t *testing.T, sender MessageSender, store MediaStore
 		types.PlatformMessenger: sender,
 		types.PlatformWhatsApp:  sender,
 	}
-	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop())
+	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL())
 	return w.WithMedia(store, accounts, providers, time.Hour)
 }
 
@@ -339,7 +338,7 @@ func TestResolveMedia_HandleOnlyMiss_IsPlainErrorAndNotSent(t *testing.T) {
 			mockBot := newMockBotserver()
 			defer mockBot.Close()
 			clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
-			w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop()).
+			w := NewWorker(clients, &mockEventProducer{}, mockBot.URL()).
 				WithMedia(store, turnAccounts(), DefaultMediaProviders(), time.Hour)
 
 			err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, testAssetURL))
@@ -373,7 +372,7 @@ func TestResolveMedia_HandleOnlyThirdPartyURL_FailsWithoutRetry(t *testing.T) {
 	mockBot := newMockBotserver()
 	defer mockBot.Close()
 	clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: sender}
-	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL(), zap.NewNop()).
+	w := NewWorker(clients, &mockEventProducer{}, mockBot.URL()).
 		WithMedia(store, turnAccounts(), DefaultMediaProviders(), time.Hour)
 
 	err := w.processSendMessage(context.Background(), mediaCommand(types.PlatformWhatsApp, "https://i.imgur.com/x.png"))
