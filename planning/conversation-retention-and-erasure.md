@@ -61,7 +61,7 @@ Three lifecycle anchors, and one signal that is deliberately **not** a trigger:
 |---|---|
 | **Recruitment stops** | the survey is winding down. Quiet users (no inbound for `F`) go cold immediately; chatty stragglers go cold at `recruitment_stopped + G3` (default 90 d) — *regardless* of how much they message. |
 | **Survey closes** | every conversation in the study leaves CRDB at `closed + G1` (default 30 d), no matter how recently anyone messaged. Only the thin records, and what the disposition (below) keeps, survive. |
-| **Project/contract ends** | the authoritative retention deadline (VIR-150): disposition per contract — destroy, return-then-destroy, or archive — and by default deletion `N` days after project end when a contract is silent. |
+| **Project/contract ends** | the authoritative deadline (VIR-150): at `project_end + N` the study's data leaves CRDB — **destroyed** if the disposition says so, **cold-encrypted** if not (retention is the default). `N` proposed at 90 days, Open decision 3. |
 
 **Time-of-last-message is a sensor, never a deadline.** No deletion or
 archival date may ever be computed as `last_message + N`. A respondent who
@@ -88,22 +88,19 @@ live only in contracts.
 
 ### Disposition per study (VIR-150)
 
-Contracts override our defaults, so each study needs a recorded disposition
-(set at study setup, revisited at project end):
+**Retain is the default; destroy is the option.** Each study gets exactly one
+recorded decision — at study setup, revisited at project end:
 
-| Disposition | At the project-end deadline |
+| Disposition | What happens |
 |---|---|
-| **ARCHIVE** (default) | cold-encrypted copy kept to `R`, then the key and objects are destroyed |
-| **RETURN** | export one copy for the client through the restore flow, then hot rows and any cold copy are destroyed — nothing stays |
-| **DESTROY** | no cold copy is ever written for this study; hot rows deleted at deadline |
-| **KEEP** | the contract requires retention: documented exception, stays cold to `R` |
+| **RETAIN** (default) | the normal lifecycle: hot while live, then cold-encrypted until `R`, then the key and objects are destroyed |
+| **DESTROY** (when the contract requires it, or a client asks) | the **one destroy path** below, scoped to the study, run per contract — with one optional step first: export a copy for the client if the contract gives a return-or-destroy choice and they choose return. Export-and-then-destroy is DESTROY with the export step, not a third path. |
 
-The client-facing steps of a disposition (offer return-or-destroy where the
-contract gives the choice, export first if they want a copy, confirm **in
-writing** what was deleted and what remains in backups until which date) go
-through the same attestation table as erasures, so the two compliance
-streams share one audit trail. Copies under incident-hold are deleted last,
-on the same list.
+The client-facing steps (offer the choice where the contract gives one;
+confirm **in writing** what was deleted, when, and what remains in backups
+until which date) file through the same attestation table as erasures, so
+the two compliance streams share one audit trail. Copies under incident-hold
+are deleted last, on the same list.
 
 `messages` (raw transcripts, identifiers in free text) has the least long-term
 value and the most sensitivity; `responses` (structured answers) carries the
@@ -187,13 +184,31 @@ attestation log.
    `(platform, account_id, user_id)`, and answers Meta immediately with the
    required `{url, confirmation_code}` pointing at a status endpoint.
 2. WhatsApp has no callback: Turn/360dialog participants arrive by email/
-   support. Until automation, intake is the runbook below. Both paths must
-   land in the same `ERASE` event, so there is one erasure mechanism.
+   support. Until automation, intake is the runbook below. Whether it arrives
+   in Kafka or by hand, every path invokes the **same destroy operation** —
+   the event is a trigger, not a second deletion mechanism.
 3. Status endpoint reports the erasure state from the attestation table.
 
-**Execution.** A dedicated consumer/job (the dean/bail pattern: CronJob + Kafka
-consumer, idempotent — a redo deletes zero rows and is safe on Kafka
-redelivery/rebalance). Per user it must:
+**Execution — the one destroy path.** Deletion is **one operation with two
+scopes**: `destroy --user (platform, account_id, user_id)` and
+`destroy --study (survey)` run the same code, differing only in the selector.
+A GDPR request, a Meta callback, and a contract disposition are all just
+*reasons* to invoke it — none of them gets its own deletion code. So there is
+nothing to build twice, and nothing whose behavior differs between the
+compliance streams.
+
+- **Manually runnable from day one:** a `devops/` script with a documented
+  runbook (the migration-runner pattern — the IaC rule applies). The per-user
+  backlogs (A1) and the per-contract deletions (A2) are driven by hand; the
+  Meta callback and any future intake become, at most, additional triggers
+  that invoke the same operation.
+- **Idempotent:** a redo deletes zero rows. It is safe to re-run (Kafka
+  redelivery and rebalance included), which is also what the repeat-until-
+  quiet loop below needs.
+- **Always attests:** whatever it deletes, it files an attestation row — same
+  audit trail for Meta, GDPR, and contracts.
+
+Whatever the target (user or study), it must:
 
 | Store | Action | Latency to “gone” |
 |---|---|---|
@@ -235,18 +250,20 @@ deleted — Art. 17(3)(b).
    and files them.
 
 **A2 — finished projects whose contracts required deletion (VIR-150).**
-For every finished project on the contract list: client, contract, deletion
-clause (or "none"), project end date, and everywhere its data lives
-(`states`, `responses`, `messages`, bails and bail events, exports, vlab,
-Loki, backups, local copies) → where the contract offers a choice, ask the
-client return-or-destroy → export a copy first if the client wants one →
-delete → confirm in writing what was deleted, when, and what remains in
-backups until which date → decide the standing default
-(`project_end + N` unless the contract says otherwise) so the backlog never
-rebuilds. A2's per-project list is the seed of the per-study disposition
-metadata; incident-hold copies are deleted last, on the same list.
+This is the **one destroy path, scoped to a study, run per contract** — not a
+separate process. For every finished project on the contract list: client,
+contract, deletion clause (or "none"), project end date, and everywhere its
+data lives (`states`, `responses`, `messages`, bails and bail events,
+exports, vlab, Loki, backups, local copies) → where the contract offers a
+choice, ask the client return-or-destroy → export a copy first if they choose
+return → run the destroy operation for the study → confirm in writing what
+was deleted, when, and what remains in backups until which date → record the
+study's disposition so the standing default (`project_end + N`) picks it up
+automatically next time. A2's per-project list is the seed of the per-study
+disposition metadata; incident-hold copies are deleted last, on the same
+list.
 
-Both backlogs run the same manual runbook and file into the same attestation
+Both backlogs invoke the same operation and file into the same attestation
 table. Neither waits for automation.
 
 Erasure requires **no cold storage to exist**. While everything is still hot,
@@ -293,11 +310,12 @@ read or KMS decrypt**, so nothing is quiet for four months again.
 | # | Work | Depends on |
 |---|---|---|
 | **A1** | Meta backlog runbook + callback URL + attestation table | nothing — urgent |
-| **A2** | VIR-150 finished-project list: contract clauses, client choices, deletes, written confirmations, standing default `project_end + N` | nothing — urgent; same runbook as A1 |
-| **B** | `ERASE` event + eraser job + repeat-until-quiet + verification/alerts | event envelope (exists); works entirely on hot data |
+| **A2** | VIR-150 finished-project list: contract clauses, client choices, `destroy --study` per contract, written confirmations, dispositions recorded | nothing — urgent; same operation as A1, wider scope |
+| **B** | **The destroy operation**: one `devops/` script + runbook, two scopes (`--user` / `--study`), repeat-until-quiet, attestation, verification. Manually runnable from day one (A1/A2 use it); the Meta callback becomes just another trigger, so no `ERASE`-specific deletion code | nothing — urgent; works entirely on hot data |
 | **B½** | Survey lifecycle + disposition: explicit `recruiting → recruitment_stopped → closed` fields on `chatroach.surveys` (migration + dashboard), per-study disposition/deadline metadata (seeded by A2's list), dead-survey inactivity worklist | B (A2 seeds the data) |
 | **C** | Fresh-start triggers: archival job (encrypt → object → verify object → delete rows → generate thin record), per-user `F` exit + `recruitment_stopped + G3` and `closed + G1` sweeps, `FORGOTTEN` machine state, replay regression tests (identity-complete: platform, account_id, user_id — the `platform-guess-expiry` class of bug is the one to test for) | B, B½, Tier 2 snapshot checkpointing (`cockroachdb-cost-reduction-plan.md`) |
-| **D** | Project-end dispositions executed (RETURN/DESTROY per contract) + manifest + restore flow + lifecycle backstop | C |
+| **D** | Manifest + restore flow + lifecycle backstop; the standing `project_end + N` sweep invoking the destroy operation for DESTROY-disposition studies | C |
+| **E** | Fold into the cost plan's Tier 4: re-measure `messages`, re-provision smaller PVCs **before 2027-09-22** (commitment end) | C+D |
 | **E** | Fold into the cost plan's Tier 4: re-measure `messages`, re-provision smaller PVCs **before 2027-09-22** (commitment end) | C+D |
 
 Notes for implementation:
