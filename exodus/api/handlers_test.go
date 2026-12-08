@@ -34,6 +34,41 @@ type mockDB struct {
 	credentials               map[string]platform.Credential
 	credentialsError          error
 	credentialsCallCount      int
+	attemptCounts             map[uuid.UUID]db.AttemptCounts
+	attemptCountsCalls        [][]uuid.UUID
+	attempts                  map[uuid.UUID][]db.Attempt
+	attemptsCalls             []attemptsCall
+}
+
+type attemptsCall struct {
+	runID         uuid.UUID
+	filter        db.AttemptFilter
+	limit, offset int
+}
+
+func (m *mockDB) GetEventByID(ctx context.Context, id uuid.UUID) (*db.BailEvent, error) {
+	for _, event := range m.events {
+		if event.ID == id {
+			return event, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: %s", db.ErrEventNotFound, id)
+}
+
+func (m *mockDB) GetAttemptCounts(ctx context.Context, runIDs []uuid.UUID) (map[uuid.UUID]db.AttemptCounts, error) {
+	m.attemptCountsCalls = append(m.attemptCountsCalls, append([]uuid.UUID(nil), runIDs...))
+	counts := make(map[uuid.UUID]db.AttemptCounts)
+	for _, id := range runIDs {
+		if c, ok := m.attemptCounts[id]; ok {
+			counts[id] = c
+		}
+	}
+	return counts, nil
+}
+
+func (m *mockDB) GetAttempts(ctx context.Context, runID uuid.UUID, filter db.AttemptFilter, limit, offset int) ([]db.Attempt, error) {
+	m.attemptsCalls = append(m.attemptsCalls, attemptsCall{runID, filter, limit, offset})
+	return m.attempts[runID], nil
 }
 
 func (m *mockDB) GetBailsByUser(ctx context.Context, userID uuid.UUID) ([]*db.Bail, error) {
@@ -150,12 +185,14 @@ func (m *mockDB) GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs [
 		existing, ok := latest[*event.BailID]
 		if !ok || event.Timestamp.After(existing.Timestamp) {
 			latest[*event.BailID] = &db.BailEventSummary{
-				ID:           event.ID,
-				BailID:       event.BailID,
-				EventType:    event.EventType,
-				Timestamp:    event.Timestamp,
-				UsersMatched: event.UsersMatched,
-				UsersBailed:  event.UsersBailed,
+				ID:            event.ID,
+				BailID:        event.BailID,
+				EventType:     event.EventType,
+				Timestamp:     event.Timestamp,
+				UsersMatched:  event.UsersMatched,
+				UsersBailed:   event.UsersBailed,
+				UsersTargeted: event.UsersTargeted,
+				FinishedAt:    event.FinishedAt,
 			}
 		}
 	}

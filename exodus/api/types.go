@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/vlab-research/exodus/types"
 )
 
@@ -43,6 +45,21 @@ type BailsListResponse struct {
 // EventsListResponse contains a list of bail events
 type EventsListResponse struct {
 	Events []*types.BailEvent `json:"events"`
+}
+
+// AttemptResponse is one conversation a run tried to send to. Error is null on
+// success. On runs that predate bail_attempts only the userid is known, so
+// pageid and attempted_at are null.
+type AttemptResponse struct {
+	UserID      string     `json:"userid"`
+	PageID      *string    `json:"pageid"`
+	AttemptedAt *time.Time `json:"attempted_at"`
+	Error       *string    `json:"error"`
+}
+
+// AttemptsListResponse is one page of a run's attempts
+type AttemptsListResponse struct {
+	Attempts []AttemptResponse `json:"attempts"`
 }
 
 // PreviewRequest represents the payload for previewing a bail definition

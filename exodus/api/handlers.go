@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -56,6 +57,16 @@ func (s *Server) ListBails(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
+	latestRuns := make([]runEvent, 0, len(latestByID))
+	for _, summary := range latestByID {
+		latestRuns = append(latestRuns, summaryRun(summary))
+	}
+	counts, err := s.attemptCounts(ctx, latestRuns)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+	}
+	now := time.Now()
+
 	for i, dbBail := range dbBails {
 		typeBail, err := dbBailToTypesBail(dbBail)
 		if err != nil {
@@ -64,7 +75,7 @@ func (s *Server) ListBails(c echo.Context) error {
 
 		var lastEvent *types.BailEventSummary
 		if dbSummary, ok := latestByID[dbBail.ID]; ok {
-			lastEvent = dbEventSummaryToTypesEventSummary(dbSummary)
+			lastEvent = summaryWithProgress(dbSummary, counts, now)
 		}
 
 		bailResponses[i] = &BailListItemResponse{
@@ -117,12 +128,9 @@ func (s *Server) GetBail(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	var lastEvent *types.BailEvent
-	if len(events) > 0 {
-		lastEvent, err = dbEventToTypesEvent(events[0])
-		if err != nil {
-			return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
-		}
+	lastEvent, code, err := s.lastEventWithProgress(ctx, events)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, code, err.Error())
 	}
 
 	return c.JSON(http.StatusOK, BailResponse{
@@ -304,12 +312,9 @@ func (s *Server) UpdateBail(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	var lastEvent *types.BailEvent
-	if len(events) > 0 {
-		lastEvent, err = dbEventToTypesEvent(events[0])
-		if err != nil {
-			return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
-		}
+	lastEvent, code, err := s.lastEventWithProgress(ctx, events)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, code, err.Error())
 	}
 
 	return c.JSON(http.StatusOK, BailResponse{
@@ -395,13 +400,14 @@ func (s *Server) GetBailEvents(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	events := make([]*types.BailEvent, len(dbEvents))
-	for i, dbEvent := range dbEvents {
-		typeEvent, err := dbEventToTypesEvent(dbEvent)
-		if err != nil {
-			return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
-		}
-		events[i] = typeEvent
+	counts, err := s.eventAttemptCounts(ctx, dbEvents)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+	}
+
+	events, err := eventsWithProgress(dbEvents, counts, time.Now())
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
 	}
 
 	return c.JSON(http.StatusOK, EventsListResponse{Events: events})
@@ -434,13 +440,14 @@ func (s *Server) GetUserEvents(c echo.Context) error {
 		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
 	}
 
-	events := make([]*types.BailEvent, len(dbEvents))
-	for i, dbEvent := range dbEvents {
-		typeEvent, err := dbEventToTypesEvent(dbEvent)
-		if err != nil {
-			return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
-		}
-		events[i] = typeEvent
+	counts, err := s.eventAttemptCounts(ctx, dbEvents)
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "database_error", err.Error())
+	}
+
+	events, err := eventsWithProgress(dbEvents, counts, time.Now())
+	if err != nil {
+		return respondError(c, http.StatusInternalServerError, "conversion_error", fmt.Sprintf("Failed to convert event: %v", err))
 	}
 
 	return c.JSON(http.StatusOK, EventsListResponse{Events: events})

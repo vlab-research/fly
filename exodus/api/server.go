@@ -22,6 +22,9 @@ type DBInterface interface {
 	GetLatestEventsByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*db.BailEvent, error)
 	GetLatestEventSummariesByBailIDs(ctx context.Context, bailIDs []uuid.UUID) (map[uuid.UUID]*db.BailEventSummary, error)
 	GetEventsByUser(ctx context.Context, userID uuid.UUID, limit int) ([]*db.BailEvent, error)
+	GetEventByID(ctx context.Context, id uuid.UUID) (*db.BailEvent, error)
+	GetAttemptCounts(ctx context.Context, runIDs []uuid.UUID) (map[uuid.UUID]db.AttemptCounts, error)
+	GetAttempts(ctx context.Context, runID uuid.UUID, filter db.AttemptFilter, limit, offset int) ([]db.Attempt, error)
 	GetMessagingCredentials(ctx context.Context, pageids []string) (map[string]platform.Credential, error)
 	Query(ctx context.Context, sql string, args ...interface{}) ([]map[string]interface{}, error)
 	Close()
@@ -70,6 +73,7 @@ func (s *Server) registerRoutes() {
 	userGroup.PUT("/bails/:id", s.UpdateBail)
 	userGroup.DELETE("/bails/:id", s.DeleteBail)
 	userGroup.GET("/bails/:id/events", s.GetBailEvents)
+	userGroup.GET("/bails/:id/events/:eventId/attempts", s.GetRunAttempts)
 	userGroup.GET("/bail-events", s.GetUserEvents)
 }
 

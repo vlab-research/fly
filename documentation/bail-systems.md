@@ -57,7 +57,7 @@ A **Preview** button performs a dry-run query showing how many users currently m
 
 ### Event History
 
-Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, and error details if any.
+Each bail has an event history view (`/bails/:bailId/events`) showing a table of past executions with timestamp, event type (execution or error), users matched, users bailed, and error details if any. A run that has not finished shows as `running` or `interrupted` with how many of its targets were sent to (see "Run status and counts").
 
 ---
 
@@ -846,6 +846,7 @@ All bail endpoints are scoped under `/users/:userId/bails`. The `/api/v1` prefix
 | Delete | DELETE | `/users/:userId/bails/:id` | BailSystems.js | handlers.go:DeleteBail |
 | Bail Events | GET | `/users/:userId/bails/:id/events` | BailEvents.js | handlers.go:GetBailEvents |
 | User Events | GET | `/users/:userId/bail-events` | - | handlers.go:GetUserEvents |
+| Run Attempts | GET | `/users/:userId/bails/:id/events/:eventId/attempts` | BailEventDetail.js | runs.go:GetRunAttempts |
 | Preview | POST | `/users/:userId/bails/preview` | BailForm.js | handlers.go:PreviewBail |
 
 ### List Bails
@@ -868,9 +869,11 @@ Authorization: Bearer {token}
 > ORDER BY bail_id, timestamp DESC
 > ```
 >
-> This projection is fully covered by the existing `idx_bail_events_bail` index,
+> The scan over each bail's history is covered by the existing `idx_bail_events_bail` index,
 > avoiding the heavy JSON audit columns (`definition_snapshot`, `error`,
-> `execution_results`) and primary-table lookups. The first batched fix (commit
+> `execution_results`). Only the one latest row per bail is then looked up in the
+> primary index, for `users_targeted` and `finished_at`, and the runs among them are
+> counted with one grouped query over `bail_attempts` (see "Run status and counts"). The first batched fix (commit
 > `8276e15`) reduced the number of rows touched; this second layer reduces the
 > amount of data read per row, which is what caused the timeout to return for
 > users with very large accumulated event history.
@@ -897,7 +900,13 @@ Authorization: Bearer {token}
         "event_type": "execution|error",
         "timestamp": "ISO-8601",
         "users_matched": 0,
-        "users_bailed": 0
+        "users_bailed": 0,
+        "users_targeted": 0,
+        "finished_at": "ISO-8601|null",
+        "status": "finished|running|interrupted|null",
+        "users_sent": 0,
+        "users_failed": 0,
+        "users_not_reached": 0
       }
     }
   ]
@@ -1023,10 +1032,15 @@ Returns full event history for a specific bail, most recent first.
       "timestamp": "ISO-8601",
       "users_matched": 0,
       "users_bailed": 0,
+      "users_targeted": 0,
+      "finished_at": "ISO-8601|null",
+      "status": "finished|running|interrupted|null",
+      "users_sent": 0,
+      "users_failed": 0,
+      "users_not_reached": 0,
       "definition_snapshot": {},
       "error": null,
       "execution_results": {
-        "user_ids": ["uid1", "uid2"],
         "skipped": [{"userid": "uid3", "pageid": "page_gone", "reason": "credential_not_found"}]
       }
     }
@@ -1035,7 +1049,63 @@ Returns full event history for a specific bail, most recent first.
 ```
 
 `skipped` is present only when a `user_list` bail named accounts that did not resolve at
-execution time; the entries that did are in `user_ids`.
+execution time. Runs before migration 49 also carry `user_ids`, the ids bailed; who later
+runs sent to is read from the attempts endpoint below.
+
+#### Run status and counts
+
+Nothing stores a run's status; the exodus API works it out on every read from the event
+row, one grouped aggregate of the run's `bail_attempts`, and the current time
+(`types.RunProgress`):
+
+| `finished_at` | later of last `attempted_at` and `timestamp` | `status` |
+|---|---|---|
+| set | — | `finished` |
+| null | within 2 minutes | `running` |
+| null | older than 2 minutes | `interrupted` |
+
+`users_sent` and `users_failed` count attempt rows without and with an error, and
+`users_not_reached` is `users_targeted` minus all attempt rows, so people the
+`EXODUS_MAX_BAIL_USERS` cap left out never show as not reached. `users_bailed` is returned
+equal to `users_sent`. Runs before migration 49 (null `users_targeted`) are `finished`, with
+`users_sent` = `users_bailed`, `users_failed` = 0 and `users_not_reached` =
+`users_matched` − `users_bailed`. An error event has all five fields null.
+
+The 2 minutes is safe because the executor saves attempts at least every 10 seconds while a
+run goes; only a single send hanging for longer makes a live run read as interrupted.
+
+### Get Run Attempts
+
+```
+GET /users/:userId/bails/:id/events/:eventId/attempts?status=sent|failed&limit=100&offset=0
+Authorization: Bearer {token}
+```
+
+One page of the conversations a run tried to send to, ordered by `attempted_at`, then
+`userid`, `pageid`. `status` omitted returns both outcomes.
+
+Query parameters:
+- `status`: `sent` (no error) or `failed`; omit for both
+- `limit`: integer 1–1000, default 100
+- `offset`: integer ≥ 0, default 0
+
+**Response** (200 OK):
+```json
+{
+  "attempts": [
+    {"userid": "uid1", "pageid": "page1", "attempted_at": "ISO-8601", "error": null},
+    {"userid": "uid2", "pageid": "page1", "attempted_at": "ISO-8601", "error": "botserver returned non-200 status: 500"}
+  ]
+}
+```
+
+For a run before migration 49 the rows are its `execution_results.user_ids`, as sent rows
+with null `pageid` and `attempted_at`, paged the same way; its `failed` list is empty. An
+error event has no attempts.
+
+**Errors**: 400 (`invalid_user_id`, `invalid_bail_id`, `invalid_event_id`, `invalid_status`,
+`invalid_limit`, `invalid_offset`), 404 (`bail_not_found` when the bail is not the user's,
+`event_not_found` when the event is not that bail's), 500.
 
 ### Get User Events
 
@@ -1183,11 +1253,17 @@ an entry is dropped when the definition is decoded.
   "event_type": "execution|error",
   "timestamp": "ISO-8601",
   "users_matched": 0,
-  "users_bailed": 0
+  "users_bailed": 0,
+  "users_targeted": 0,
+  "finished_at": "ISO-8601|null",
+  "status": "finished|running|interrupted|null",
+  "users_sent": 0,
+  "users_failed": 0,
+  "users_not_reached": 0
 }
 ```
 
-The full `BailEvent` (including `definition_snapshot`, `error`, and `execution_results`) is still returned by `GET /users/:userId/bails/:id`, `POST /users/:userId/bails`, and `PUT /users/:userId/bails/:id`.
+The run fields are described under "Run status and counts". The full `BailEvent` (including `definition_snapshot`, `error`, and `execution_results`) is still returned by `GET /users/:userId/bails/:id`, `POST /users/:userId/bails`, and `PUT /users/:userId/bails/:id`.
 
 ### Error Handling
 
