@@ -95,8 +95,8 @@ func (s *Sender) SendBailout(ctx context.Context, target UserTarget, destination
 	event := buildBailoutEvent(target, destinationForm, metadata)
 
 	if s.dryRun {
-		log.Printf("[DRY RUN] Would bail user=%s account_id=%s platform=%s to form=%s with metadata=%v",
-			target.UserID, target.PageID, target.Platform, destinationForm, metadata)
+		log.Printf("[DRY RUN] Would bail user=%s account_id=%s platform=%s to form=%s with %d metadata keys",
+			target.UserID, target.PageID, target.Platform, destinationForm, len(metadata))
 		return nil
 	}
 
