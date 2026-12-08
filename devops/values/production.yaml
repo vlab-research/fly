@@ -81,7 +81,7 @@ versionBotserver: &vbotserver v0.0.12
 # v0.0.7: Kafka producer linger 1000ms -> 5ms.
 # v0.0.8: /turn and /360dialog partner webhooks on the fly-providers host
 #   (VIR-124). REQUIRES the provider-webhook secret.
-versionHermes: &vhermes v0.0.9
+versionHermes: &vhermes v0.0.10
 # ############################################################################
 # MUST be >= v0.0.221 -- this file no longer sets CHATBASE_BACKEND.
 #
