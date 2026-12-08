@@ -352,11 +352,18 @@ since whoever was moved no longer matches.
 A run stops early, leaving `finished_at` null, when:
 
 - **the context is cancelled.** `main.go` cancels it on SIGTERM or SIGINT. Sending stops and
-  buffered attempts are saved on a fresh 10-second context.
-- **attempts cannot be saved.** A failed save is retried once; if that fails too, sending
-  stops, since a send with no record is what this table exists to prevent, and an error
-  event is recorded.
+  buffered attempts are saved on a fresh 5-second context, tried once.
+- **attempts cannot be saved.** A failed save is retried once (not at all once the context
+  is cancelled); if it still fails, sending stops, since a send with no record is what this
+  table exists to prevent, and an error event is recorded.
 - **the bail panics.** Buffered attempts are saved, then the error event is recorded.
+
+Error events are written on their own context, so they are recorded during shutdown too.
+Shutdown work is bounded by a save in progress, one final save and the error event, each at
+most 5 s, which fits the default 30 s `terminationGracePeriodSeconds`.
+
+A run whose every target was attempted and every attempt saved is finished, even if an
+earlier save failed along the way or the context was cancelled after the last send.
 
 ## Sender
 

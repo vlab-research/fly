@@ -783,7 +783,7 @@ The error event is only *attempted*: `recordError` composes its JSON by interpol
 
 **Partial success**: If some user sends fail, `users_bailed` will be less than `users_matched` in the recorded event, and each failure is an attempt row with its error. This still counts as an execution event (not an error event).
 
-**Interrupted runs**: SIGTERM (the job's `activeDeadlineSeconds`, an eviction), a panic, or attempts that cannot be saved (a failed save is retried once, then sending stops and an error event is recorded) end a run without `finished_at`. Attempts are saved every 50 rows and at least every 10 seconds, and once more on the way out, so the record shows who was sent to. The run row still counts as the bail's last execution: an `absolute` bail does not run again, and the rest of its list is left for a person to decide on.
+**Interrupted runs**: SIGTERM (the job's `activeDeadlineSeconds`, an eviction), a panic, or attempts that cannot be saved (a failed save is retried once, or not at all once the run is cancelled; then sending stops and an error event is recorded) end a run without `finished_at`. Attempts are saved every 50 rows and at least every 10 seconds, and once more on the way out, so the record shows who was sent to. The run row still counts as the bail's last execution: an `absolute` bail does not run again, and the rest of its list is left for a person to decide on.
 
 ### Rate Limiting
 

@@ -36,6 +36,9 @@ type mockBailStore struct {
 	// recordAttemptsFailures is how many RecordAttempts calls fail before
 	// they start succeeding; -1 fails every call.
 	recordAttemptsFailures int
+	// recordAttemptsHook, when set, decides each RecordAttempts call instead:
+	// call counts from 1, and a non-nil error fails the call.
+	recordAttemptsHook func(ctx context.Context, call int) error
 
 	// RecordAttempts can be called from the batcher's ticker goroutine.
 	mu sync.Mutex
@@ -64,6 +67,9 @@ func (m *mockBailStore) GetLastSuccessfulExecution(ctx context.Context, bailID u
 func (m *mockBailStore) RecordEvent(ctx context.Context, event *db.BailEvent) error {
 	if m.recordEventError != nil {
 		return m.recordEventError
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -94,11 +100,18 @@ func (m *mockBailStore) RecordAttempts(ctx context.Context, runID uuid.UUID, att
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.recordAttemptCalls++
-	if m.recordAttemptsFailures < 0 || m.recordAttemptCalls <= m.recordAttemptsFailures {
+	call := m.recordAttemptCalls
+	m.mu.Unlock()
+	if m.recordAttemptsHook != nil {
+		if err := m.recordAttemptsHook(ctx, call); err != nil {
+			return err
+		}
+	} else if m.recordAttemptsFailures < 0 || call <= m.recordAttemptsFailures {
 		return errors.New("database unavailable")
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.runByID(runID) == nil {
 		return fmt.Errorf("no run %s", runID)
 	}
@@ -134,6 +147,12 @@ func (m *mockBailStore) runByID(id uuid.UUID) *db.BailEvent {
 		}
 	}
 	return nil
+}
+
+func (m *mockBailStore) attemptCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.recordAttemptCalls
 }
 
 func (m *mockBailStore) savedAttempts() []db.Attempt {
@@ -867,7 +886,7 @@ func TestRecordError_MessageWithQuotesIsValidJSON(t *testing.T) {
 	bail := &db.Bail{ID: uuid.New(), UserID: uuid.New(), Name: "quoted"}
 	msg := `timing check failed: invalid datetime "2026-06-01T09:00:00Z": must be in YYYY-MM-DDTHH:MM:SS format`
 
-	if err := exec.recordError(context.Background(), bail, errors.New(msg)); err != nil {
+	if err := exec.recordError(bail, errors.New(msg)); err != nil {
 		t.Fatalf("recordError() error = %v", err)
 	}
 	if len(store.recordedEvents) != 1 {
@@ -1584,5 +1603,141 @@ func TestCapTargets(t *testing.T) {
 		if got := len(capTargets(in, tt.limit)); got != tt.want {
 			t.Errorf("capTargets(limit=%d) kept %d, want %d", tt.limit, got, tt.want)
 		}
+	}
+}
+
+// Once the run is cancelled, a failed save is not retried, so shutdown fits
+// within the pod's grace period: here a save that hangs until its timeout is
+// tried once by the final flush, and the error event is still recorded.
+func TestExecutor_Run_CancelledRunSavesWithoutRetry(t *testing.T) {
+	bail := createTestBail(uuid.New(), "hung_db", "immediate", nil, nil, nil)
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(ctx context.Context, call int) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snd := &mockBailSender{afterSend: func(i int) {
+		if i == 1 {
+			cancel()
+		}
+	}}
+
+	exec := New(store, q, snd, 100)
+	exec.saveTimeout = 50 * time.Millisecond
+	start := time.Now()
+	if err := exec.Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 1 {
+		t.Errorf("Expected one save try after cancellation, got %d", calls)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Expected shutdown within a few save timeouts, took %v", elapsed)
+	}
+	if len(store.recordedEvents) != 2 || store.recordedEvents[1].EventType != "error" {
+		t.Fatalf("Expected the run row and an error event recorded on a fresh context, got %+v", store.recordedEvents)
+	}
+	if store.recordedEvents[0].FinishedAt != nil {
+		t.Error("Expected the run to be left unfinished")
+	}
+}
+
+// A save that fails while the run is being cancelled is not retried; the final
+// flush gets the one remaining try.
+func TestExecutor_Run_SaveFailingDuringCancellationIsNotRetried(t *testing.T) {
+	bail := createTestBail(uuid.New(), "cancel_mid_save", "immediate", nil, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(_ context.Context, call int) error {
+			cancel()
+			return errors.New("database unavailable")
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(5)}
+	snd := &mockBailSender{}
+
+	exec := New(store, q, snd, 100)
+	exec.batchRows = 1
+	if err := exec.Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 2 {
+		t.Errorf("Expected 2 save calls (the batch once, the final flush once), got %d", calls)
+	}
+	if len(snd.sentBailouts) != 1 {
+		t.Errorf("Expected sending to stop after the first send, got %d", len(snd.sentBailouts))
+	}
+}
+
+// Interval saves that fail after the last send do not stop a run whose final
+// save succeeds: every target was attempted and every attempt saved, so the
+// run finishes and no error event is recorded.
+func TestExecutor_Run_FinishesWhenFinalSaveRecoversFromIntervalFailure(t *testing.T) {
+	bail := createTestBail(uuid.New(), "recovered", "immediate", nil, nil, nil)
+	store := &mockBailStore{
+		bails: []*db.Bail{bail},
+		recordAttemptsHook: func(_ context.Context, call int) error {
+			if call <= 2 {
+				return errors.New("database unavailable")
+			}
+			return nil
+		},
+	}
+	q := &mockQueryExecutor{results: messengerRows(1)}
+	snd := &mockBailSender{afterSend: func(int) {
+		deadline := time.Now().Add(2 * time.Second)
+		for store.attemptCalls() < 2 && time.Now().Before(deadline) {
+			time.Sleep(2 * time.Millisecond)
+		}
+	}}
+
+	exec := New(store, q, snd, 100)
+	exec.batchInterval = 5 * time.Millisecond
+	if err := exec.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if calls := store.attemptCalls(); calls != 3 {
+		t.Fatalf("setup: expected the interval save to fail twice and the final save to succeed, got %d calls", calls)
+	}
+	if len(store.recordedEvents) != 1 {
+		t.Fatalf("Expected only the run row, got %+v", store.recordedEvents)
+	}
+	if run := store.recordedEvents[0]; run.FinishedAt == nil || run.UsersBailed != 1 {
+		t.Errorf("Expected a finished run with 1 bailed, got finished=%v bailed=%d", run.FinishedAt, run.UsersBailed)
+	}
+}
+
+// The panic's error event is recorded even when the run's context is already
+// cancelled.
+func TestExecutor_Run_PanicAfterCancelStillRecordsError(t *testing.T) {
+	bail := createTestBail(uuid.New(), "panic_on_shutdown", "immediate", nil, nil, nil)
+	store := &mockBailStore{bails: []*db.Bail{bail}}
+	q := &mockQueryExecutor{results: messengerRows(3)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	snd := &mockBailSender{afterSend: func(int) {
+		cancel()
+		panic("boom")
+	}}
+
+	if err := New(store, q, snd, 100).Run(ctx); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if attempts := store.savedAttempts(); len(attempts) != 1 {
+		t.Errorf("Expected the attempt made before the panic to be saved, got %d", len(attempts))
+	}
+	if len(store.recordedEvents) != 2 || store.recordedEvents[1].EventType != "error" {
+		t.Fatalf("Expected the run row then an error event, got %+v", store.recordedEvents)
 	}
 }
