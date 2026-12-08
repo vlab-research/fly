@@ -128,6 +128,7 @@ type UserTarget struct {
 The sender uses a "fail fast and loud" approach:
 
 - Errors are logged immediately when they occur
+- Each POST times out after 10 s (hermes normally answers `/synthetic` in milliseconds); a timed-out send is a failed attempt and sending continues
 - `SendBailouts` continues processing remaining users even if individual sends fail
 - Every send, successful or not, is reported to `onAttempt` (`Attempt{UserID, PageID, AttemptedAt, Err}`) as soon as it returns; dry runs report successes
 - Returns an error only when it stopped early: context cancelled (checked between sends) or `onAttempt` returned an error
