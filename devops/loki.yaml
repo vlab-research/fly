@@ -15,6 +15,10 @@ loki:
     compactor:
       retention_enabled: true
       retention_delete_delay: 2h
+      # A delete request (/loki/api/admin/delete) waits this long before the
+      # compactor applies it, so a wrong one can still be cancelled. The 24h
+      # default would make a test followed by the real delete take two days.
+      delete_request_cancel_period: 10m
     limits_config:
       retention_period: 1440h
 

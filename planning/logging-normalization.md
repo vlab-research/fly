@@ -4,7 +4,7 @@
 steps which keep participant personal data out of Loki come first. Tracked in
 Linear as **VIR-149** (which absorbed VIR-129). Decisions are in
 [§7](#7-decisions-2026-12-01). Retention (60 days) is live. Rollout (§5):
-A1–A4 and B **deployed** 2026-12-08 (replybot v0.0.233: vstag rev 154, vprod rev 724); C (guard) merged, its exodus and linksniffer fixes not yet deployed; P and D not started.
+A1–A4, B, C and D **deployed** 2026-12-08/09. P **done** 2026-12-09: Loki holds nothing from vprod, vstag or the payment topic before 2026-12-08 20:34 UTC.
 
 **Goals, in order:**
 
@@ -481,7 +481,15 @@ details in `replybot/README.md` § Logging. Differences from the plan above:
 |---|---|---|
 | P | After A–C are live in vprod, call the last deploy date **D**. Delete, for each affected stream, everything before D: `container` `replybot`, `message-worker`, `dinersclub`, `hermes` in `vprod` and `vstag`, and `{job="kafka",topic="vlab-prod-payment"}`. Use Loki's delete API (the compactor's delete requests; Loki here is 2.4.2, so confirm it is enabled and supported on a small time range first). If it is not available, shorten `retention_period` in `devops/loki.yaml` for one compaction cycle and set it back to 60 days. Without either, the data ages out at **D + 60 days**. **Never delete data needed as incident evidence without its owner's sign-off** | the same streams return nothing before D. S9 over the oldest remaining day returns nothing |
 
-**Decided 2026-12-08: age out, no deletion.** D is **2026-12-08 20:34 UTC** (vprod helm revision 725, the last A–C deploy). Nothing is deleted from Loki; the 60-day retention removes everything written before D by about **2027-02-06**. Verify then: the affected streams return nothing before D, and `devops/loki-privacy-check.sh` over the oldest remaining day is clean. The monitoring Loki is **2.5.0**, not 2.4.2, and its delete-request API is `/loki/api/admin/delete`, should a targeted deletion ever be needed.
+**Done 2026-12-09: exported, then deleted.** D is **2026-12-08 20:34 UTC** (vprod helm revision 725, the last A–C deploy). On 2026-12-08 the owner first chose to let the data age out; on 2026-12-09 they chose to delete it once a full copy was kept. In order:
+
+1. Every Loki stream from 2026-12-01 00:00 to 2026-12-08 21:00 UTC was exported unredacted to private storage outside the cluster's GCP project, with each hour's line count checked against Loki and a SHA-256 per file. Where it is and how it was checked is in the incident record, not in this repo. Loki PVC snapshots are also kept.
+2. `delete_request_cancel_period` was set to 10m in `devops/loki.yaml` (loki helm revision 6), so a delete request applies at the next compaction after 10 minutes instead of 24 hours.
+3. Test: `{namespace="vstag",container="dashboard"}` for 2026-12-01 01:00–02:00. That hour went from 360 lines to 0; the hours either side kept 360, and vstag `exodus` in the same hour kept 960.
+4. Delete requests through `POST /loki/api/admin/delete` (Loki 2.5.0 takes the selector as `match[]`, start and end in Unix seconds), start 2026-09-01, end D: `{namespace="vprod"}`, `{namespace="vstag"}`, `{job="kafka",topic="vlab-prod-payment"}`. Wider than the four containers above, because a scan of a pre-D hour found participant data in other containers' logs as well. Processed by 14:15 UTC; queries reflect a delete about 5 minutes later, when the queriers re-read the index. Chunk files are removed 2h after marking (`retention_delete_delay`).
+5. Verified 14:22 UTC: all three selectors return 0 lines on 2026-10-11, on 2026-12-04 and in the hour before D. From D to D+1h, Loki's per-minute counts equal the export's exactly. `{namespace="ingress-nginx"}` on 2026-12-04 still holds 174,703 lines (not in scope).
+
+The deletion does not change what services log from now on. One non-Fly job still writes participant identifiers and is tracked separately.
 
 ### Volume and searchability
 
