@@ -68,7 +68,7 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.86 -> v0.0.87: 360dialog connect form, partner webhook tokens,
 #   media_handle.provider (VIR-124). REQUIRES MIGRATION 38 and the
 #   provider-webhook secret.
-versionDashboard: &vdashboard v0.0.93
+versionDashboard: &vdashboard v0.0.94
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity
