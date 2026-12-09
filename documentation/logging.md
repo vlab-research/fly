@@ -13,6 +13,11 @@ keys: `ts` (RFC 3339 UTC), `level` (`debug`, `info`, `warn`, `error`),
 `user_id`, `account_id`, `platform`, `event_ts`, `command_id`, `error_code`,
 `err`. A stack trace is one string field.
 
+Promtail turns `level` into a Loki label for `vprod` and `vstag`
+(`devops/loki.yaml`), so `{namespace="vprod",level="error"}` selects every
+error in Fly without scanning. Every other field is parsed at query time with
+`| json`: ids are unbounded and would multiply Loki's streams.
+
 ## Never log
 
 Log identifiers, kinds, counts and error codes. Never a value a participant

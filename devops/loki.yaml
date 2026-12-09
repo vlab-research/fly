@@ -22,6 +22,19 @@ loki:
 promtail:
   config:
     snippets:
+      # `level` is the only label taken from the line (documentation/logging.md):
+      # it has four values, so streams grow at most 4x. Lines that are not JSON
+      # pass through without it.
+      pipelineStages:
+        - cri: {}
+        - match:
+            selector: '{namespace=~"vprod|vstag"}'
+            stages:
+              - json:
+                  expressions:
+                    level: level
+              - labels:
+                  level:
       extraScrapeConfigs: |
         - job_name: kafka
           kafka:
