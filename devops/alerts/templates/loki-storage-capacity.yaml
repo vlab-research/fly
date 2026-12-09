@@ -1,0 +1,52 @@
+{{- if .Values.lokiStorage.enabled }}
+{{- $ls := .Values.lokiStorage }}
+{{- $runbook := .Values.runbookUrl }}
+# Loki is the only store of workload logs, and a full volume stops ingestion
+# without any error a human would see: logs are simply lost from then on.
+# Retention (devops/loki.yaml) bounds the volume, so this fires only when the
+# daily volume grows past what the retention window was sized for.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: loki-storage-capacity
+  labels:
+    release: prometheus
+    app.kubernetes.io/name: vlab-alerts
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  groups:
+    - name: loki-storage-capacity
+      interval: 1m
+      rules:
+        - alert: LokiPVCSpaceLow
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="monitoring", persistentvolumeclaim="storage-loki-0"}
+              / kubelet_volume_stats_capacity_bytes{namespace="monitoring", persistentvolumeclaim="storage-loki-0"} * 100
+              < {{ $ls.warnPercentFree }}
+          for: 30m
+          labels:
+            severity: warning
+            component: logging
+          annotations:
+            summary: "Loki volume has < {{ $ls.warnPercentFree }}% free"
+            description: >-
+              Log volume is outgrowing the retention window. Shorten
+              retention_period or grow the volume in devops/loki.yaml before
+              it fills; a full volume silently stops log ingestion.
+            runbook_url: "{{ $runbook }}#lokipvcspacelow"
+        - alert: LokiPVCSpaceCritical
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="monitoring", persistentvolumeclaim="storage-loki-0"}
+              / kubelet_volume_stats_capacity_bytes{namespace="monitoring", persistentvolumeclaim="storage-loki-0"} * 100
+              < {{ $ls.critPercentFree }}
+          for: 10m
+          labels:
+            severity: critical
+            component: logging
+          annotations:
+            summary: "Loki volume has < {{ $ls.critPercentFree }}% free"
+            description: >-
+              Loki will stop ingesting logs when the volume fills. Act now:
+              shorten retention_period in devops/loki.yaml or grow the volume.
+            runbook_url: "{{ $runbook }}#lokipvcspacecritical"
+{{- end }}

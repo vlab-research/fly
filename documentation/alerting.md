@@ -1256,3 +1256,28 @@ than guessing — guessing would mean the fallback survey and the failure above.
 4. **v1 thresholds, no measured background.** No study used the encoded format
    when this shipped. If it fires steadily at a low number on WhatsApp only, that
    is probably the hand-edit floor — recalibrate rather than chase it.
+
+## 14. Loki storage capacity — runbooks
+
+Rules: `devops/alerts/templates/loki-storage-capacity.yaml`. Both watch the one
+Loki volume, `storage-loki-0` in `monitoring` (50Gi).
+
+Loki is the only store of workload logs, and a full volume stops ingestion with
+no error anyone sees. Unlike MinIO, Loki can be recovered by cutting retention:
+the compactor deletes everything older than `retention_period`
+(`devops/loki.yaml`, 60 days).
+
+### LokiPVCSpaceLow
+### LokiPVCSpaceCritical
+`LokiPVCSpaceLow` (< 20% free, 30m, **warning**) and `LokiPVCSpaceCritical`
+(< 10% free, 10m, **critical**).
+
+1. Find what grew. In Grafana, `sum by (container) (bytes_over_time({namespace=~"vprod|vstag"}[1h]))`
+   shows the heaviest writers. Fly services write about one line per unit of work
+   (`documentation/logging.md`); a container far above its usual volume is the
+   cause, and the fix is in its log calls.
+2. Buy room **in the repo**: lower `loki.config.limits_config.retention_period`
+   in `devops/loki.yaml`, or raise `loki.persistence.size`, then apply with the
+   `helm upgrade loki …` in `devops/LOGGING.md`. The compactor applies a shorter
+   retention within one compaction cycle plus `retention_delete_delay` (2h).
+3. Set retention back once the source is fixed.
