@@ -21,30 +21,57 @@ const {
 // from (userid, timestamp, question_ref). Neither the ORDER BY tuple nor the
 // WHERE tuple changes, and `ad_id` collides with no cursor key.
 
+// A study spans many survey versions and no index can merge them into one
+// time-ordered stream, so a page sorts every candidate key. The plain
+// `timestamp >= $3` bound is what keeps that cheap: CockroachDB turns it into
+// a range on responses_surveyid_timestamp_userid_question_ref_idx (migration
+// 39) for each version, so a page reads only the keys after the cursor. It
+// cannot use the tuple comparison for that. Full rows are fetched for the page
+// alone. Incremental readers such as vlab's inference connector resume near
+// the end, so their pages stay small.
 async function _all(email, surveyName, timestamp, userid, ref, pageSize, pool) {
-  const query = `SELECT parent_surveyid,
-  parent_shortcode,
-  surveyid,
-  surveys.shortcode,
-  flowid,
-  responses.userid,
-  question_ref,
-  question_idx,
-  question_text,
-  response,
-  timestamp::string,
-  responses.metadata,
-  responses.metadata->>'ad_id' AS ad_id,
-  pageid,
-  translated_response
-  FROM responses
-  LEFT JOIN surveys ON responses.surveyid = surveys.id
-  LEFT JOIN users ON surveys.userid = users.id
-  WHERE users.email = $1
-  AND surveys.survey_name = $2
-  AND (timestamp, responses.userid, question_ref) > ($3, $4, $5)
-  ORDER BY (timestamp, responses.userid, question_ref)
-  LIMIT $6`;
+  const query = `
+    WITH survey_versions AS (
+      SELECT s.id
+      FROM surveys s
+      JOIN users u ON s.userid = u.id
+      WHERE u.email = $1
+      AND s.survey_name = $2
+    ),
+    page_keys AS (
+      SELECT r.userid, r.timestamp, r.question_ref, r.pageid
+      FROM survey_versions v
+      JOIN responses r ON r.surveyid = v.id
+      WHERE r.timestamp >= $3
+      AND (r.timestamp, r.userid, r.question_ref) > ($3, $4, $5)
+      ORDER BY r.timestamp, r.userid, r.question_ref
+      LIMIT $6
+    )
+    SELECT r.parent_surveyid,
+      r.parent_shortcode,
+      r.surveyid,
+      s.shortcode,
+      r.flowid,
+      r.userid,
+      r.question_ref,
+      r.question_idx,
+      r.question_text,
+      r.response,
+      r.timestamp::string,
+      r.metadata,
+      r.metadata->>'ad_id' AS ad_id,
+      r.pageid,
+      r.translated_response
+    FROM page_keys k
+    JOIN responses r
+      ON r.userid = k.userid
+      AND r.timestamp = k.timestamp
+      AND r.question_ref = k.question_ref
+      AND r.pageid = k.pageid
+    LEFT JOIN surveys s ON s.id = r.surveyid
+    ORDER BY r.timestamp, r.userid, r.question_ref
+    LIMIT $6
+  `;
 
   const { rows } = await pool.query(query, [
     email,
