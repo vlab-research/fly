@@ -728,6 +728,7 @@ see it. **The scope is enforced per tool instead** (`TOOL_SCOPES` in
 | Tool | Scope required |
 |---|---|
 | `list_surveys` | `surveys:read` |
+| `get_survey_form` | `surveys:read` |
 | `create_typeform_form` | `surveys:write` |
 | `create_survey` | `surveys:write` |
 | `create_survey_version` | `surveys:write` |
@@ -797,6 +798,18 @@ number per row and the current version broken out as `current`. `off_time` and
 `timeouts` come along, so this is also how you read settings before merging them.
 Call it first: `create_survey_version` needs an exact `survey_name`, and
 `update_survey_settings` needs a version `id`.
+
+**`get_survey_form({survey_name, shortcode?} | {id})`** — the stored content of
+one survey version: the `form` and `messages` columns, parsed from JSON, plus
+`version`, `version_count`, `is_latest` and `off_time`. There is **no REST
+equivalent**: `GET /surveys` (§4) deliberately leaves both columns out. Given a
+`survey_name` it reads the newest version of that form (pass `shortcode` when the
+study has more than one); given an `id` from `list_surveys` it reads exactly that
+version, which is the one to look at for a participant who started before the
+latest version was published. Passing both is refused. It returns Fly's snapshot,
+not the live Typeform form, so Typeform edits not yet published with
+`create_survey_version` are not in it. The form is the whole Typeform document,
+so the result can run to hundreds of kilobytes.
 
 **`create_typeform_form({title, fields, hidden?, thankyou_screens?, workspace_id?})`**
 — authors a form in the researcher's own Typeform account and returns a

@@ -28,6 +28,7 @@ const { log } = require('../../lib/log');
 const TOOL_SCOPES = {
   // surveys
   list_surveys: 'surveys:read',
+  get_survey_form: 'surveys:read',
   create_typeform_form: 'surveys:write',
   create_survey: 'surveys:write',
   create_survey_version: 'surveys:write',
@@ -97,6 +98,8 @@ const {
   summariseSurveys,
   surveyNameExists,
   resolvePreviousVersion,
+  resolveFormVersion,
+  shapeSurveyForm,
   buildVersionRequest,
   validateFormSpec,
   buildTypeformCreatePayload,
@@ -219,6 +222,18 @@ const TOOL_HANDLERS = {
     }
 
     return toolResult(summary);
+  },
+
+  async get_survey_form(args, { email }) {
+    const rows = await service.listSurveys({ email });
+
+    const resolved = resolveFormVersion(rows, args);
+    if (!resolved.ok) return toolError(resolved.error);
+
+    const stored = await service.getSurveyForm({ email, id: resolved.row.id });
+    if (!stored) return toolError(`Survey version "${resolved.row.id}" no longer exists.`);
+
+    return toolResult(shapeSurveyForm(resolved.row, rows, stored));
   },
 
   async create_typeform_form(args, { email }) {

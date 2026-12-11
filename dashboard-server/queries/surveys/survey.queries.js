@@ -44,6 +44,16 @@ async function retrieve({ email }) {
   return rows;
 }
 
+// The owner check is in the statement, so another researcher's id yields nothing.
+async function retrieveForm({ id, email }) {
+  const RETRIEVE_FORM = `SELECT s.form, s.messages
+                         FROM surveys s
+                         JOIN users ON s.userid = users.id
+                         WHERE s.id = $1::UUID AND users.email = $2`;
+  const { rows } = await this.query(RETRIEVE_FORM, [id, email]);
+  return rows[0];
+}
+
 /*
  * Ownership is enforced in the statement rather than in a middleware, so there
  * is no window between the check and the write. The SELECT yields no row when
@@ -71,6 +81,7 @@ module.exports = {
   queries: pool => ({
     create: create.bind(pool),
     retrieve: retrieve.bind(pool),
+    retrieveForm: retrieveForm.bind(pool),
     update: update.bind(pool),
   }),
 };
