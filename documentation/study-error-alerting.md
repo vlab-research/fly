@@ -735,22 +735,13 @@ noise.
 
 ### Verification
 
-Port-forward Grafana and check the dashboard loads:
+Check the dashboard loads. Grafana's API takes a service-account token, not
+the admin password (basic auth is disabled); see `devops/grafana/README.md`
+("API access").
 
 ```bash
-# Unique port to avoid conflict
-kubectl port-forward -n monitoring svc/prometheus-grafana 3001:80 & PF_PID=$!
-sleep 2
-
-# Get admin password
-GRAFANA_PW=$(kubectl get secret -n monitoring prometheus-grafana -o jsonpath="{.data.admin-password}" | base64 --decode)
-
-# Check dashboard exists
-curl -u "admin:$GRAFANA_PW" http://localhost:3001/api/dashboards/uid/study-health | jq -r '.dashboard.title'
-
-# Cleanup
-kill $PF_PID 2>/dev/null
-exit 0
+source devops/grafana/.env-api
+curl -s -H "Authorization: Bearer $GRAFANA_TOKEN" https://grafana.vlab.digital/api/dashboards/uid/study-health | jq -r '.dashboard.title'
 ```
 
 Expected output: `"Study Health"`.
@@ -793,12 +784,8 @@ kill $PF_PID 2>/dev/null
 exit 0
 
 # 5. Verify dashboard loaded in Grafana
-kubectl port-forward -n monitoring svc/prometheus-grafana 3002:80 & PF_PID=$!
-sleep 2
-GRAFANA_PW=$(kubectl get secret -n monitoring prometheus-grafana -o jsonpath="{.data.admin-password}" | base64 --decode)
-curl -u "admin:$GRAFANA_PW" http://localhost:3002/api/dashboards/uid/study-health | jq -r '.dashboard.title'
-kill $PF_PID 2>/dev/null
-exit 0
+source devops/grafana/.env-api   # service-account token; see devops/grafana/README.md
+curl -s -H "Authorization: Bearer $GRAFANA_TOKEN" https://grafana.vlab.digital/api/dashboards/uid/study-health | jq -r '.dashboard.title'
 ```
 
 ### Post-Deploy

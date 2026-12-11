@@ -169,19 +169,12 @@ Prometheus.
 
 ## How to Access Dashboards
 
-Dashboards are accessible **only via port-forward** (no ingress):
+Open **https://grafana.vlab.digital** and sign in with Google (allowlisted
+accounts only; there is no username/password login). Search: "Kafka".
 
-```bash
-# Port-forward Grafana
-kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
-
-# Get admin password
-kubectl -n monitoring get secret prometheus-grafana -o jsonpath='{.data.admin-password}' | base64 -d
-
-# Open browser: http://localhost:3000
-# Login: admin / <password>
-# Search: "Kafka"
-```
+The API calls below use a service-account token, because basic auth is
+disabled. See `devops/grafana/README.md` ("API access") for how to get one;
+the examples assume `source devops/grafana/.env-api` has set `GRAFANA_TOKEN`.
 
 ## How to Add a New Dashboard
 
@@ -253,11 +246,7 @@ The sidecar picks up the new ConfigMap within seconds (no Grafana restart needed
 ### Step 4: Verify
 
 ```bash
-# Port-forward Grafana (if not already)
-kubectl -n monitoring port-forward svc/prometheus-grafana 3000:80
-
-# Check via API
-curl -u admin:<password> 'http://localhost:3000/api/search?query=My%20Dashboard'
+curl -H "Authorization: Bearer $GRAFANA_TOKEN" 'https://grafana.vlab.digital/api/search?query=My%20Dashboard'
 ```
 
 ## How the Sidecar Works
@@ -301,13 +290,13 @@ kubectl -n monitoring get configmap my-dashboard -o yaml | grep -A 2 labels
 kubectl -n monitoring logs deployment/prometheus-grafana -c grafana-sc-dashboard
 
 # Check Grafana API
-curl -u admin:<password> 'http://localhost:3000/api/search?query='
+curl -H "Authorization: Bearer $GRAFANA_TOKEN" 'https://grafana.vlab.digital/api/search?query='
 ```
 
 ### Dashboard shows "Datasource not found"
 
 - Verify `"datasource": "Prometheus"` (exact name, case-sensitive)
-- Check datasource exists: `curl -u admin:<password> 'http://localhost:3000/api/datasources'`
+- Check datasource exists: `curl -H "Authorization: Bearer $GRAFANA_TOKEN" 'https://grafana.vlab.digital/api/datasources'` (needs an Admin-role token)
 
 ### Panels show "No data"
 
