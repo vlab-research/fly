@@ -77,11 +77,7 @@ const fb = () => new Promise((resolve, reject) => {
         const { access_token } = res;
         return getPages(access_token).then(result => ({ result, access_token }));
       })
-      .then(res => {
-        getPages(res.access_token, res.result.paging.cursors.after).then(f => console.log('hello: ', f));
-
-        resolve(res)
-      })
+      .then(resolve)
       .catch(err => reject(err));
   }, cnf);
 });
@@ -183,8 +179,6 @@ const FacebookPages = () => {
       fb()
         .then((res) => {
           setPages(res.result.data);
-
-          console.log(res.result.paging.cursors.after)
           // TODO: build UI to page though pages.
 
         })
