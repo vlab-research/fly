@@ -132,6 +132,41 @@ describe('Survey queries', () => {
     });
   });
 
+  describe('.retrieveForm()', () => {
+    const surveyFor = userid => ({
+      created: new Date(),
+      formid: 'f1',
+      form: '{"fields": [{"ref": "q1"}]}',
+      messages: '{"label.buttonHint.default": "go"}',
+      shortcode: 'main',
+      userid,
+      title: 'Form',
+      metadata: '{}',
+      survey_name: 'Study',
+      translation_conf: '{}'
+    });
+
+    it('returns the stored form and messages text for the owner', async () => {
+      const owner = await User.create({ email: 'owner@vlab.com' });
+      const created = await Survey.create(surveyFor(owner.id));
+
+      const stored = await Survey.retrieveForm({ id: created.id, email: 'owner@vlab.com' });
+
+      stored.form.should.equal('{"fields": [{"ref": "q1"}]}');
+      stored.messages.should.equal('{"label.buttonHint.default": "go"}');
+    });
+
+    it('returns nothing for a survey belonging to someone else', async () => {
+      const owner = await User.create({ email: 'owner@vlab.com' });
+      await User.create({ email: 'intruder@vlab.com' });
+      const created = await Survey.create(surveyFor(owner.id));
+
+      const stored = await Survey.retrieveForm({ id: created.id, email: 'intruder@vlab.com' });
+
+      expect(stored).to.not.exist;
+    });
+  });
+
   describe('.update()', () => {
 
     it('should insert new settings if it does not exist', async () => {

@@ -336,6 +336,51 @@ const SURVEY_TOOLS = [
   },
 
   {
+    name: 'get_survey_form',
+    description: [
+      'Return the form content Fly stored for one survey version: the full form JSON',
+      '(fields, logic, hidden fields, the Description YAML of every rich question) and',
+      'the bot messages, exactly as participants who started that version are served.',
+      '',
+      IDENTIFIER_NOTE,
+      '',
+      'Address it in one of two ways. Pass `survey_name` (plus `shortcode` when the',
+      'study has more than one form) to get the latest version of that form. Pass `id`,',
+      'a version id from list_surveys, to get one specific, possibly older, version:',
+      'that is the one to read when debugging a participant who started before the',
+      'latest version was published.',
+      '',
+      'This is Fly\'s stored snapshot, not the live Typeform form. Edits made in',
+      'Typeform since the version was created are not in it.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The UUID `id` of one survey version, from list_surveys. Do not combine ' +
+            'with survey_name or shortcode.',
+        },
+        survey_name: {
+          type: 'string',
+          minLength: 1,
+          description: 'Exact survey_name of the study. Returns its latest version.',
+        },
+        shortcode: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Which form inside the study. Required only when the study contains more ' +
+            'than one form.',
+        },
+      },
+    },
+  },
+
+  {
     name: 'create_typeform_form',
     description: [
       'Author a new Typeform form from a field spec and return its formid. This is the',
@@ -2175,6 +2220,104 @@ const findById = (rows, surveyid) => rows.find(r => r.id === surveyid) || null;
 const surveyNameExists = (rows, survey_name) => rows.some(r => r.survey_name === survey_name);
 
 /*
+ * Which version get_survey_form reads: an explicit version id, or the newest
+ * row of one form. Resolved against the caller's own list, so a version that
+ * is not theirs is "not found" before any query takes the id.
+ */
+function resolveFormVersion(rows, { id, survey_name, shortcode }) {
+  if (id && (survey_name || shortcode)) {
+    return {
+      ok: false,
+      error:
+        'Pass either `id` or `survey_name` (with an optional `shortcode`), not both: ' +
+        'an id already names exactly one version.',
+    };
+  }
+
+  if (id) {
+    const row = findById(rows, id);
+    if (!row) {
+      return {
+        ok: false,
+        error:
+          `No survey version with id "${id}" belongs to you. Use an \`id\` from ` +
+          'list_surveys, or pass survey_name to get the latest version.',
+      };
+    }
+    return { ok: true, row };
+  }
+
+  if (!survey_name) {
+    return {
+      ok: false,
+      error: 'Pass `survey_name` (and `shortcode` if needed) or a version `id`.',
+    };
+  }
+
+  const inStudy = rows.filter(r => r.survey_name === survey_name);
+  if (!inStudy.length) {
+    const known = distinct(rows.map(r => r.survey_name));
+    return {
+      ok: false,
+      error:
+        `No survey named "${survey_name}". ` +
+        (known.length
+          ? `Your surveys are: ${known.map(n => `"${n}"`).join(', ')}.`
+          : 'You have no surveys yet.'),
+    };
+  }
+
+  const codes = distinct(inStudy.map(r => r.shortcode));
+
+  if (shortcode && !codes.includes(shortcode)) {
+    return {
+      ok: false,
+      error:
+        `Survey "${survey_name}" has no form with shortcode "${shortcode}". ` +
+        `Its forms are: ${codes.map(c => `"${c}"`).join(', ')}.`,
+    };
+  }
+
+  if (!shortcode && codes.length > 1) {
+    return {
+      ok: false,
+      error:
+        `Survey "${survey_name}" contains ${codes.length} forms ` +
+        `(${codes.map(c => `"${c}"`).join(', ')}). Pass \`shortcode\` to say which one.`,
+    };
+  }
+
+  const pool = shortcode ? inStudy.filter(r => r.shortcode === shortcode) : inStudy;
+  return { ok: true, row: pool.slice().sort(byCreatedDesc)[0] };
+}
+
+// `form` and `messages` are stored as the JSON text Typeform returned.
+const parseStoredJson = text => (text === null || text === undefined ? null : JSON.parse(text));
+
+function shapeSurveyForm(row, allRows, stored) {
+  const versions = allRows
+    .filter(r => r.survey_name === row.survey_name && r.shortcode === row.shortcode)
+    .sort(byCreatedDesc);
+  const total = versions.length;
+  const index = versions.findIndex(r => r.id === row.id);
+
+  return {
+    id: row.id,
+    survey_name: row.survey_name,
+    shortcode: row.shortcode,
+    title: row.title,
+    formid: row.formid,
+    created: row.created,
+    version: total - index,
+    version_count: total,
+    is_latest: index === 0,
+    off_time: row.off_time || null,
+    form: parseStoredJson(stored.form),
+    messages: parseStoredJson(stored.messages),
+  };
+}
+
+/*
  * Which row is create_survey_version revising? Ambiguity here is the one place
  * an agent can quietly do damage — writing a new shortcode creates an orphan
  * form that no participant link points at — so an ambiguous call is refused
@@ -2540,6 +2683,8 @@ module.exports = {
   findById,
   surveyNameExists,
   resolvePreviousVersion,
+  resolveFormVersion,
+  shapeSurveyForm,
   buildVersionRequest,
   mergeSettings,
 
