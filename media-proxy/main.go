@@ -6,32 +6,31 @@
 package main
 
 import (
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
-	"go.uber.org/zap"
-
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/fly/media-proxy/internal/media"
 )
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		panic(err)
+	if err := logging.Init("media-proxy", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("media-proxy cannot start", logging.Err(err))
 	}
-	defer logger.Sync()
 
 	cfg, err := LoadConfigFromEnv()
 	if err != nil {
-		logger.Fatal("configuration error", zap.Error(err))
+		logging.Fatal("configuration error", logging.Err(err))
 	}
 
 	store, err := media.NewS3Store(cfg.S3)
 	if err != nil {
-		logger.Fatal("could not reach object storage", zap.Error(err))
+		logging.Fatal("could not reach object storage", logging.Err(err))
 	}
 
-	handler := media.NewHandler(store, cfg.Prefix, logger)
+	handler := media.NewHandler(store, cfg.Prefix, nil)
 
 	// Deliberately NOT http.ServeMux. ServeMux cleans and redirects paths
 	// before a handler sees them, which would mean a traversal attempt got a
@@ -60,12 +59,12 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	logger.Info("media-proxy listening",
-		zap.String("port", cfg.Port),
-		zap.String("bucket", cfg.S3.Bucket),
-		zap.String("prefix", cfg.Prefix))
+	slog.Info("media-proxy listening",
+		slog.String("port", cfg.Port),
+		slog.String("bucket", cfg.S3.Bucket),
+		slog.String("prefix", cfg.Prefix))
 
 	if err := srv.ListenAndServe(); err != nil {
-		logger.Fatal("server stopped", zap.Error(err))
+		logging.Fatal("server stopped", logging.Err(err))
 	}
 }

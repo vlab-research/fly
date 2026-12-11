@@ -3,6 +3,7 @@ const { Credential } = require('../../queries');
 const { TypeformUtil } = require('../../utils');
 const { isUniqueViolation } = require('../../utils/db');
 const { listForms } = require('./typeform.service');
+const { log } = require('../../lib/log');
 
 // The authorization code arrives in the POST body, never the URL: morgan logs
 // URLs, and the code is a single-use bearer for the token exchange.
@@ -17,7 +18,7 @@ exports.authorize = async (req, res) => {
   try {
     const r = await TypeformUtil.TypeformToken(code);
     if (!r || !r.access_token) {
-      console.error('typeform authorize: token exchange returned no access_token');
+      log.error('typeform authorize: token exchange returned no access_token');
       return res.status(502).json({
         error: { message: 'Typeform did not accept the authorization code.', code: 'typeform_refused' },
       });
@@ -40,7 +41,7 @@ exports.authorize = async (req, res) => {
 
     return res.status(replaced ? 200 : 201).json({ ok: true });
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'typeform request failed');
     return res.status(500).json({
       error: { message: 'Could not complete Typeform authorization.', code: 'internal' },
     });
@@ -60,7 +61,7 @@ exports.getForm = async (req, res) => {
 
     return res.status(200).json(result.forms);
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'typeform request failed');
     return res.status(500).json({
       error: { message: 'Could not list Typeform forms.', code: 'internal' },
     });

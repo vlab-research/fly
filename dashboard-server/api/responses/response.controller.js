@@ -4,9 +4,10 @@ const { Readable } = require('stream');
 const { Response } = require('../../queries');
 const { ResponseUtil, KafkaUtil } = require('../../utils');
 const { getResponses } = require('./response.service');
+const { log } = require('../../lib/log');
 
 function handle(err, res) {
-  console.error(err);
+  log.error({ err: err }, 'responses request failed');
   res.status(500).end();
 }
 
@@ -27,7 +28,7 @@ exports.getAll = async (req, res) => {
     const responses = await getResponses({ email, survey_name: survey, after, pageSize });
     res.status(200).send(responses);
   } catch (err) {
-    console.error(err);
+    log.error({ err: err }, 'responses request failed');
     res.status(500).json({ error: { message: err } });
   }
 };

@@ -16,6 +16,7 @@ require (
 	github.com/prometheus/client_golang v1.17.0
 	github.com/stretchr/testify v1.8.2
 	github.com/tidwall/gjson v1.14.0
+	github.com/vlab-research/fly/logging v0.1.0
 	github.com/vlab-research/go-reloadly v0.0.23
 	github.com/vlab-research/spine v0.1.0
 )

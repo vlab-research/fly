@@ -16,7 +16,7 @@ from .exporter import (
     export_full_messages,
 )
 from .db import query, execute
-from .log import log
+from .log import log, install as install_logging
 
 load_dotenv()
 
@@ -97,7 +97,7 @@ def claim_job(cnf, max_retries, stuck_timeout_minutes):
 
     if job['retry_count'] > max_retries:
         mark_failed(cnf, job['id'], f"export did not finish in {max_retries} attempts")
-        log.error(f"export {job['id']} exceeded max retries ({max_retries}), marked Failed")
+        log.error("export exceeded max retries, marked Failed", extra={"export_id": job['id'], "max_retries": max_retries})
         return None
 
     return job
@@ -125,7 +125,7 @@ def heartbeating(cnf, export_id, interval):
             try:
                 heartbeat(cnf, export_id)
             except Exception as e:
-                log.warning(f"export {export_id} heartbeat failed: {e}")
+                log.warning("export heartbeat failed", extra={"export_id": export_id, "err": e})
 
     t = threading.Thread(target=beat, daemon=True, name=f"heartbeat-{export_id}")
     t.start()
@@ -170,7 +170,7 @@ def process_job(cnf, job):
     source = job['source']
     options_dict = job['options'] or {}
 
-    log.info(f"processing {source} export for study {survey} (id={export_id})")
+    log.info("processing export", extra={"export_id": export_id, "source": source, "survey": survey})
 
     if source == 'chat_log':
         opts = ChatLogExportOptions(**options_dict)
@@ -193,10 +193,10 @@ def run_job(cnf, job, max_retries, worker="", heartbeat_seconds=HEARTBEAT_SECOND
         with heartbeating(cnf, job['id'], heartbeat_seconds):
             process_job(cnf, job)
     except NON_RETRYABLE_ERRORS as e:
-        log.error(f"{worker}export {job['id']} failed, not retrying: {e}")
+        log.error("export failed, not retrying", extra={"export_id": job['id'], "worker": worker.strip()}, exc_info=True)
         mark_failed(cnf, job['id'], e)
     except BaseException as e:
-        log.error(f"{worker}export {job['id']} failed (attempt {job['retry_count']}): {e}")
+        log.error("export failed", extra={"export_id": job['id'], "worker": worker.strip(), "attempt": job['retry_count']}, exc_info=True)
         if job['retry_count'] < max_retries:
             reset_for_retry(cnf, job['id'])
         else:
@@ -243,18 +243,18 @@ def handle_sigterm(cnf, shutdown, exit=os._exit):
     STUCK_TIMEOUT_MINUTES.
     """
     jobs = shutdown.begin()
-    log.info(f"SIGTERM: releasing {len(jobs)} running export(s) and exiting")
+    log.info("SIGTERM: releasing running exports and exiting", extra={"running": len(jobs)})
     for export_id in jobs:
         try:
             release_job(cnf, export_id)
         except Exception as e:
-            log.error(f"could not release export {export_id}, it will be reset as stuck: {e}")
+            log.error("could not release export, it will be reset as stuck", extra={"export_id": export_id}, exc_info=True)
     exit(0)
 
 
 def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, poll_interval,
                 shutdown):
-    log.info(f"worker {thread_id} started")
+    log.info("worker started", extra={"worker": thread_id})
     while not shutdown.requested.is_set():
         try:
             job = shutdown.claim(
@@ -268,7 +268,7 @@ def worker_loop(thread_id, database_url, max_retries, stuck_timeout_minutes, pol
             finally:
                 shutdown.done(thread_id)
         except BaseException as e:
-            log.error(f"worker {thread_id} unexpected error: {e}")
+            log.error("worker unexpected error", extra={"worker": thread_id}, exc_info=True)
             shutdown.requested.wait(poll_interval)
 
 
@@ -285,8 +285,9 @@ def check_timing(stuck_timeout_minutes, heartbeat_seconds):
 
 
 def app():
+    install_logging()
     check_timing(STUCK_TIMEOUT_MINUTES, HEARTBEAT_SECONDS)
-    log.info(f"starting {WORKER_THREADS} export worker threads (poll={POLL_INTERVAL_SECONDS}s, max_retries={MAX_EXPORT_RETRIES})")
+    log.info("starting export worker threads", extra={"threads": WORKER_THREADS, "poll_seconds": POLL_INTERVAL_SECONDS, "max_retries": MAX_EXPORT_RETRIES})
     shutdown = Shutdown()
     # The handler runs on this, the main thread, between its sleeps.
     signal.signal(signal.SIGTERM, lambda *_: handle_sigterm(DATABASE_URL, shutdown))
@@ -307,7 +308,7 @@ def app():
     while True:
         for i, t in enumerate(threads):
             if not t.is_alive():
-                log.warning(f"worker {i} died unexpectedly, restarting")
+                log.warning("worker died unexpectedly, restarting", extra={"worker": i})
                 threads[i] = start_worker(i)
         time.sleep(30)
 

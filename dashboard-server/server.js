@@ -7,7 +7,7 @@ const auth = require('./middleware/auth');
 const { API_VERSION } = require('./config').SERVER;
 const { MCP_BODY_LIMIT_BYTES } = require('./api/mcp/mcp.core');
 const app = express();
-const morgan = require('morgan');
+const { accessLog } = require('./middleware/access-log');
 
 // The MCP endpoint carries file bytes inside its JSON (upload_media's
 // content_base64), so it gets a parser sized to the media upload cap, mounted
@@ -16,7 +16,7 @@ const morgan = require('morgan');
 const mcpBodyparser = express.json({ limit: MCP_BODY_LIMIT_BYTES });
 
 app
-  .use(morgan('tiny'))
+  .use(accessLog())
   .use(cors({ exposedHeaders: ['Content-Disposition'] }))
   .use(`/api/v${API_VERSION}/mcp`, mcpBodyparser)
   .use(bodyparser)

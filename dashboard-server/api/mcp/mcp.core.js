@@ -1575,13 +1575,21 @@ const BAIL_TOOLS = [
   {
     name: 'list_bail_events',
     description: [
-      'The audit trail: every run of your bails, newest first, with how many',
-      'participants matched and how many were actually moved.',
+      'The audit trail: every run of your bails, newest first, with who was',
+      'targeted and what happened to each.',
       '',
       'With `bail_id`, one bail\'s history; without it, all of them. An `error` event',
-      'carries the failure. users_matched greater than users_bailed means the bot',
-      'refused some moves — check get_survey_health for the destination form. The',
-      `moved participant ids are sampled at ${BAIL_EVENT_USER_SAMPLE} per event.`,
+      'carries the failure. users_matched is who the bail selected; users_targeted',
+      'is who it set out to send to (a cap can make it smaller). Of those,',
+      'users_sent were sent, users_failed errored (see `failed` for the reasons),',
+      'and users_not_reached were never attempted. `status` is finished, running',
+      'or interrupted; an interrupted run stopped partway and a run-once list bail',
+      'is not rerun automatically, so the rest must be handled by hand. A sent',
+      'participant can still have been refused by the bot: check',
+      'get_survey_health for the destination form. Older runs are finished with',
+      'users_failed null (failures were not recorded). Participant ids are',
+      `sampled at ${BAIL_EVENT_USER_SAMPLE} per event; \`attempts_error\` is set if`,
+      'that sample could not be fetched.',
     ].join('\n'),
     inputSchema: {
       type: 'object',
@@ -1710,6 +1718,17 @@ function buildBailRequest(args) {
   return errors.length ? { ok: false, errors } : { ok: true, request };
 }
 
+// Run-progress fields exist only on an Exodus that records attempts.
+const orNull = value => (value === undefined ? null : value);
+
+const shapeRunProgress = event => ({
+  status: orNull(event.status),
+  finished_at: orNull(event.finished_at),
+  users_sent: orNull(event.users_sent),
+  users_failed: orNull(event.users_failed),
+  users_not_reached: orNull(event.users_not_reached),
+});
+
 const shapeLastEvent = event =>
   (event
     ? {
@@ -1717,12 +1736,13 @@ const shapeLastEvent = event =>
       timestamp: event.timestamp,
       users_matched: event.users_matched,
       users_bailed: event.users_bailed,
+      ...shapeRunProgress(event),
       error: event.error || null,
     }
     : null);
 
 // The list view: everything except the condition tree, which get_bail returns.
-function shapeBailSummary({ bail, last_event: lastEvent }) {
+function shapeBailSummary({ bail, last_event: lastEvent, last_run: lastRun }) {
   const definition = bail.definition || {};
 
   return {
@@ -1736,6 +1756,8 @@ function shapeBailSummary({ bail, last_event: lastEvent }) {
     created_at: bail.created_at,
     updated_at: bail.updated_at,
     last_event: shapeLastEvent(lastEvent),
+    // An exodus without last_run only has last_event.
+    last_run: shapeLastEvent(lastRun === undefined ? lastEvent : lastRun),
   };
 }
 
@@ -1746,9 +1768,31 @@ const shapeBail = row => ({ ...shapeBailSummary(row), definition: row.bail.defin
  * is dropped: it is the largest field by far, and get_bail answers "what does
  * this bail say" better than a copy inside every event does.
  */
-function shapeBailEvent(event) {
+const attemptRows = reply => {
+  if (Array.isArray(reply)) return reply;
+  return reply && Array.isArray(reply.attempts) ? reply.attempts : [];
+};
+
+// Exodus serves the per-person results of every event that has a status from
+// its attempts endpoint, including old runs, whose user_ids come back as sent
+// rows. An event without a status is from an exodus that predates the endpoint
+// and keeps its ids in execution_results.
+const hasAttempts = event => !!event && !!event.status;
+
+/*
+ * `attempts` is `{ sent, failed }`, each an attempts-endpoint reply, present
+ * only when they were fetched, or `{ error }` when the lookup failed; the
+ * event's own ids and counts are used then.
+ */
+function shapeBailEvent(event, attempts) {
   const results = event.execution_results || {};
-  const ids = Array.isArray(results.user_ids) ? results.user_ids : [];
+  let ids = Array.isArray(results.user_ids) ? results.user_ids : [];
+  let idCount = typeof event.users_sent === 'number' ? event.users_sent : ids.length;
+  const failed = attemptRows(attempts && attempts.failed).slice(0, BAIL_EVENT_USER_SAMPLE);
+
+  if (attempts && attempts.sent !== undefined) {
+    ids = attemptRows(attempts.sent).map(row => row.userid);
+  }
 
   return {
     id: event.id,
@@ -1758,20 +1802,28 @@ function shapeBailEvent(event) {
     timestamp: event.timestamp,
     users_matched: event.users_matched,
     users_bailed: event.users_bailed,
+    ...shapeRunProgress(event),
     error: event.error || null,
     bailed_user_ids: ids.slice(0, BAIL_EVENT_USER_SAMPLE),
-    bailed_user_id_count: ids.length,
+    bailed_user_id_count: idCount,
+    attempts_error: orNull(attempts && attempts.error),
+    failed: failed.map(row => ({
+      userid: row.userid,
+      pageid: orNull(row.pageid),
+      error: orNull(row.error),
+    })),
   };
 }
 
-function shapeBailEvents(events, limit) {
+// `attemptsById` maps an event id to its fetched `{ sent, failed }`.
+function shapeBailEvents(events, limit, attemptsById = {}) {
   const rows = Array.isArray(events) ? events : [];
   const page = rows.slice(0, limit);
 
   return {
     count: page.length,
     truncated: rows.length > page.length,
-    items: page.map(shapeBailEvent),
+    items: page.map(event => shapeBailEvent(event, attemptsById[event.id])),
   };
 }
 
@@ -2538,6 +2590,7 @@ module.exports = {
   shapeBailSummary,
   shapeBailEvent,
   shapeBailEvents,
+  hasAttempts,
   shapeBailPreview,
 
   // accounts

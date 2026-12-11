@@ -6,6 +6,7 @@ const {
   parseSubscribeResponse,
   parsePhoneNumberIds,
 } = require('./whatsapp.core');
+const { log, providerErrFields } = require('../../lib/log');
 
 /**
  * Factory that creates handler functions with injected IO dependencies.
@@ -36,7 +37,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
       // 3. Parse Facebook response (pure)
       const parsed = parseExchangeResponse(fbResponseBody);
       if (!parsed.ok) {
-        console.error('Facebook OAuth error:', parsed.error);
+        log.error(providerErrFields(parsed.error), 'facebook oauth exchange failed');
         return res.status(400).json({ error: parsed.error });
       }
 
@@ -46,7 +47,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
       const subscribeBody = await subscribeClient(waba_id, parsed.accessToken);
       const subscribed = parseSubscribeResponse(subscribeBody);
       if (!subscribed.ok) {
-        console.error('WABA subscribe error:', subscribed.error);
+        log.error(providerErrFields(subscribed.error), 'waba subscribe failed');
         return res.status(502).json({ error: subscribed.error });
       }
 
@@ -56,7 +57,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
         phone_number_id,
       });
     } catch (e) {
-      console.error(e);
+      log.error({ err: e }, 'whatsapp request failed');
       return res.status(500).json({ error: e.message || 'Internal server error' });
     }
   }
@@ -70,7 +71,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
       if (!result.ok) return res.status(404).json({ error: result.error, known: result.known });
       return res.status(200).json({ numbers: result.numbers });
     } catch (e) {
-      console.error(e);
+      log.error({ err: e }, 'whatsapp request failed');
       return res.status(500).json({ error: e.message || 'Internal server error' });
     }
   }
@@ -91,7 +92,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
       const status = registration_error ? 502 : 200;
       return res.status(status).json({ registration, registration_error, number });
     } catch (e) {
-      console.error(e);
+      log.error({ err: e }, 'whatsapp request failed');
       return res.status(500).json({ error: e.message || 'Internal server error' });
     }
   }
@@ -102,7 +103,7 @@ function makeHandlers({ facebookClient, subscribeClient, numberHealth, registerN
       if (!result.ok) return res.status(result.status).json({ error: result.error, account: result.account });
       return res.status(result.status).json(result.account);
     } catch (e) {
-      console.error('360dialog connect error:', e && e.message);
+      log.error({ err: e }, '360dialog connect failed');
       return res.status(500).json({ error: 'Internal server error' });
     }
   }

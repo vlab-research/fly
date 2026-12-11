@@ -42,15 +42,21 @@ func main() {
         {UserID: "user789", PageID: "page101"},
     }
 
-    // Send bailouts
-    count, err := s.SendBailouts(ctx, users, "exit-form", map[string]interface{}{
-        "reason": "timeout",
-    })
+    // Send bailouts; onAttempt sees every send, failed ones with Err set.
+    // Returning an error from it stops sending.
+    bailed := 0
+    err := s.SendBailouts(ctx, users, map[string]interface{}{"reason": "timeout"},
+        func(a sender.Attempt) error {
+            if a.Err == nil {
+                bailed++
+            }
+            return nil
+        })
 
     if err != nil {
-        log.Printf("Completed with errors: %v", err)
+        log.Printf("Stopped early: %v", err)
     }
-    log.Printf("Successfully bailed %d users", count)
+    log.Printf("Successfully bailed %d users", bailed)
 }
 ```
 
@@ -61,7 +67,7 @@ func main() {
 s := sender.New("http://gbv-botserver/synthetic", 1*time.Second, true)
 
 // This will log what would be sent without making HTTP requests
-count, err := s.SendBailouts(ctx, users, "test-form", nil)
+err := s.SendBailouts(ctx, users, nil, onAttempt)
 ```
 
 ### Single Bailout
@@ -122,9 +128,10 @@ type UserTarget struct {
 The sender uses a "fail fast and loud" approach:
 
 - Errors are logged immediately when they occur
+- Each POST times out after 10 s (hermes normally answers `/synthetic` in milliseconds); a timed-out send is a failed attempt and sending continues
 - `SendBailouts` continues processing remaining users even if individual sends fail
-- Returns both success count and the last error encountered
-- Context cancellation is checked between each send
+- Every send, successful or not, is reported to `onAttempt` (`Attempt{UserID, PageID, AttemptedAt, Err}`) as soon as it returns; dry runs report successes
+- Returns an error only when it stopped early: context cancelled (checked between sends) or `onAttempt` returned an error
 
 ## Testing
 
@@ -154,10 +161,10 @@ This package is designed to work with:
 
 ## Logging
 
-The sender logs:
-- Successful bailouts: `Successfully bailed user=X page=Y to form=Z`
-- Failed bailouts: `Failed to bail user=X page=Y: error details`
-- Dry run events: `[DRY RUN] Would bail user=X page=Y to form=Z with metadata=...`
+The sender writes JSON lines (see the Logging section of `../README.md`), each carrying `user_id`, `account_id` and `platform`:
+- Successful bailouts: `bailout sent` (info), with `form`
+- Failed bailouts: `bailout failed` (warn), with `err`
+- Dry run: `bailout dry run` (info), with `form` and `metadata_keys`
 
 ## Performance Considerations
 

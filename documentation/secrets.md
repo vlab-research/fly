@@ -204,9 +204,23 @@ Grants: `devops/migrations/43-investigator-read-only.sql`, and
 `devops/migrations/prod/18-investigator-read-only.sql` for vlab and tarot.
 
 Each user can touch only the tables its code uses:
-`devops/migrations/41-service-db-grants.sql` lists them. A service that starts
-using a new table fails with SQLSTATE `42501`; add the grant there and re-run
-the migration.
+`devops/migrations/41-service-db-grants.sql` lists them, and later migrations
+add to them (47 and 48: the foreign key grants below). A service that starts using a new table
+fails with SQLSTATE `42501`; grant it in a new migration. An applied migration
+is never re-run; only its comments may be edited.
+
+CockroachDB enforces foreign keys as the user doing the write:
+
+| Write | Needs | Example |
+|---|---|---|
+| Insert or update a child row | `SELECT` on the parent | exodus writing `bails` reads `users` |
+| Delete a parent row (child is `NO ACTION`) | `SELECT` on the child | dashboard deleting `credentials` reads `campaigns` |
+| Delete a parent row (child is `ON DELETE SET NULL` / `CASCADE`) | `UPDATE` / `DELETE` on the child | exodus deleting `bails` updates `bail_events` |
+
+These checks never appear as statements of their own in
+`system.statement_statistics`, so an audit of executed queries misses them. A
+`DELETE ... WHERE false` probe catches a missing `NO ACTION` check, but not a
+missing cascade privilege: CockroachDB builds the cascade only when rows match.
 
 The passwords live in one gitignored file per environment,
 `devops/cockroach/.env-<env>` (`username=password`, hex from

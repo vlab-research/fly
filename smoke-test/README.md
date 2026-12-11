@@ -382,7 +382,8 @@ and on the dinersclub side:
 kubectl logs -n vprod deployment/gbv-dinersclub | grep -i dingconnect
 ```
 
-A `PIN DRIFT` or `DELIVERED … but expected …` line there is the loud half of the
+A `"error_tag":"PIN_DRIFT"` or `"msg":"dingconnect delivered value outside expected"`
+line there is the loud half of the
 amount contract; the counters are
 `dinersclub_dingconnect_pin_drift_total` and
 `dinersclub_dingconnect_delivered_out_of_window_total`.

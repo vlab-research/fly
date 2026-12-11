@@ -8,7 +8,6 @@ import (
 
 	"github.com/vlab-research/botparty"
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 type mockHandoffSender struct {
@@ -65,7 +64,6 @@ func TestWorker_ProcessCommand_Handoff_Success(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: mockSender},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	cmd := types.HandoffCommand{
@@ -115,7 +113,6 @@ func TestWorker_ProcessCommand_Handoff_NoClient(t *testing.T) {
 		map[types.PlatformType]MessageSender{},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	cmd := types.HandoffCommand{
@@ -157,7 +154,6 @@ func TestWorker_ProcessCommand_Handoff_RetriableError(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: mockSender},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	cmd := types.HandoffCommand{
@@ -203,7 +199,6 @@ func TestWorker_ProcessCommand_Handoff_NonRetriableError(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: mockSender},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	cmd := types.HandoffCommand{
@@ -258,7 +253,6 @@ func TestWorker_ProcessCommand_LegacyPassThreadControl(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: mockSender},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	legacyJSON := json.RawMessage(`{
@@ -298,7 +292,6 @@ func TestWorker_ProcessCommand_LegacyNative_ReturnsError(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: &mockHandoffSender{}},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	legacyJSON := json.RawMessage(`{
@@ -334,7 +327,6 @@ func TestWorker_ProcessCommand_LegacyDefault_SendsMessage(t *testing.T) {
 		map[types.PlatformType]MessageSender{types.PlatformMessenger: mockSender},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	legacyJSON := json.RawMessage(`{
@@ -364,7 +356,6 @@ func TestWorker_ProcessCommand_UnknownCommandType(t *testing.T) {
 		map[types.PlatformType]MessageSender{},
 		mockProducer,
 		mockBot.URL(),
-		zap.NewNop(),
 	)
 
 	cmdJSON := json.RawMessage(`{"type": "unknown_command", "command_id": "cmd_x"}`)

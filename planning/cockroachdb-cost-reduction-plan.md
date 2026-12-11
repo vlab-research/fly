@@ -302,6 +302,14 @@ Then:
       precondition for aggressive cold storage.
 
 ### Tier 3 — cold storage for dormant users
+
+> **Superseded by [`conversation-retention-and-erasure.md`](./conversation-retention-and-erasure.md).**
+> That plan keeps this tier's archival mechanics but reframes it: cold storage
+> is encrypted with keys production cannot use (blast-radius reduction
+> post-2026-12-04 incident), a returning dormant user gets a **fresh start**
+> instead of a read-through fallback, and the job also serves GDPR erasure —
+> including the un-actioned Meta deletion requests. Design decisions live there.
+
 - [ ] Periodic archival job: for users inactive > N months, write full history to one
       per-user object in GCS/MinIO (`messages/userid=X.ndjson.gz`), then `DELETE` from CRDB.
 - [ ] `Chatbase.get()` falls back to the archive blob on a cache-miss for a cold user

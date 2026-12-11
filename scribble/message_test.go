@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
-	"log"
-	"os"
+	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/vlab-research/fly/logging"
 )
 
 func TestMessageWriterWritesGoodData(t *testing.T) {
@@ -144,8 +145,9 @@ func TestMessageWriterArchivesEvenWithoutIdentity(t *testing.T) {
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	buf := new(bytes.Buffer)
-	log.SetOutput(buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(logging.New(buf, "scribble", slog.LevelInfo))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
 
@@ -169,8 +171,17 @@ func TestMessageMarshalLogsTagOnceWhenAccountMissing(t *testing.T) {
 
 	out := buf.String()
 	assert.Equal(t, 1, strings.Count(out, MessagesAccountMissingTag), out)
-	assert.Contains(t, out, "ERROR "+MessagesAccountMissingTag)
-	assert.Contains(t, out, "chat-events[3]@42", "the line must locate the event")
+	var line map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &line), out)
+	assert.Equal(t, "error", line["level"])
+	assert.Equal(t, "scribble", line["service"])
+	assert.NotEmpty(t, line["ts"])
+	assert.NotEmpty(t, line["msg"])
+	assert.Equal(t, MessagesAccountMissingTag, line["tag"])
+	assert.Equal(t, "chat-events", line["topic"], "the line must locate the event")
+	assert.Equal(t, float64(3), line["partition"])
+	assert.Equal(t, float64(42), line["offset"])
+	assert.Equal(t, "whatsapp", line["platform"])
 	assert.NotContains(t, out, "15551234567", "the user id is a phone number on WhatsApp and must not be logged")
 }
 
@@ -187,11 +198,4 @@ func TestMessageMarshalIsSilentWhenAccountPresent(t *testing.T) {
 
 	assert.Equal(t, "ACCT_B", w.(*Message).AccountID)
 	assert.Empty(t, buf.String())
-}
-
-func TestAccountMissingLine(t *testing.T) {
-	line := accountMissingLine(kafka.TopicPartition{Partition: 0, Offset: 7}, "")
-	assert.True(t, strings.HasPrefix(line, "ERROR MESSAGES_ACCOUNT_MISSING: "), line)
-	assert.Contains(t, line, "account_id=''")
-	assert.Contains(t, line, `platform=""`)
 }

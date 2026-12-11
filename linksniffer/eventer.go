@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 )
 
@@ -48,9 +47,7 @@ func (e *Eventer) Send(user, accountID, platform, url string) error {
 
 	code := resp.StatusCode
 	if code != 200 {
-		err := fmt.Errorf("Non 200 response from Botserver: %v", code)
-		log.Print(err)
-		return err
+		return fmt.Errorf("Non 200 response from Botserver: %v", code)
 	}
 
 	return nil

@@ -2,6 +2,7 @@ const { Credential } = require('../../queries');
 const { syncAccountMedia } = require('../media/media.deps');
 const { isUniqueViolation } = require('../../utils/db');
 const { mergeSecrets, validateCredentialWrite, withoutSecrets } = require('./credentials.core');
+const { log } = require('../../lib/log');
 
 // Secret material crosses this API exactly once, on the write that stores it:
 // every response — including create and update — goes through withoutSecrets,
@@ -31,7 +32,7 @@ exports.createCredential = async function (req, res) {
     syncAccountMedia({ entity, key, details });
     return res.status(201).json(withoutSecrets(cred));
   } catch (e) {
-    console.error(e);
+    log.error({ err: e }, 'credentials request failed');
     if (isUniqueViolation(e)) return duplicate(res);
     return internal(res);
   }
@@ -56,7 +57,7 @@ exports.updateCredential = async function (req, res) {
     syncAccountMedia({ entity, key, details: merged });
     return res.status(200).json(withoutSecrets(cred));
   } catch (e) {
-    console.error(e);
+    log.error({ err: e }, 'credentials request failed');
     return internal(res);
   }
 };
@@ -68,7 +69,7 @@ exports.getCredentials = async function (req, res) {
     const creds = await Credential.get({ email });
     return res.status(200).json(creds.map(withoutSecrets));
   } catch (e) {
-    console.error(e);
+    log.error({ err: e }, 'credentials request failed');
     return internal(res);
   }
 };

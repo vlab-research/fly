@@ -443,3 +443,11 @@ payments:
   #
   # 30m tolerates a rollout, a node drain and a slow reschedule without firing.
   metricsMissingFor: "30m"
+
+# ---- Loki storage -----------------------------------------------------------
+# storage-loki-0 is bounded by retention (devops/loki.yaml); these fire when the
+# daily log volume outgrows the window the retention was sized for.
+lokiStorage:
+  enabled: true
+  warnPercentFree: 20
+  critPercentFree: 10

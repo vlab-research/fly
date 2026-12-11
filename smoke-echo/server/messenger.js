@@ -15,10 +15,10 @@ async function post(endpoint, body) {
     Authorization: `Bearer ${PAGE_ACCESS_TOKEN}`,
     'Content-Type': 'application/json'
   }
-  log(`POST ${endpoint} ->`, body)
+  log(`POST ${endpoint} ->`)
   const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
   const json = await res.json()
-  log(`POST ${endpoint} <- (status ${res.status})`, json)
+  log(`POST ${endpoint} <- (status ${res.status})`, { errorCode: json.error && json.error.code })
   if (json.error) {
     throw new Error(`Facebook API error on ${endpoint}: ${json.error.message}`)
   }

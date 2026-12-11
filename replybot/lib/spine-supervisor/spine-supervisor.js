@@ -2,6 +2,7 @@ const { pipeline } = require('stream')
 const { Machine } = require('../typewheels/transition')
 const { StateStore } = require('../typewheels/statestore')
 const Chatbase = require('../chatbase/chatbase')
+const { log, errFields } = require('../log')
 
 class SpineSupervisor {
   constructor(numSpines, maxRestarts = 5, timeWindow = 5 * 60 * 1000, chatbase = null, BotSpineCtor = null) {
@@ -42,7 +43,7 @@ class SpineSupervisor {
     const machine = new Machine(process.env.REPLYBOT_MACHINE_TTL || '60m')
 
     const handleSpineError = (err) => {
-      console.error(`Spine ${spineIndex} error:`, err)
+      log.error({ spine: spineIndex, ...errFields(err) }, 'spine error, restarting')
       // Use safeShutdown to gracefully stop this spine
       spine.safeShutdown()
       // Record the restart with the supervisor

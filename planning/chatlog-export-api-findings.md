@@ -1,5 +1,15 @@
 # Dashboard-Server Export API Investigation
 
+> ⚠️ **SUPERSEDED / WHOLESALE STALE (noted 2026-12-08).** Written before the
+> exporter's polling model; nothing downstream was Kafka-based. The exporter
+> polls `export_status` for `Requested` rows (no topic involved),
+> `export_status` is append-only UUID rows (no UNIQUE(survey_id,user_id) —
+> dropped in migration 09), `export_type` maps to a `source` column, and the
+> real status lifecycle is Requested → Processing → Querying → Writing →
+> Uploading → Finished/Failed (no "Started" or "Completed"). Presigned links
+> last 24 hours. For current truth see
+> `documentation/exports-storage.md`.
+
 ## Summary
 
 The dashboard-server acts as a thin API gateway for exports. It receives export requests from the dashboard client, publishes them as Kafka messages, and provides a status-polling endpoint that reads from the `export_status` table (which the exporter service writes to). The dashboard-server does NOT serve exported files directly -- download URLs come from the exporter via the database.

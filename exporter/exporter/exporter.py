@@ -490,13 +490,13 @@ def export_data(cnf, export_id, user, survey, options: ExportOptions,
     batches independent. Every read is of the survey at one snapshot, taken
     at the start. Errors are raised for the worker (main.run_job) to record.
     """
-    log.info(f"starting csv export for survey: {survey}")
+    log.info("starting csv export", extra={"survey": survey})
     set_export_status(cnf, export_id, status="Querying")
     storage_backend = storage.get_storage_backend(file_path=responses_key(user, survey))
 
     validate_options(options)
     as_of = snapshot_timestamp(cnf)
-    log.info(f"export {export_id} reads as of {as_of}")
+    log.info("export reads as of", extra={"export_id": export_id, "as_of": as_of})
     userids = get_survey_userids(cnf, user, survey, as_of=as_of)
     batches = batched(userids, batch_size or EXPORT_USER_BATCH_SIZE)
     set_metadata(
@@ -533,7 +533,7 @@ def export_data(cnf, export_id, user, survey, options: ExportOptions,
 
     url = storage_backend.generate_link()
     set_export_status(cnf, export_id, url, status="Finished")
-    log.info(f"finished csv export for survey: {survey}")
+    log.info("finished csv export", extra={"survey": survey})
 
 
 def set_export_status(cnf, export_id, url="Not Found", status="Failed"):
@@ -559,7 +559,7 @@ def set_metadata(cnf, export_id, **fields):
         SET metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb
         WHERE id = %s
     """, vals=(json.dumps(fields), export_id))
-    log.info(f"export {export_id} metadata: {fields}")
+    log.info("export metadata set", extra={"export_id": export_id, **{f"meta_{k}": v for k, v in fields.items()}})
 
 
 # The survey's responses joined to its owner. Through surveyid, not shortcode:
@@ -748,7 +748,7 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options,
     happens before rows are written. Every read is at one snapshot, as in
     export_data.
     """
-    log.info(f"starting full messages export for survey: {survey}")
+    log.info("starting full messages export", extra={"survey": survey})
     set_export_status(cnf, export_id, status="Querying")
 
     start_time = full_messages_options.start_time
@@ -763,24 +763,28 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options,
     columns = FULL_MESSAGES_COLUMNS_WITH_RAW if include_raw else FULL_MESSAGES_COLUMNS
 
     log.info(
-        f"full messages export {export_id}: "
-        f"groups={full_messages_options.event_groups}, "
-        f"allowed_types={sorted(allowed_types)}, "
-        f"include_raw_json={include_raw}, "
-        f"start_time={start_time}, end_time={end_time}"
+        "full messages export options",
+        extra={
+            "export_id": export_id,
+            "groups": full_messages_options.event_groups,
+            "allowed_types": sorted(allowed_types),
+            "include_raw_json": include_raw,
+            "start_time": start_time,
+            "end_time": end_time,
+        },
     )
 
     if not allowed_types:
-        log.warning(f"full messages export {export_id}: allowed_types is empty, no rows will match")
+        log.warning("full messages export: allowed_types is empty, no rows will match", extra={"export_id": export_id})
 
     as_of = snapshot_timestamp(cnf)
-    log.info(f"export {export_id} reads as of {as_of}")
+    log.info("export reads as of", extra={"export_id": export_id, "as_of": as_of})
     userids = get_survey_userids(cnf, user, survey, as_of=as_of)
     accounts = get_survey_accounts(cnf, user, survey, as_of=as_of)
     batches = batched(userids, batch_size or EXPORT_USER_BATCH_SIZE)
     log.info(
-        f"full messages export {export_id}: found {len(userids)} users "
-        f"on {len(accounts)} accounts"
+        "full messages export found users",
+        extra={"export_id": export_id, "users": len(userids), "accounts": len(accounts)},
     )
     set_metadata(
         cnf, export_id, users=len(userids), rows=0,
@@ -806,20 +810,25 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options,
         os.unlink(tmp.name)
 
     log.info(
-        f"full messages export {export_id} stats: "
-        f"total_rows={stats['total']}, json_errors={stats['json_errors']}, "
-        f"filtered_out={stats['filtered']}, written={stats['yielded']}"
+        "full messages export stats",
+        extra={
+            "export_id": export_id,
+            "total_rows": stats["total"],
+            "json_errors": stats["json_errors"],
+            "filtered_out": stats["filtered"],
+            "written": stats["yielded"],
+        },
     )
 
     if stats["total"] == 0:
         log.warning(
-            f"full messages export {export_id}: query returned 0 rows for "
-            f"survey={survey}, user={user}"
+            "full messages export: query returned 0 rows",
+            extra={"export_id": export_id, "survey": survey},
         )
 
     url = storage_backend.generate_link()
     set_export_status(cnf, export_id, url, status="Finished")
-    log.info(f"finished full messages export for survey: {survey}")
+    log.info("finished full messages export", extra={"survey": survey})
 
 
 def export_chat_log(cnf, export_id, user, survey, chat_log_options, batch_size=None):
@@ -830,14 +839,14 @@ def export_chat_log(cnf, export_id, user, survey, chat_log_options, batch_size=N
     Optional columns (raw_payload, metadata) are controlled by chat_log_options.
     Every read is at one snapshot, as in export_data.
     """
-    log.info(f"starting chat log export for survey: {survey}")
+    log.info("starting chat log export", extra={"survey": survey})
     set_export_status(cnf, export_id, status="Querying")
     storage_backend = storage.get_storage_backend(
         file_path=chat_log_key(user, survey)
     )
 
     as_of = snapshot_timestamp(cnf)
-    log.info(f"export {export_id} reads as of {as_of}")
+    log.info("export reads as of", extra={"export_id": export_id, "as_of": as_of})
     userids = get_chat_log_userids(cnf, user, survey, as_of=as_of)
     batches = batched(userids, batch_size or EXPORT_USER_BATCH_SIZE)
     set_metadata(
@@ -846,7 +855,7 @@ def export_chat_log(cnf, export_id, user, survey, chat_log_options, batch_size=N
     )
 
     if not userids:
-        log.warning(f"no chat log data found for survey: {survey}")
+        log.warning("no chat log data found", extra={"survey": survey})
 
     set_export_status(cnf, export_id, status="Writing")
     tmp = open_export_file("wt")
@@ -870,7 +879,7 @@ def export_chat_log(cnf, export_id, user, survey, chat_log_options, batch_size=N
 
     url = storage_backend.generate_link()
     set_export_status(cnf, export_id, url, status="Finished")
-    log.info(f"finished chat log export for survey: {survey}")
+    log.info("finished chat log export", extra={"survey": survey})
 
 
 CHAT_LOG_COLUMNS = [

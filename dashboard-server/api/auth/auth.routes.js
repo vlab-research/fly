@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const authMiddleware = require('../../middleware/auth');
 const { ApiKey } = require('../../queries');
+const { log } = require('../../lib/log');
 const { generateApiKey } = require('../../utils').AuthUtil;
 const {
   API_KEY_TTL_MS,
@@ -24,7 +25,7 @@ async function recordEvent({ email, objectKey, action, actor }) {
   try {
     await ApiKey.recordEvent({ email, entity: 'api_key', objectKey, action, actor });
   } catch (e) {
-    console.error('credential_events insert failed', e);
+    log.error({ err: e }, 'credential_events insert failed');
   }
 }
 
@@ -107,7 +108,7 @@ async function createApiKey(req, res) {
       createdVia: actorFor(req),
     });
   } catch (e) {
-    console.error(e);
+    log.error({ err: e }, 'api-keys request failed');
     if (e.code === '23505' && e.constraint === 'unique_active_key_name_per_user') {
       return invalid(res, `A key named "${name}" already exists. Revoke it first or choose another name.`, 'duplicate');
     }
@@ -168,7 +169,7 @@ async function updateApiKey(req, res) {
     authMiddleware.forgetCredential(apiKeyCacheKey(key.public_id));
     return res.status(200).json(updated);
   } catch (e) {
-    console.error(e);
+    log.error({ err: e }, 'api-keys request failed');
     if (e.code === '23505' && e.constraint === 'unique_active_key_name_per_user') {
       return invalid(res, `A key named "${name}" already exists. Revoke it first or choose another name.`, 'duplicate');
     }

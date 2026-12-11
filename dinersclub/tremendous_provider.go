@@ -8,7 +8,6 @@ package main
 // 	"log"
 
 // 	"net/http"
-// 	"net/http/httputil"
 // 	"strings"
 // 	"time"
 
@@ -136,10 +135,6 @@ package main
 // 	for header := range headers {
 // 		req.Header.Add(header, headers[header])
 // 	}
-
-// 	dump, _ := httputil.DumpRequestOut(req, true)
-// 	// Useful debugging for http provider
-// 	log.Println(string(dump))
 
 // 	resp, err := p.client.Do(req)
 // 	if err != nil {

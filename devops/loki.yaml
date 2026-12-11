@@ -15,6 +15,10 @@ loki:
     compactor:
       retention_enabled: true
       retention_delete_delay: 2h
+      # A delete request (/loki/api/admin/delete) waits this long before the
+      # compactor applies it, so a wrong one can still be cancelled. The 24h
+      # default would make a test followed by the real delete take two days.
+      delete_request_cancel_period: 10m
     limits_config:
       retention_period: 1440h
 
@@ -22,6 +26,19 @@ loki:
 promtail:
   config:
     snippets:
+      # `level` is the only label taken from the line (documentation/logging.md):
+      # it has four values, so streams grow at most 4x. Lines that are not JSON
+      # pass through without it.
+      pipelineStages:
+        - cri: {}
+        - match:
+            selector: '{namespace=~"vprod|vstag"}'
+            stages:
+              - json:
+                  expressions:
+                    level: level
+              - labels:
+                  level:
       extraScrapeConfigs: |
         - job_name: kafka
           kafka:
@@ -30,7 +47,8 @@ promtail:
             - kafka-headless.default.svc.cluster.local:29092
             group_id: loki
             topics:
-            - vlab-prod-payment
+            # Payment events are records, not logs: they stay in the database
+            # and dinersclub's own log lines, and are not ingested here.
             - ^promtail.*
             labels:
               job: kafka

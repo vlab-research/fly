@@ -44,7 +44,7 @@ class BaseStorageBackend(BaseSettings):
         super().__init__(**data)
 
     def save_file(self, path: str):
-        log.info(f"BaseStorage save_file: {path}")
+        log.info("storage save_file", extra={"path": path})
 
     def generate_link(self):
         return "Base backend fake link"
@@ -126,7 +126,7 @@ class S3StorageBackend(BaseStorageBackend):
         try:
             client.set_bucket_lifecycle(self.bucket_name, config)
         except Exception as e:
-            log.warning(f"Could not apply exports lifecycle policy: {e}")
+            log.warning("could not apply exports lifecycle policy", extra={"err": e})
 
     def save_file(self, path: str):
         client = self._ensure_client()

@@ -3,11 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 	"github.com/dgraph-io/ristretto"
 	"github.com/jackc/pgx/v4/pgxpool"
+	"github.com/vlab-research/fly/logging"
 	"github.com/vlab-research/trans"
 )
 
@@ -151,7 +152,7 @@ func (r ResponseScribbler) cachedTranslator(response *Response) (*trans.FormTran
 func (r ResponseScribbler) Translate(response *Response) (*string, error) {
 	translator, err := r.cachedTranslator(response)
 	if err != nil {
-		log.Println(err)
+		slog.Warn("response translator unavailable", logging.Err(err))
 		return nil, nil
 	}
 

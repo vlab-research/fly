@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 // outboundWhatsAppRequest mirrors the wire shape of WhatsAppSendRequest for
@@ -60,7 +59,7 @@ func sendThroughWhatsAppWorker(t *testing.T, waServer *capturingWAServer, cmd ty
 	client := NewWhatsAppClient(waServer.server.URL, NewStaticTokenStore("test-token"))
 	clients := map[types.PlatformType]MessageSender{types.PlatformWhatsApp: client}
 	producer := &mockEventProducer{}
-	worker := NewWorker(clients, producer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, producer, mockBot.URL())
 
 	cmdJSON, err := json.Marshal(cmd)
 	if err != nil {

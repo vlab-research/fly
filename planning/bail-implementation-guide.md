@@ -427,7 +427,7 @@ Enable detailed executor logs:
 
 Then query logs:
 ```bash
-kubectl logs -l app=exodus -c exodus --since=1h | grep "Ready to execute"
+kubectl logs -l app=exodus -c exodus --since=1h | grep "bail ready"
 ```
 
 ### 3. Test with Preview API Before Enabling

@@ -11,6 +11,7 @@
 const core = require('./mcp.core');
 const service = require('./mcp.service');
 const { scopeGrants } = require('../auth/auth.core');
+const { log } = require('../../lib/log');
 
 /*
  * The scope each tool actually needs.
@@ -119,6 +120,8 @@ const {
   shapeBail,
   shapeBailSummary,
   shapeBailEvents,
+  hasAttempts,
+  BAIL_EVENT_USER_SAMPLE,
   shapeBailPreview,
   redactCredential,
   shapeTypeformForms,
@@ -148,6 +151,38 @@ async function withVlabUser(email, fn) {
   return fn(await service.resolveVlabUser({ email }));
 }
 
+/*
+ * The sent and failed samples of every event that records attempts, keyed by
+ * event id, fetched a few events at a time. An event whose lookup fails gets
+ * `{ error }` and is shaped from what the event itself carries.
+ */
+async function fetchAttempts(user, events) {
+  const wanted = events.filter(hasAttempts);
+  const byId = {};
+  const sample = { limit: BAIL_EVENT_USER_SAMPLE };
+
+  const one = async event => {
+    try {
+      const [sent, failed] = await Promise.all([
+        event.users_sent > 0
+          ? service.bailAttempts(user, event.bail_id, event.id, { ...sample, status: 'sent' })
+          : [],
+        event.users_failed > 0
+          ? service.bailAttempts(user, event.bail_id, event.id, { ...sample, status: 'failed' })
+          : [],
+      ]);
+      byId[event.id] = { sent, failed };
+    } catch (err) {
+      byId[event.id] = { error: (err && err.message) || 'attempts lookup failed' };
+    }
+  };
+
+  for (let i = 0; i < wanted.length; i += ATTEMPT_FETCH_CONCURRENCY) {
+    await Promise.all(wanted.slice(i, i + ATTEMPT_FETCH_CONCURRENCY).map(one));
+  }
+  return byId;
+}
+
 // Everything a tool says about a survey it just wrote. `version` is computed
 // rather than stored, so it is recomputed from the full list every time.
 function describeSurvey(survey, allRows) {
@@ -165,6 +200,8 @@ function describeSurvey(survey, allRows) {
     version: sameForm.length,
   };
 }
+
+const ATTEMPT_FETCH_CONCURRENCY = 10;
 
 const TOOL_HANDLERS = {
   async list_surveys(args, { email }) {
@@ -528,7 +565,10 @@ const TOOL_HANDLERS = {
         ? await service.bailEvents(user, args.bail_id)
         : await service.userBailEvents(user, limit);
 
-      return toolResult(shapeBailEvents(result && result.events, limit));
+      const events = (result && result.events) || [];
+      const attemptsById = await fetchAttempts(user, events.slice(0, limit));
+
+      return toolResult(shapeBailEvents(events, limit, attemptsById));
     });
   },
 
@@ -604,7 +644,7 @@ async function runTool(name, args, context) {
   } catch (err) {
     if (err && err.expected) return toolError(err.message);
 
-    console.error(`[mcp] tool "${name}" failed for ${context && context.email}:`, err);
+    log.error({ err, tool: name }, 'mcp tool failed');
     return toolError(
       `The "${name}" tool failed unexpectedly: ${err && err.message}. Nothing was ` +
         'changed by the failing step.',

@@ -2,6 +2,7 @@ const jwt = require('express-jwt');
 
 const { JWT: clientConfig, SERVER_JWT: serverConfig } = require('../config');
 const { ApiKey } = require('../queries');
+const { log } = require('../lib/log');
 const {
   API_KEY_CACHE_TTL_MS,
   API_KEY_PREFIX,
@@ -95,7 +96,7 @@ async function verifyApiKey(req, res, next) {
     // and the SQL bounds it to one per key per hour. Logged, not silent —
     // a persistent failure here is worth seeing in the logs.
     ApiKey.touchLastUsed({ publicId: parsed.publicId, at: new Date(now) })
-      .catch(e => console.error('last_used_at touch failed', e.message));
+      .catch(e => log.error({ err: e }, 'last_used_at touch failed'));
   }
 
   req.user = { email: row.email };

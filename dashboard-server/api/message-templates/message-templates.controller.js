@@ -8,6 +8,7 @@
  */
 
 const { makeService } = require('./message-templates.service');
+const { log } = require('../../lib/log');
 
 function makeHandlers(deps) {
   const service = makeService(deps);
@@ -18,7 +19,7 @@ function makeHandlers(deps) {
     if (err && err.expected) {
       return res.status(err.status).json({ error: err.message });
     }
-    console.error(`message-templates ${operation} error:`, err);
+    log.error({ err, operation }, 'message-templates request failed');
     return res.status(500).json({ error: err.message || 'Internal server error' });
   }
 

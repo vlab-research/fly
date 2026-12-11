@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 
 	"github.com/vlab-research/fly/message-worker/types"
 )
@@ -446,7 +445,7 @@ func TestWorker_D360InsufficientBalanceReportsStateActions(t *testing.T) {
 	defer mockBot.Close()
 
 	client := providerClient(ProviderD360, srv.server.URL, "http://meta.invalid")
-	w := NewWorker(map[types.PlatformType]MessageSender{types.PlatformWhatsApp: client}, &mockEventProducer{}, mockBot.URL(), zap.NewNop())
+	w := NewWorker(map[types.PlatformType]MessageSender{types.PlatformWhatsApp: client}, &mockEventProducer{}, mockBot.URL())
 
 	cmd := types.SendMessageCommand{
 		CommandID: "cmd_1", UserID: "27123", Platform: types.PlatformWhatsApp, PlatformAccountID: "WA_D360",

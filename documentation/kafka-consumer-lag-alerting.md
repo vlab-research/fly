@@ -201,8 +201,10 @@ absent(kminion_kafka_consumer_group_topic_lag{group_id="X", topic_name="T"})
   has run 1 replica since the staging→production promotion, so the row is
   active. If it is ever scaled back to 0, drop the row in the same change or it
   fires a permanent `KafkaConsumerGroupAbsent`.)
-- **`loki` (consuming `vlab-prod-payment`) is excluded** — that's the Promtail
-  log pipeline, not an app consumer.
+- **The Promtail `loki` group is not an app consumer** and never had a row here.
+  It no longer subscribes to `vlab-prod-payment` — the payment topic is not
+  scraped into Loki (`devops/loki.yaml`) — so the group and its committed
+  offsets age out of Kafka.
 - **SLOs:** prod `replybot` 120s / `critical`; prod `vlab-prod-message-worker`
   300s / `critical`; prod `dinersclub` 1800s / `critical`; prod scribble 600s /
   `warning`. All staging `warning`.

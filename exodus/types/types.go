@@ -474,6 +474,7 @@ type BailEvent struct {
 	DefinitionSnapshot BailDefinition   `json:"definition_snapshot"`
 	Error              *json.RawMessage `json:"error,omitempty"`
 	ExecutionResults   *json.RawMessage `json:"execution_results,omitempty"`
+	RunFields
 }
 
 // BailEventSummary is a lightweight projection of the most recent bail event
@@ -486,6 +487,21 @@ type BailEventSummary struct {
 	Timestamp    time.Time  `json:"timestamp"`
 	UsersMatched int        `json:"users_matched"`
 	UsersBailed  int        `json:"users_bailed"`
+	RunFields
+}
+
+// RunFields are an execution run's progress, shared by BailEvent and
+// BailEventSummary. users_bailed carries the same number as users_sent for
+// clients that predate it. Status and the users_* counts are null on an error
+// event; users_targeted, finished_at and users_failed are also null on runs
+// that predate bail_attempts (see RunRecord).
+type RunFields struct {
+	UsersTargeted   *int       `json:"users_targeted"`
+	FinishedAt      *time.Time `json:"finished_at"`
+	Status          *string    `json:"status"`
+	UsersSent       *int       `json:"users_sent"`
+	UsersFailed     *int       `json:"users_failed"`
+	UsersNotReached *int       `json:"users_not_reached"`
 }
 
 // Validate checks if the BailEvent is valid
@@ -507,6 +523,9 @@ func (be *BailEvent) Validate() error {
 	}
 	if be.UsersBailed > be.UsersMatched {
 		return fmt.Errorf("users_bailed cannot exceed users_matched")
+	}
+	if be.UsersTargeted != nil && *be.UsersTargeted > be.UsersMatched {
+		return fmt.Errorf("users_targeted cannot exceed users_matched")
 	}
 	if err := be.DefinitionSnapshot.Validate(); err != nil {
 		return fmt.Errorf("invalid definition_snapshot: %w", err)

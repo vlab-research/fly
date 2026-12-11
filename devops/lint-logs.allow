@@ -1,0 +1,10 @@
+# Intentional exceptions to devops/lint-logs.py.
+# Format: <rule-id | *> <path-glob> <reason, required>
+# The glob is matched with fnmatch against the repo-relative path; `*` also
+# matches `/`. Prefer the narrowest path. See documentation/logging.md.
+
+js-inspect          botserver/server/*  botserver is disabled in production (hermes replaced it) and is kept for reference only
+js-log-payload      botserver/server/*  botserver is disabled in production (hermes replaced it) and is kept for reference only
+js-inspect          facebot/receiver/*  facebot is the Messenger/WhatsApp test double and only ever receives synthetic test traffic
+js-console-in-replybot  replybot/lib/responses/debugger.js  local CLI that replays one participant from the database; never runs in the cluster
+js-log-payload      replybot/lib/responses/debugger.js  local CLI that replays one participant from the database; never runs in the cluster

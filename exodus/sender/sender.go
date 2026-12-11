@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/vlab-research/exodus/platform"
+	"github.com/vlab-research/fly/logging"
 )
 
 // BailoutEvent is sent to botserver to trigger a form bailout
@@ -49,11 +50,17 @@ type UserTarget struct {
 	DestinationForm string // always set by caller; resolved before passing to sender
 }
 
+// sendTimeout bounds one POST. hermes answers /synthetic as soon as the event
+// is queued for Kafka, in milliseconds. A send that hangs blocks the whole run,
+// and readers call a run interrupted after 2 minutes without a saved attempt,
+// so this must stay well under that.
+const sendTimeout = 10 * time.Second
+
 // New creates a new Sender instance
 func New(botserverURL string, rateLimit time.Duration, dryRun bool) *Sender {
 	return &Sender{
 		botserverURL: botserverURL,
-		client:       &http.Client{},
+		client:       &http.Client{Timeout: sendTimeout},
 		rateLimit:    rateLimit,
 		dryRun:       dryRun,
 	}
@@ -89,8 +96,7 @@ func (s *Sender) SendBailout(ctx context.Context, target UserTarget, destination
 	event := buildBailoutEvent(target, destinationForm, metadata)
 
 	if s.dryRun {
-		log.Printf("[DRY RUN] Would bail user=%s account_id=%s platform=%s to form=%s with metadata=%v",
-			target.UserID, target.PageID, target.Platform, destinationForm, metadata)
+		slog.Info("bailout dry run", append(targetAttrs(target), slog.String("form", destinationForm), slog.Int("metadata_keys", len(metadata)))...)
 		return nil
 	}
 
@@ -119,48 +125,58 @@ func (s *Sender) SendBailout(ctx context.Context, target UserTarget, destination
 		return fmt.Errorf("botserver returned non-200 status: %d", resp.StatusCode)
 	}
 
-	log.Printf("Successfully bailed user=%s account_id=%s platform=%s to form=%s", target.UserID, target.PageID, target.Platform, destinationForm)
+	slog.Info("bailout sent", append(targetAttrs(target), slog.String("form", destinationForm))...)
 	return nil
 }
 
-// SendBailouts sends multiple bailout events with rate limiting
-// Returns the IDs of successfully bailed users and any error encountered
-func (s *Sender) SendBailouts(ctx context.Context, users []UserTarget, metadata map[string]interface{}) ([]string, error) {
-	var bailedIDs []string
-	var lastError error
+// Attempt is the outcome of one SendBailout. Err is nil when the send succeeded.
+type Attempt struct {
+	UserID      string
+	PageID      string
+	AttemptedAt time.Time
+	Err         error
+}
 
+// SendBailouts sends to each user in turn, waiting rateLimit between sends, and
+// reports every send, successful or not, to onAttempt as soon as it returns.
+// It stops early when ctx is cancelled or when onAttempt returns an error, and
+// returns that error; a failed send on its own does not stop it. It returns nil
+// once every user has been attempted.
+func (s *Sender) SendBailouts(ctx context.Context, users []UserTarget, metadata map[string]interface{}, onAttempt func(Attempt) error) error {
 	for i, user := range users {
-		// Check context cancellation
 		select {
 		case <-ctx.Done():
-			return bailedIDs, fmt.Errorf("context cancelled after %d successful sends: %w", len(bailedIDs), ctx.Err())
+			return fmt.Errorf("context cancelled after %d of %d sends: %w", i, len(users), ctx.Err())
 		default:
 		}
 
-		// Send bailout for this user using their destination form
+		attemptedAt := time.Now()
 		err := s.SendBailout(ctx, user, user.DestinationForm, metadata)
 		if err != nil {
-			log.Printf("Failed to bail user=%s account_id=%s: %v", user.UserID, user.PageID, err)
-			lastError = err
-			// Continue with remaining users even if one fails
-		} else {
-			bailedIDs = append(bailedIDs, user.UserID)
+			slog.Warn("bailout failed", append(targetAttrs(user), logging.Err(err))...)
 		}
 
-		// Apply rate limiting (except after the last user)
+		if err := onAttempt(Attempt{UserID: user.UserID, PageID: user.PageID, AttemptedAt: attemptedAt, Err: err}); err != nil {
+			return fmt.Errorf("stopped after %d of %d sends: %w", i+1, len(users), err)
+		}
+
 		if i < len(users)-1 && s.rateLimit > 0 {
 			select {
 			case <-ctx.Done():
-				return bailedIDs, fmt.Errorf("context cancelled during rate limit after %d successful sends: %w", len(bailedIDs), ctx.Err())
+				return fmt.Errorf("context cancelled after %d of %d sends: %w", i+1, len(users), ctx.Err())
 			case <-time.After(s.rateLimit):
 			}
 		}
 	}
 
-	// If we had any failures, return the last error along with bailed IDs
-	if lastError != nil && len(bailedIDs) < len(users) {
-		return bailedIDs, fmt.Errorf("failed to bail %d users, last error: %w", len(users)-len(bailedIDs), lastError)
-	}
+	return nil
+}
 
-	return bailedIDs, nil
+// targetAttrs identifies a bail target by the conversation's ids.
+func targetAttrs(t UserTarget) []any {
+	return []any{
+		slog.String("user_id", t.UserID),
+		slog.String("account_id", t.PageID),
+		slog.String("platform", t.Platform),
+	}
 }

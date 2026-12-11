@@ -88,6 +88,22 @@ report as "unmerged" and will conflict in
 `transition.test.js`, because it re-applies an already-present change from an
 older base. That divergence is deliberate and is the point of the branch.
 
+## Hazard: one deploy commit for both environments
+
+A commit on `main` that bumps an image tag in **both** `values/staging.yaml`
+and `values/production.yaml` deploys a `main`-built image to `vstag`, even
+when `staging` is ahead of `main` for that service. The staging frontend keeps
+building from `staging`, so the server and client then disagree.
+
+Example: `dashboard-v0.0.89`–`v0.0.91` were built from `staging` and carried
+API keys v2 (`/auth/api-keys`). `2a96ac62` then deployed `dashboard-v0.0.94`,
+built from `main`, to both environments. The staging Access page kept calling
+`/auth/api-keys`, and the server answered 404 to every list and create.
+
+Before bumping `values/staging.yaml` from `main`, check that the tag contains
+the staging line's work for that service:
+`git merge-base --is-ancestor <last staging tag> <new tag>`.
+
 ## Guidance When Auditing
 
 1. A branch reporting "not merged into main" is not automatically stale —

@@ -173,8 +173,8 @@ The house style is fail fast and loud, and this is the agreed compromise (Phase 
 decision D6, 2026-12-03). It is not fatal, because the only thing a fatal error
 could stop is the archive. It is loud: every such event logs one line,
 
-```
-ERROR MESSAGES_ACCOUNT_MISSING: event has no account_id, archived with account_id='' event=chat-events[3]@42 platform=""
+```json
+{"ts":"...","level":"error","msg":"event has no account_id, archived with account_id=''","service":"scribble","tag":"MESSAGES_ACCOUNT_MISSING","partition":3,"offset":42,"platform":"","topic":"chat-events"}
 ```
 
 The line names the event by its Kafka coordinates, not its user id, since a
@@ -311,7 +311,29 @@ All configuration is via environment variables:
 | `SCRIBBLE_CHUNK_SIZE` | Number of messages per consumer poll chunk |
 | `SCRIBBLE_DESTINATION` | Which scribbler to use (`states`, `responses`, `messages`, `chat_log`) |
 | `SCRIBBLE_ERROR_HANDLERS` | Error handler configuration |
+| `LOG_LEVEL` | `debug`, `info` (default), `warn` or `error` |
 | `SCRIBBLE_STRICT_MODE` | If `true`, validation errors are fatal; if `false`, invalid records are skipped with a log warning |
+
+## Logging
+
+Scribble writes one JSON object per line on stdout through the shared
+`github.com/vlab-research/fly/logging` module (`logging.Init("scribble", LOG_LEVEL)`;
+standard in `planning/logging-normalization.md` §3). `LOG_LEVEL` is `debug`,
+`info` (default), `warn` or `error`. Messages and rows are never logged.
+
+| `msg` | Level | Fields | Meaning |
+|---|---|---|---|
+| `scribble ready` | info | `destination`, `topic` | startup |
+| `event has no account_id, archived with account_id=''` | error | `tag`=`MESSAGES_ACCOUNT_MISSING`, `topic`, `partition`, `offset`, `platform` | see "Why `''` plus a log line" above. Expected count is zero |
+| `write error handled` | warn | `err` | an error listed in `SCRIBBLE_ERROR_HANDLERS` was swallowed |
+| `record skipped: validation failed` | warn | `err` | non-strict mode dropped an invalid record |
+| `response translator unavailable` | warn | `err` | a response had no translator; it is skipped |
+| `scribble failed`, `no marshaller for destination`, `unknown error handler`, `error handlers need a chunk size of 1` | error | `err` / the offending value | fatal; the process exits 1 |
+
+The batch lines (`Consumed N messages as batch from Kafka`) are written by the
+`spine` Kafka consumer through the stdlib `log` package. The module's
+`slog.SetDefault` bridge turns them into JSON `info` lines whose `msg` is the
+original text, so the counts stay greppable.
 
 ## Local Development
 

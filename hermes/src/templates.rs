@@ -44,7 +44,10 @@ pub async fn handle_template_status_update(
     // We set both explicitly so the shape is identical.
     let token = encode(
         &Header::new(Algorithm::HS256),
-        &Claims { iat: now, exp: now + 60 },
+        &Claims {
+            iat: now,
+            exp: now + 60,
+        },
         &EncodingKey::from_secret(secret.as_bytes()),
     )
     .map_err(|e| format!("JWT encode failed: {}", e))?;
@@ -68,8 +71,7 @@ pub async fn handle_template_status_update(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {}", status, text));
+        return Err(format!("dashboard answered HTTP {}", status));
     }
 
     Ok(())

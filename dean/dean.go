@@ -5,16 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/caarlos0/env/v6"
 	"github.com/jackc/pgx/v4/pgxpool"
+	"github.com/vlab-research/fly/logging"
 )
 
 func merge(cs ...<-chan *ExternalEvent) <-chan *ExternalEvent {
@@ -39,7 +41,7 @@ func merge(cs ...<-chan *ExternalEvent) <-chan *ExternalEvent {
 
 func handle(err error) {
 	if err != nil {
-		log.Fatal(err)
+		logging.Fatal("dean failed", logging.Err(err))
 	}
 }
 
@@ -125,11 +127,25 @@ func send(cfg *Config, client *http.Client, e *ExternalEvent) error {
 	code := resp.StatusCode
 	if code != 200 {
 		err := fmt.Errorf("Non 200 response from Botserver: %v", code)
-		log.Print(err)
+		slog.Error("botserver rejected event", append(eventAttrs(e), slog.Int("status", code), logging.Err(err))...)
 		return err
 	}
 
 	return nil
+}
+
+// eventAttrs identifies an emitted event by the conversation and the event
+// type. The event's value is never logged: it can hold survey content.
+func eventAttrs(e *ExternalEvent) []any {
+	attrs := []any{
+		slog.String("user_id", e.User),
+		slog.String("account_id", e.AccountID),
+		slog.String("platform", e.Platform),
+	}
+	if e.Event != nil {
+		attrs = append(attrs, slog.String("event_type", e.Event.Type))
+	}
+	return attrs
 }
 
 func process(cfg *Config, ch <-chan *ExternalEvent) {
@@ -139,10 +155,11 @@ func process(cfg *Config, ch <-chan *ExternalEvent) {
 	for e := range ch {
 		err := send(cfg, client, e)
 		handle(err)
+		slog.Info("event sent", eventAttrs(e)...)
 		counter += 1
 		time.Sleep(cfg.SendDelay)
 	}
-	log.Printf("Dean successfully sent %v new events", counter)
+	slog.Info("dean run finished", slog.Int("events_sent", counter))
 }
 
 func buildDSN(user, password, host, port, db, sslmode string) string {
@@ -191,6 +208,10 @@ func getQueries(cfg *Config, pool *pgxpool.Pool) []<-chan *ExternalEvent {
 }
 
 func main() {
+	if err := logging.Init("dean", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("dean cannot start", logging.Err(err))
+	}
+
 	cfg := &Config{}
 	err := env.Parse(cfg)
 	handle(err)

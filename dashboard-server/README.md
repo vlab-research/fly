@@ -1019,6 +1019,29 @@ The states API tests (`api/states/states.test.js`) verify:
 - Multiple state rows with different states (RESPONDING, ERROR, WAIT_EXTERNAL_EVENT, END)
 - Includes rows with error_tag, stuck_on_question, and timeout_date for comprehensive testing
 
+## Logging
+
+One JSON object per line on stdout, through `lib/log.js` (pino, version
+pinned). Fields: `ts` (ISO, UTC, ms), `level` (`debug|info|warn|error`),
+`service: "dashboard"`, `msg`, plus call-site fields. `LOG_LEVEL` gates the
+level (default `info`; an unknown value fails at startup).
+
+- **Access line**: `middleware/access-log.js` writes one `msg: "request"` line
+  per response with `method`, `path`, `status`, `duration_ms`. The query string,
+  headers and bodies are never logged (they can carry tokens and email
+  addresses). `/health`, the k8s probe path, is skipped entirely.
+- **Errors**: `log.error({ err }, 'constant message')`. `err` is the first line
+  of the message; `stack` is the frames as one string. Variable data goes in
+  fields (`asset_id`, `tool`, `template`), never in `msg`. Researcher emails are
+  not logged; use an id.
+- **Provider errors** (Facebook, 360dialog): `log.error(providerErrFields(e), msg)`
+  keeps only `provider_code`, `provider_type` and the first message line.
+- **Guard**: pino `redact` with `remove: true` drops `md`, `qa`, `state_json`,
+  `newState`, `responses`, `text`, `body`, `message` and `payment.details` at
+  every depth up to four levels. Request bodies are never passed to a logger.
+  Tests: `lib/log.test.js`, `middleware/access-log.test.js`. CI lint:
+  `devops/lint-logs.py` (see `documentation/logging.md`).
+
 ## Build
 
 The Dockerfile is pinned to **`node:22-bookworm`** and installs deps with

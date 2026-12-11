@@ -1213,8 +1213,42 @@ describe('mcp.core: bail shaping', () => {
       timestamp: '2026-01-03T00:00:00Z',
       users_matched: 10,
       users_bailed: 9,
+      status: null,
+      finished_at: null,
+      users_sent: null,
+      users_failed: null,
+      users_not_reached: null,
       error: null,
     });
+  });
+
+  it('carries run progress into a last_event summary when Exodus sends it', () => {
+    const last = {
+      ...row.last_event, status: 'interrupted', finished_at: null,
+      users_sent: 7, users_failed: 1, users_not_reached: 2,
+    };
+    const { last_event: shaped } = shapeBailSummary({ bail: row.bail, last_event: last });
+    expect(shaped.status).to.equal('interrupted');
+    expect(shaped.users_sent).to.equal(7);
+    expect(shaped.users_failed).to.equal(1);
+    expect(shaped.users_not_reached).to.equal(2);
+  });
+
+  it('reports last_run from the bail, so an error event does not hide an interrupted run', () => {
+    const lastRun = { ...row.last_event, status: 'interrupted', users_sent: 3 };
+    const error = { event_type: 'error', timestamp: '2026-01-04T00:00:00Z', error: 'boom' };
+    const shaped = shapeBailSummary({ bail: row.bail, last_event: error, last_run: lastRun });
+    expect(shaped.last_event.event_type).to.equal('error');
+    expect(shaped.last_run.status).to.equal('interrupted');
+    expect(shaped.last_run.users_sent).to.equal(3);
+  });
+
+  it('falls back to last_event for last_run when exodus sends no last_run', () => {
+    expect(shapeBailSummary(row).last_run.users_matched).to.equal(10);
+  });
+
+  it('reports last_run null when exodus says there is none', () => {
+    expect(shapeBailSummary({ ...row, last_run: null }).last_run).to.equal(null);
   });
 
   it('reports a bail that has never run as last_event null', () => {
@@ -1267,6 +1301,43 @@ describe('mcp.core: shapeBailEvents', () => {
 
   it('does not claim truncation when everything fits', () => {
     expect(shapeBailEvents([event(1, [])], 100).truncated).to.equal(false);
+  });
+
+  it('reports run progress from the event', () => {
+    const [item] = shapeBailEvents([{
+      ...event(1, []), status: 'interrupted', finished_at: null,
+      users_matched: 10, users_sent: 6, users_failed: 1, users_not_reached: 3,
+    }], 10).items;
+    expect(item.status).to.equal('interrupted');
+    expect(item.finished_at).to.equal(null);
+    expect([item.users_sent, item.users_failed, item.users_not_reached]).to.eql([6, 1, 3]);
+  });
+
+  it('reports null progress for an event from an older Exodus', () => {
+    const [item] = shapeBailEvents([event(1, ['u1'])], 10).items;
+    expect(item.status).to.equal(null);
+    expect(item.users_sent).to.equal(null);
+    expect(item.failed).to.eql([]);
+  });
+
+  it('takes the sent sample from the attempts and keeps the sent count', () => {
+    const sent = Array.from({ length: BAIL_EVENT_USER_SAMPLE + 5 }, (_, i) => ({ userid: `s${i}`, pageid: 'p' }));
+    const e = { ...event(1, []), status: 'finished', users_sent: 400, users_failed: 1 };
+    const failed = [{ userid: 'f1', pageid: 'p', attempted_at: 't', error: 'refused' }];
+    const [item] = shapeBailEvents([e], 10, { e1: { sent: { attempts: sent }, failed } }).items;
+
+    expect(item.bailed_user_ids).to.have.length(BAIL_EVENT_USER_SAMPLE);
+    expect(item.bailed_user_ids[0]).to.equal('s0');
+    expect(item.bailed_user_id_count).to.equal(400);
+    expect(item.failed).to.eql([{ userid: 'f1', pageid: 'p', error: 'refused' }]);
+  });
+
+  it('notes a failed attempts lookup and uses the event\'s own count', () => {
+    const e = { ...event(1, ['old']), status: 'finished', users_sent: 400 };
+    const [item] = shapeBailEvents([e], 10, { e1: { error: 'exodus down' } }).items;
+    expect(item.attempts_error).to.equal('exodus down');
+    expect(item.bailed_user_ids).to.eql(['old']);
+    expect(item.bailed_user_id_count).to.equal(400);
   });
 
   it('survives an error event with no execution results', () => {

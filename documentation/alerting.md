@@ -994,8 +994,10 @@ table, and the threshold is `0` for that reason. If it fires often, the
 frequency is itself the finding.
 
 1. Read the code and decide what it means. The provider's docs are the source;
-   the log line `DinersClub saw an unclassified <provider> error code ...`
-   carries the message alongside it.
+   the dinersclub line `{"msg":"unclassified payment error code",...}` gives
+   the `provider`, `error_code`, `user_id` and `payment_id`; the provider's
+   message for it is in that respondent's state (`e_payment_*`), not in the
+   log.
 2. Add it to `recoveryByCode` **and to the table in `classify_test.go`** — the
    test asserts that every code in the map is pinned there, so an unpinned
    addition fails the build. That is intentional: a code's class changes what a
@@ -1030,8 +1032,8 @@ test payment stays quiet.
 
 1. The `code` label says what is wrong; `recoveryByCode` in
    `dinersclub/classify.go` says what each code means, and the dinersclub log
-   line `DinersClub withholding <provider> failure for user ...` carries the
-   user alongside it.
+   line `{"msg":"payment failure withheld",...}` carries the `user_id`,
+   `provider` and `error_code` alongside it.
 2. **Decide whose it is.** `AUTH_ERROR` / `AuthenticationFailed` is the
    researcher re-authorising. `IMPOSSIBLE_AMOUNT`, `INVALID_AMOUNT*`,
    `INVALID_SKU_CODE`, `INVALID_PAYMENT_DETAILS` and the JSON codes are the
@@ -1080,8 +1082,9 @@ single largest DingConnect failure mode — with no alert watching it.
      AND state_json->'wait'->'value'->>'type' = 'payment:dingconnect'
    GROUP BY 1 ORDER BY 3 DESC;
    ```
-   This counts everyone waiting on DingConnect, not only drift; the user id in
-   the `PIN DRIFT` log line ties a form to the drift.
+   This counts everyone waiting on DingConnect, not only drift; the drift
+   lines tie a form to it: `{container="dinersclub"} | json | error_tag="PIN_DRIFT"`
+   gives each drifted payment's `user_id`, `payment_id` and `reason`.
 3. **This is the researcher's to fix, not ours.** The pin has to be re-declared
    against the current catalogue. `reason="out_of_window"` means the SendValue
    still resolves but delivers outside the declared tolerance;
@@ -1253,3 +1256,28 @@ than guessing — guessing would mean the fallback survey and the failure above.
 4. **v1 thresholds, no measured background.** No study used the encoded format
    when this shipped. If it fires steadily at a low number on WhatsApp only, that
    is probably the hand-edit floor — recalibrate rather than chase it.
+
+## 14. Loki storage capacity — runbooks
+
+Rules: `devops/alerts/templates/loki-storage-capacity.yaml`. Both watch the one
+Loki volume, `storage-loki-0` in `monitoring` (50Gi).
+
+Loki is the only store of workload logs, and a full volume stops ingestion with
+no error anyone sees. Unlike MinIO, Loki can be recovered by cutting retention:
+the compactor deletes everything older than `retention_period`
+(`devops/loki.yaml`, 60 days).
+
+### LokiPVCSpaceLow
+### LokiPVCSpaceCritical
+`LokiPVCSpaceLow` (< 20% free, 30m, **warning**) and `LokiPVCSpaceCritical`
+(< 10% free, 10m, **critical**).
+
+1. Find what grew. In Grafana, `sum by (container) (bytes_over_time({namespace=~"vprod|vstag"}[1h]))`
+   shows the heaviest writers. Fly services write about one line per unit of work
+   (`documentation/logging.md`); a container far above its usual volume is the
+   cause, and the fix is in its log calls.
+2. Buy room **in the repo**: lower `loki.config.limits_config.retention_period`
+   in `devops/loki.yaml`, or raise `loki.persistence.size`, then apply with the
+   `helm upgrade loki …` in `devops/LOGGING.md`. The compactor applies a shorter
+   retention within one compaction cycle plus `retention_delete_delay` (2h).
+3. Set retention back once the source is fixed.

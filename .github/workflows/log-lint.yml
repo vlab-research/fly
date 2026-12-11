@@ -1,0 +1,22 @@
+name: log-lint
+
+# Fails when Fly source writes whole objects or payloads into logs. The rules
+# and the allow-list are described in documentation/logging.md. Runs on every
+# pull request and push to main: a log line can be added from any directory.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Lint self-test
+        run: python3 -I devops/lint_logs_test.py
+      - name: Lint log call sites
+        run: python3 -I devops/lint-logs.py

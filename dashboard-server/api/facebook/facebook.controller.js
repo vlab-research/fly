@@ -1,5 +1,6 @@
 const fb = require('../../config').FACEBOOK;
 const r2 = require('r2');
+const { log, providerErrFields } = require('../../lib/log');
 
 
 exports.exchangeToken = async (req, res) => {
@@ -11,7 +12,7 @@ exports.exchangeToken = async (req, res) => {
 
   if (r.error) {
     // TODO: put into general error handling (next)
-    console.error(r.error);
+    log.error(providerErrFields(r.error), 'facebook request failed');
     return res.status(400).json(r.error);
   }
 
@@ -38,7 +39,7 @@ exports.addWebhooks = async (req, res) => {
 
   if (r.error) {
     // TODO: put into general error handling (next)
-    console.error(r.error);
+    log.error(providerErrFields(r.error), 'facebook request failed');
     return res.status(400).json(r.error);
   }
 
@@ -55,7 +56,7 @@ exports.addGetStarted = async (req, res) => {
 
   if (r.error) {
     // TODO: put into general error handling (next)
-    console.error(r.error);
+    log.error(providerErrFields(r.error), 'facebook request failed');
     return res.status(400).json(r.error);
   }
 

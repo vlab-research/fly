@@ -4,7 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,24 +16,29 @@ import (
 	"github.com/vlab-research/exodus/db"
 	"github.com/vlab-research/exodus/executor"
 	"github.com/vlab-research/exodus/sender"
+	"github.com/vlab-research/fly/logging"
 )
 
 func main() {
 	mode := flag.String("mode", "executor", "Mode: api or executor")
 	flag.Parse()
 
+	if err := logging.Init("exodus", os.Getenv("LOG_LEVEL")); err != nil {
+		logging.Fatal("exodus cannot start", logging.Err(err))
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("Failed to load config: %v", err)
+		logging.Fatal("failed to load config", logging.Err(err))
 	}
 
 	if err := cfg.Validate(*mode); err != nil {
-		log.Fatalf("Invalid config for mode %s: %v", *mode, err)
+		logging.Fatal("invalid config", slog.String("mode", *mode), logging.Err(err))
 	}
 
 	database, err := db.New(cfg.ConnectionString())
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		logging.Fatal("failed to connect to database", logging.Err(err))
 	}
 	defer database.Close()
 
@@ -43,7 +48,7 @@ func main() {
 	case "executor":
 		runExecutor(cfg, database)
 	default:
-		log.Fatalf("Invalid mode: %s (must be 'api' or 'executor')", *mode)
+		logging.Fatal("invalid mode: must be api or executor", slog.String("mode", *mode))
 	}
 }
 
@@ -57,16 +62,16 @@ func runAPI(cfg *config.Config, database *db.DB) {
 	serverErr := make(chan error, 1)
 	go func() {
 		addr := fmt.Sprintf(":%d", cfg.Port)
-		log.Printf("Starting exodus API server on %s", addr)
+		slog.Info("api server starting", slog.String("addr", addr))
 		serverErr <- server.Run(addr)
 	}()
 
 	select {
 	case <-ctx.Done():
-		log.Println("Shutting down gracefully...")
+		slog.Info("api server shutting down")
 	case err := <-serverErr:
 		if err != nil {
-			log.Fatalf("Server failed: %v", err)
+			logging.Fatal("api server failed", logging.Err(err))
 		}
 		return
 	}
@@ -75,10 +80,10 @@ func runAPI(cfg *config.Config, database *db.DB) {
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Shutdown error: %v", err)
+		logging.Fatal("api server shutdown failed", logging.Err(err))
 	}
 
-	log.Println("Server stopped")
+	slog.Info("api server stopped")
 }
 
 func runExecutor(cfg *config.Config, database *db.DB) {
@@ -86,16 +91,16 @@ func runExecutor(cfg *config.Config, database *db.DB) {
 	// db.DB implements both BailStore and QueryExecutor interfaces
 	exec := executor.New(database, database, snd, cfg.MaxBailUsers)
 
-	ctx := context.Background()
+	// SIGTERM (a job deadline or pod eviction) stops sending; the run in progress
+	// saves the attempts it has made and is left unfinished.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	log.Println("Starting exodus executor...")
 	if cfg.DryRun {
-		log.Println("DRY RUN MODE - no bailouts will be sent")
+		slog.Info("dry run: no bailouts will be sent")
 	}
 
 	if err := exec.Run(ctx); err != nil {
-		log.Fatalf("Executor failed: %v", err)
+		logging.Fatal("executor failed", logging.Err(err))
 	}
-
-	log.Println("Executor completed successfully")
 }

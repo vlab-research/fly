@@ -279,6 +279,21 @@ both unit and integration tests on every change to `exporter/`,
 workflow itself. The workflow fails if integration tests would skip (guard
 against broken DB setup), not just if they fail.
 
+## Logging
+
+One JSON object per line on stdout, written by `JsonFormatter` in
+`exporter/log.py`, installed by `app()` (tests do not install it). Fields:
+`ts` (RFC 3339 UTC, ms, `Z`), `level` (`debug|info|warn|error`; `WARNING`
+becomes `warn`, `CRITICAL` becomes `error`), `service: "exporter"`, `msg` and
+whatever is passed in `extra=`. `LOG_LEVEL` sets the level (default `INFO`).
+
+- Messages are constants; variable data goes in `extra=` (`export_id`,
+  `survey`, counts, `worker`). `set_metadata` fields are logged as `meta_<key>`.
+- `exc_info=True` fills `err` (first line of the exception message) and `stack`
+  (type, first message line, frames) as one string.
+- The keys `md`, `qa`, `state_json`, `newState`, `responses`, `text`, `body` and
+  `message` are dropped from every line. Test: `tests/test_log.py`.
+
 ## Object Keys
 
 Every artifact is written to `exports/<sha256(email)[:16]>/<survey_name><artifact>.csv.gz`

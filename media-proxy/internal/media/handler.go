@@ -3,9 +3,10 @@ package media
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 
-	"go.uber.org/zap"
+	"github.com/vlab-research/fly/logging"
 )
 
 // Handler is the imperative shell: it calls the pure functions above to decide
@@ -17,14 +18,14 @@ import (
 type Handler struct {
 	Store  ObjectStore
 	Prefix string
-	Logger *zap.Logger
+	Logger *slog.Logger
 }
 
-// NewHandler builds a Handler. A nil logger is replaced with a no-op so tests
-// and callers never have to supply one.
-func NewHandler(store ObjectStore, prefix string, logger *zap.Logger) *Handler {
+// NewHandler builds a Handler. A nil logger falls back to the slog default,
+// which is what main installs.
+func NewHandler(store ObjectStore, prefix string, logger *slog.Logger) *Handler {
 	if logger == nil {
-		logger = zap.NewNop()
+		logger = slog.Default()
 	}
 	return &Handler{Store: store, Prefix: prefix, Logger: logger}
 }
@@ -72,9 +73,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The status line and headers are already on the wire, so there is no
 		// way to signal this to the client. Log it and let the truncated
 		// response speak for itself.
-		h.Logger.Warn("truncated media response",
-			zap.String("key", key),
-			zap.Error(err))
+		h.Logger.Warn("truncated media response", slog.String("key", key), logging.Err(err))
 	}
 }
 
@@ -90,9 +89,7 @@ func (h *Handler) writeStoreError(w http.ResponseWriter, key string, err error) 
 		writeError(w, http.StatusNotFound)
 		return
 	}
-	h.Logger.Error("storage read failed",
-		zap.String("key", key),
-		zap.Error(err))
+	h.Logger.Error("storage read failed", slog.String("key", key), logging.Err(err))
 	writeError(w, http.StatusBadGateway)
 }
 

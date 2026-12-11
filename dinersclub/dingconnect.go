@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v4/pgxpool"
@@ -375,14 +376,18 @@ func (p *DingConnectProvider) resolutionFailure(result *Result, event *PaymentEv
 			// Fail loud rather than inventing a code. A reason added upstream
 			// arrives here unmapped, and pretending to understand it would
 			// classify it by accident.
-			log.Printf("DinersClub dingconnect saw an unmapped resolution reason %q for user %s: %s. Add it to resolutionReasonToCode.",
-				re.Reason, event.Userid, re.Message)
+			slog.Warn("unmapped dingconnect resolution reason",
+				append(paymentAttrs(event), slog.String("reason", string(re.Reason)))...)
 			setResolutionReason(result, re.Reason)
 			return formatDingConnectError(result, event, re.Message, string(re.Reason))
 		}
 		if mapped.drift != "" {
 			recordPinDrift(mapped.drift)
-			log.Printf("DinersClub dingconnect PIN DRIFT (%s) for user %s: %s", mapped.drift, event.Userid, re.Message)
+			slog.Warn("dingconnect pin drift", append(paymentAttrs(event),
+				slog.String("error_tag", "PIN_DRIFT"),
+				slog.String("error_code", mapped.code),
+				slog.String("drift", mapped.drift),
+				slog.String("reason", string(re.Reason)))...)
 		}
 		setResolutionReason(result, re.Reason)
 		return formatDingConnectError(result, event, re.Message, mapped.code)
@@ -405,9 +410,11 @@ func (p *DingConnectProvider) checkDelivered(event *PaymentEvent, res dingconnec
 	}
 	if delivered < expected-0.001 || delivered > expected+0.001 {
 		recordDeliveredOutOfWindow()
-		log.Printf("DinersClub dingconnect DELIVERED %v %s for user %s but expected %v from sku %s at send_value %v. The catalogue and the realised price disagree.",
-			delivered, res.Resolution.Currency, event.Userid, expected,
-			res.Resolution.SkuCode, res.Resolution.SendValue)
+		// The size of the mismatch, as a share of what was expected, says how
+		// far the catalogue is off without logging what the respondent got.
+		slog.Warn("dingconnect delivered value outside expected", append(paymentAttrs(event),
+			slog.String("sku", res.Resolution.SkuCode),
+			slog.Float64("mismatch_pct", mismatchPct(expected, delivered)))...)
 	}
 }
 
@@ -466,8 +473,13 @@ func warnOnExactMatchWindow(event *PaymentEvent, details *DingConnectPaymentDeta
 	if details.Tolerance > 0 {
 		return
 	}
-	log.Printf("DinersClub dingconnect payment for user %s declares amount %v %s with tolerance 0, so only an exact delivered match is accepted. If a rounding rule or a commission change moves the delivered value by any amount, this payment fails as PIN_DRIFT. Set a tolerance unless an exact match is genuinely intended.",
-		event.Userid, details.Amount, details.AmountCurrency)
+	slog.Warn("dingconnect payment declares tolerance 0", paymentAttrs(event)...)
+}
+
+// mismatchPct is (delivered - expected) as a percentage of expected, rounded
+// to two decimals.
+func mismatchPct(expected, delivered float64) float64 {
+	return math.Round((delivered-expected)/expected*10000) / 100
 }
 
 func dingSettings(details *DingConnectPaymentDetails) []dingconnect.Setting {

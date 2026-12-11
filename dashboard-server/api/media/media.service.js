@@ -47,6 +47,7 @@ const {
 } = require('./media.core');
 const { classifyAccount } = require('./media.providers');
 const { uploadHandle } = require('./media.handles');
+const { log } = require('../../lib/log');
 
 class MediaFailure extends Error {
   constructor(message) {
@@ -105,7 +106,7 @@ function makeService({ credentialQuery, mediaQuery, storage, platformUpload, med
     try {
       accounts = await credentialQuery.getMessagingAccounts({ email });
     } catch (e) {
-      console.error(`[media] fan-out: could not list accounts for ${email}: ${e.message}`);
+      log.error({ err: e, asset_id: assetId }, 'media fan-out could not list accounts');
       return NO_FAN_OUT;
     }
 
@@ -123,7 +124,7 @@ function makeService({ credentialQuery, mediaQuery, storage, platformUpload, med
     const failed = results.filter(r => r.status === 'rejected');
     // Logged, never thrown. The reconciler fixes these on the next tick.
     failed.forEach(r => {
-      console.warn(`[media] fan-out failed for asset ${assetId}: ${r.reason && r.reason.message}`);
+      log.warn({ err: r.reason, asset_id: assetId }, 'media fan-out failed');
     });
 
     return {
@@ -174,7 +175,7 @@ function makeService({ credentialQuery, mediaQuery, storage, platformUpload, med
         assetId: asset.id,
         file: { buffer: file.buffer, filename, contentType: mimeType, mediaType },
       }).catch(e => {
-        console.error(`[media] fan-out crashed for asset ${asset.id}: ${e.message}`);
+        log.error({ err: e, asset_id: asset.id }, 'media fan-out crashed');
         return NO_FAN_OUT;
       });
 

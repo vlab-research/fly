@@ -28,7 +28,6 @@ import (
 	"testing"
 
 	"github.com/vlab-research/fly/message-worker/types"
-	"go.uber.org/zap"
 )
 
 // capturingFacebookServer stands in for the Facebook Graph API /me/messages
@@ -91,7 +90,7 @@ func sendThroughWorker(t *testing.T, fbServer *capturingFacebookServer, cmd type
 	client := NewMessengerClient(fbServer.server.URL, NewStaticTokenStore("test-token"))
 	clients := map[types.PlatformType]MessageSender{types.PlatformMessenger: client}
 	producer := &mockEventProducer{}
-	worker := NewWorker(clients, producer, mockBot.URL(), zap.NewNop())
+	worker := NewWorker(clients, producer, mockBot.URL())
 
 	cmdJSON, err := json.Marshal(cmd)
 	if err != nil {
