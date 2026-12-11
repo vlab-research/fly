@@ -1,0 +1,37 @@
+# Secret scanning for this repository. This repo is PUBLIC: anything committed
+# here is published, and stays in git history after it is deleted.
+#
+# Why this file exists: on 2026-08-11 a DingConnect API key was committed in
+# two planning documents (one of them inside a warning never to commit it) and
+# was public until 2026-12-04, when it was used to buy ~$2,960 of gift cards.
+# gitleaks' default rules caught one of its three occurrences, because a
+# DingConnect key has no recognisable prefix. The rule below closes that gap.
+#
+# Run locally:  gitleaks git --config .gitleaks.toml          (history)
+#               gitleaks dir --config .gitleaks.toml .         (working tree)
+# Enforced by .pre-commit-config.yaml and .github/workflows/secret-scan.yml.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "dingconnect-api-key"
+description = "DingConnect API key (22-char base64, no prefix) near a word that names it"
+regex = '''(?i)(?:ding\w*|api[_ -]?key|current value)[^\n]{0,60}?[`"'=:\s]([A-Za-z0-9+/]{20,24}={0,2})(?:[`"'\s,;)]|$)'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["ding", "api_key", "api-key", "api key", "apikey", "current value"]
+
+# A real key mixes letters and digits; prose is full of CamelCase identifiers
+# (AccountNumberInvalid, CreateFullMessagesExport) that are letters only.
+[[rules.allowlists]]
+regexTarget = "secret"
+regexes = ['''^[A-Za-z]+$''']
+
+[allowlist]
+description = "Values that are public by design"
+regexTarget = "line"
+regexes = [
+  # An Auth0 SPA client ID ships to every browser that loads the dashboard.
+  '''REACT_APP_AUTH0_CLIENT_ID''',
+]

@@ -1,5 +1,12 @@
 # Secrets & Environment Configuration
 
+> **This model is being replaced.** A key kept exactly as this page describes, in a
+> gitignored `.env` file, was copied by an agent into a planning document, committed
+> to this public repository, and used to buy $2,959.51 of gift cards: see
+> [`incidents/2026-12-04-dingconnect-key-leak.md`](incidents/2026-12-04-dingconnect-key-leak.md).
+> Until the replacement lands, never paste a value from an `.env` file into any other
+> file, and expect every commit to be scanned (`.gitleaks.toml`).
+
 All Kubernetes secrets are derived from **gitignored `.env` files** in the repo.
 The `.env` file is the source of truth; the cluster secret is a build artifact of
 it. Nothing is ever edited directly in the cluster.
