@@ -43,7 +43,7 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.85: MCP export text matches exporter v0.8.1; see production.yaml.
 # v0.0.87: 360dialog connect form, partner webhook tokens, media_handle.provider
 #   (VIR-124). REQUIRES MIGRATION 38 and the provider-webhook secret.
-versionDashboard: &vdashboard v0.0.95
+versionDashboard: &vdashboard v0.0.96
 versionBotserver: &vbotserver v0.0.12
 # Off the -wa scheme as of v0.0.5, following dean's precedent in 7c6658ff: the
 # suffix guards WhatsApp work from reaching production, and WhatsApp is in
