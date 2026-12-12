@@ -10,6 +10,7 @@ const {
   READONLY_SCOPES,
   PRESETS,
   parseApiError,
+  fullTimestamp,
   relativeTime,
   expiryText,
   severityRank,
@@ -188,5 +189,16 @@ describe('normalizeCustomScopes', () => {
   it('never invents auth scopes or unknown resources', () => {
     expect(normalizeCustomScopes(['surveys:read'])).not.toContain('auth:write');
     expect(normalizeCustomScopes([])).toEqual([]);
+  });
+});
+
+describe('fullTimestamp', () => {
+  it('renders date and time to the second in local time, zero-padded', () => {
+    expect(fullTimestamp(new Date(2026, 11, 2, 9, 5, 7).toISOString())).toBe('2026-12-02 09:05:07');
+  });
+
+  it('returns an empty string for a missing or unparseable date', () => {
+    expect(fullTimestamp(null)).toBe('');
+    expect(fullTimestamp('not a date')).toBe('');
   });
 });

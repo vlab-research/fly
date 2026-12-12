@@ -4,7 +4,7 @@ import {
   Table, Tag, Tooltip, Typography, Button, Space, Popconfirm, Empty,
 } from 'antd';
 import {
-  relativeTime, expiryText, isExpiringSoon, isExpired, scopesSummary,
+  relativeTime, expiryText, isExpiringSoon, isExpired, scopesSummary, fullTimestamp,
 } from './format';
 
 const { Text } = Typography;
@@ -131,7 +131,6 @@ const byName = (a, b) => String(a.name).localeCompare(String(b.name));
 const byCreated = (a, b) => new Date(a.created_at) - new Date(b.created_at);
 const byExpires = (a, b) => new Date(a.expires_at) - new Date(b.expires_at);
 const byLastUsed = (a, b) => new Date(a.last_used_at || 0) - new Date(b.last_used_at || 0);
-const asDate = d => new Date(d).toLocaleDateString();
 
 /*
  * The key table (design §1.2). Sorting is problem-first (format.js sortKeys,
@@ -160,7 +159,7 @@ const KeyTable = ({
       title: 'Scopes', dataIndex: 'scopes', key: 'scopes', render: renderScopes,
     },
     {
-      title: 'Created', dataIndex: 'created_at', key: 'created_at', render: asDate, sorter: byCreated,
+      title: 'Created', dataIndex: 'created_at', key: 'created_at', render: fullTimestamp, sorter: byCreated,
     },
     {
       title: 'Last used', dataIndex: 'last_used_at', key: 'last_used_at', render: renderLastUsed, sorter: byLastUsed,

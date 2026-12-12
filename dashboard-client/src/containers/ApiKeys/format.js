@@ -93,6 +93,17 @@ export const parseApiError = (err, fallback = 'Request failed') => {
   }
 };
 
+const pad2 = n => String(n).padStart(2, '0');
+
+/** "2026-12-12 09:05:07" in the browser's time zone; "" for a missing or bad date. */
+export const fullTimestamp = (date) => {
+  if (!date) return '';
+  const d = new Date(date);
+  if (!Number.isFinite(d.getTime())) return '';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} `
+    + `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+};
+
 /** "just now" / "3 m ago" / "3 h ago" / "40 d ago" / "never". */
 export const relativeTime = (date, now) => {
   if (!date) return 'never';
