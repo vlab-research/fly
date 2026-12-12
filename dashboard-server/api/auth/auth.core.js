@@ -1,47 +1,69 @@
 'use strict';
 
 /*
- * Functional core of API-key authentication (VIR-37 phase 1).
+ * Functional core of API-key authentication.
  *
  * PURE ONLY. No database, no network, no `Date.now()` — every function that
- * needs the clock takes `now`. The shell is `middleware/auth.js` (verification)
- * and `api/auth/auth.routes.js` (minting and revocation).
+ * needs the clock takes `now`. The shells are `middleware/auth.js`
+ * (verification) and `api/auth/auth.routes.js` (minting and management).
  *
  * THE MODEL
  *
- * A researcher API key is an HS256 JWT plus a `credentials` row. The token is
- * never stored, so the row is the only revocable thing: validity is POSITIVE —
- * a key is live iff its row is live — rather than a denylist of dead tokens.
- * The `jti` claim is what ties one to the other, so deleting a key and creating
- * a new one with the same name does not resurrect the old token.
+ * A researcher API key is an opaque token `fly_<public_id>_<secret>`. The
+ * secret is stored only as SHA-256; validity is POSITIVE — a key is live iff
+ * its api_keys row exists, is unrevoked and unexpired. The public id is the
+ * handle the UI shows and that every management route addresses; it is not
+ * secret. Scopes live on the row and nowhere else, so narrowing a key takes
+ * effect without reissuing it.
  *
- * THREE KINDS OF TOKEN reach this code, all signed with the same secret:
+ * THREE KINDS OF TOKEN reach the verifier, told apart by shape:
  *
- *   1. jti tokens      — minted after this migration. Row required, scopes honoured.
- *   2. legacy api keys — minted before it. No jti, but they DO carry the
- *                        token-name claim, which is what makes them revocable
- *                        by (email, name) instead of not at all.
- *   3. internal service JWTs — replybot signs `{}`, hermes signs `{iat, exp}`.
- *                        No name, no jti, no scopes: no lookup, full access.
+ *   1. Auth0 RS256 — the dashboard SPA's token, verified against Auth0's
+ *      JWKS. Unscoped: always full access for the account it names.
+ *   2. `fly_` opaque keys — the API-key path this core exists for.
+ *   3. HS256 against the shared server secret — INTERNAL SERVICE JWTs only
+ *      (replybot signs `{}`, hermes `{iat, exp}`). No lookup, no scopes:
+ *      unrestricted.
  *
- * Kind 3 is why `exp` is not required by the verifier and why an absent scopes
- * claim means UNRESTRICTED rather than "no permissions".
+ * Kind 3 is why `exp` is not required of HS256 tokens and why an absent
+ * scopes claim means unrestricted rather than "no permissions". Researcher
+ * keys no longer live in that space: every JWT the retired /auth/api-token
+ * routes minted carried a jti, the token-name claim or the scopes claim, and
+ * `isFormerApiKey` refuses those by shape — their rows are gone (migration 46
+ * deleted every api_token row), so honouring one would be honouring a dead
+ * credential. Splitting the shared secret itself is deliberately deferred to
+ * Phase 3: the secret is deployed to replybot, hermes and the dashboard, so
+ * separating them is a cross-service deploy-coordination problem, not a code
+ * change.
  */
 
-// Namespaced to match the existing token-name claim, and so nothing here can
-// ever collide with Auth0's own `scope`/`permissions` claims on RS256 tokens.
+const crypto = require('crypto');
+
+// Namespaced claim names from the retired JWT-key format. Nothing mints them
+// any more; the verifier reads them only to refuse tokens that carry them.
+// The namespace keeps them from colliding with Auth0's own claims.
 const NAME_CLAIM = 'https://vlab.digital/token-name';
 const SCOPES_CLAIM = 'https://vlab.digital/scopes';
 
-// Newly minted researcher keys only. Never applied to internal service JWTs.
-const API_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
+// One lifetime for every key, fixed (plan §4, decided 2026-12-06): long
+// enough that a year-long study never rotates mid-flight, short enough that
+// a leaked key is dead within a year by construction.
+const API_KEY_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
-// How long a credentials-row lookup is cached in-process. Revocation therefore
-// takes effect within this window, per replica — eviction on revoke is local
-// and other replicas wait out the TTL. Short enough that a leaked key is dead
-// in well under a minute; long enough that a busy agent is not one DB
-// round-trip per request.
-const CREDENTIAL_CACHE_TTL_MS = 30 * 1000;
+/*
+ * How long an api_keys-row lookup is cached in-process. Revocation therefore
+ * takes effect within this window, per replica — eviction on revoke is local
+ * and other replicas wait out the TTL. Short enough that a leaked key is dead
+ * in well under a minute; long enough that a busy agent is not one DB
+ * round-trip per request.
+ */
+const API_KEY_CACHE_TTL_MS = 30 * 1000;
+
+const API_KEY_PREFIX = 'fly_';
+// 43 base62 chars carry ~256 bits — the entropy of the 32 random bytes the
+// plan specifies — and fixed lengths let one regex parse every token.
+const PUBLIC_ID_LENGTH = 8;
+const SECRET_LENGTH = 43;
 
 const ANY = '*';
 const READ = 'read';
@@ -110,9 +132,6 @@ function isDelegatedPath(path) {
 const RESOURCES = Array.from(new Set(Object.values(ROUTE_RESOURCES)));
 const ACTIONS = [READ, WRITE, ANY];
 
-// What the MCP work needs: study structure, no respondent data, no writes.
-const SURVEY_READONLY_SCOPES = ['surveys:read'];
-
 function parseScope(scope) {
   const [resource, action] = String(scope).split(':');
   return { resource, action };
@@ -162,7 +181,8 @@ function requiredScope(method, path) {
 }
 
 /*
- * null   -> unrestricted (no scopes claim: legacy keys and internal services)
+ * null   -> unrestricted (internal service JWTs; Auth0 callers, which never
+ *           reach the code that sets this)
  * array  -> restricted to exactly these, even when empty
  *
  * Anything that is neither absent nor a recognisable scope list becomes `[]`,
@@ -173,21 +193,6 @@ function normalizeScopes(value) {
   if (typeof value === 'string') return value.split(/\s+/).filter(Boolean);
   if (Array.isArray(value)) return value.map(String);
   return [];
-}
-
-function scopesFromClaims(claims) {
-  return normalizeScopes(claims && claims[SCOPES_CLAIM]);
-}
-
-function scopesFromDetails(details) {
-  return normalizeScopes(details && details.scopes);
-}
-
-// The credentials row wins when it has scopes, so narrowing a key's scopes
-// takes effect without reissuing it. Our own mint path writes both sides
-// identically, so they only diverge if someone edits the row.
-function effectiveScopes(claimScopes, rowScopes) {
-  return rowScopes !== null && rowScopes !== undefined ? rowScopes : claimScopes;
 }
 
 function isAuthorized(scopes, method, path) {
@@ -208,11 +213,14 @@ function isAuthorized(scopes, method, path) {
 /*
  * Attenuation: a key may only mint a key no more powerful than itself.
  *
- * `callerScopes === null` is today's unscoped researcher key and can grant
- * anything. A `requested` of null is the same thing on the other side —
- * "no scopes" is a request for FULL ACCESS, not for nothing, so it is checked
- * as `*`. Reading it as an empty list instead would let any scoped key mint an
- * unscoped one and make the whole scheme decorative.
+ * `callerScopes === null` is an unscoped caller (Auth0, internal services)
+ * and can grant anything. A `requested` of null is the same thing on the
+ * other side — "no scopes" is a request for FULL ACCESS, not for nothing, so
+ * it is checked as `*`. Reading it as an empty list instead would let any
+ * scoped key mint an unscoped one and make the whole scheme decorative.
+ *
+ * The same test answers "is this a narrowing?" for PATCH: new scopes must
+ * every one be granted by the scopes already on the row.
  */
 function canGrantScopes(callerScopes, requested) {
   if (callerScopes === null || callerScopes === undefined) return true;
@@ -245,48 +253,105 @@ function validateScopes(requested) {
 }
 
 /*
- * Cache keys, derived here so the verifier that fills the cache and the revoke
- * route that evicts from it cannot disagree about a key's identity.
+ * v2 mint validation: scopes are REQUIRED. "Full access" is the explicit,
+ * badged choice ["*"], never the absence of a list (plan §1.4) — an absent
+ * list used to mean unrestricted, which is exactly the H1 hole v2 closes.
  */
-function jtiCacheKey(jti) {
-  return `jti:${jti}`;
-}
-
-function nameCacheKey(email, name) {
-  return `name:${email} ${name}`;
+function validateApiKeyScopes(requested) {
+  if (requested === null || requested === undefined) {
+    return { ok: false, error: 'scopes are required — for full access, request ["*"] explicitly' };
+  }
+  // The v2 surface takes an array, full stop: the space-delimited string was
+  // an artifact of the retired JWT scopes claim.
+  if (!Array.isArray(requested)) {
+    return { ok: false, error: 'scopes must be an array of strings' };
+  }
+  return validateScopes(requested);
 }
 
 /*
- * What the verifier has to look up for a token, or null when there is nothing
- * to look up (an internal service JWT).
+ * Token grammar: fly_ + 8 base62 public id + "_" + 43 base62 secret. Parsing
+ * is strict — anything else is not ours to interpret, and the verifier
+ * answers it with the same 401 as an unknown id so the response is not an
+ * oracle on which ids exist.
  */
-function apiTokenLookup(claims) {
-  if (!claims) return null;
-  if (claims.jti) return { kind: 'jti', jti: claims.jti, cacheKey: jtiCacheKey(claims.jti) };
+const API_KEY_RE = new RegExp(
+  `^${API_KEY_PREFIX}([A-Za-z0-9]{${PUBLIC_ID_LENGTH}})_([A-Za-z0-9]{${SECRET_LENGTH}})$`,
+);
 
-  const name = claims[NAME_CLAIM];
-  const email = claims.email;
-  if (name && email) {
-    return { kind: 'name', email, name, cacheKey: nameCacheKey(email, name) };
-  }
-  return null;
+function parseApiKey(token) {
+  const match = API_KEY_RE.exec(String(token || ''));
+  return match ? { publicId: match[1], secret: match[2] } : null;
 }
 
-function buildApiTokenClaims({ email, name, jti, scopes }) {
-  const claims = { email, [NAME_CLAIM]: name, jti };
-  if (scopes) claims[SCOPES_CLAIM] = scopes;
-  return claims;
+/*
+ * The token a key's owner presents: the ROW's public id plus the current
+ * secret. Mint and rotate both build it from the row's own id — the id
+ * generateApiKey draws is for new rows only, and a rotate that returned a
+ * token under a fresh id would mint a token that verifies against nothing.
+ */
+function apiKeyToken(publicId, secret) {
+  return `${API_KEY_PREFIX}${publicId}_${secret}`;
 }
 
-function buildApiTokenDetails({ name, jti, scopes, now, ttlSeconds = API_TOKEN_TTL_SECONDS }) {
-  const details = {
-    name,
-    jti,
-    issued_at: new Date(now).toISOString(),
-    expires_at: new Date(now + ttlSeconds * 1000).toISOString(),
-  };
-  if (scopes) details.scopes = scopes;
-  return details;
+/*
+ * SHA-256 is the whole storage story: the secret is 256-bit random, so there
+ * is no offline brute-force to slow down and no slow hash is needed.
+ */
+function hashSecret(secret) {
+  return crypto.createHash('sha256').update(String(secret)).digest();
+}
+
+/*
+ * Constant-time compare of the presented secret's hash against the stored
+ * one. timingSafeEqual throws on unequal lengths, so a stored hash that is
+ * not a SHA-256-length buffer (a corrupted row) is a non-match, not a crash.
+ */
+function secretsMatch(presentedHash, storedHash) {
+  if (!Buffer.isBuffer(storedHash) || storedHash.length !== presentedHash.length) return false;
+  return crypto.timingSafeEqual(presentedHash, storedHash);
+}
+
+/*
+ * The cache value for a public id: the row fields the verifier re-checks on
+ * every request. expiresAt and revokedAt ride along so those checks run
+ * against the clock each time — a key expires exactly at expires_at, and a
+ * revocation lands at eviction time locally and within the TTL elsewhere,
+ * rather than whenever a lookup happened to re-run.
+ */
+function apiKeyCacheValue(row) {
+  return row ? {
+    secretHash: row.secret_hash,
+    scopes: row.scopes,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+    email: row.email,
+  } : null;
+}
+
+function keyStatus(value, now) {
+  if (value.revokedAt) return 'revoked';
+  if (now >= new Date(value.expiresAt).getTime()) return 'expired';
+  return 'ok';
+}
+
+/*
+ * Cache keys, derived here so the verifier that fills the cache and the
+ * routes that evict from it cannot disagree about a key's identity.
+ */
+function apiKeyCacheKey(publicId) {
+  return `apikey:${publicId}`;
+}
+
+/*
+ * The retired JWT-key detector. Every researcher key the old /auth/api-token
+ * routes minted carried a jti, the token-name claim or the scopes claim;
+ * their rows are gone, so any of these on an HS256 token is a dead
+ * credential. Internal service JWTs ({} / {iat, exp}) and the email-only
+ * test convention carry none of them.
+ */
+function isFormerApiKey(claims) {
+  return Boolean(claims && (claims.jti || claims[NAME_CLAIM] || claims[SCOPES_CLAIM]));
 }
 
 /*
@@ -294,9 +359,9 @@ function buildApiTokenDetails({ name, jti, scopes, now, ttlSeconds = API_TOKEN_T
  * eviction behaviour is asserted by passing `now` rather than by sleeping.
  *
  * `get` returns `undefined` for a miss and the stored value otherwise, so a
- * cached `null` (token known not to exist) is distinguishable from a miss.
- * Negative caching is the point: an attacker replaying random jtis must not
- * turn into one database read per request.
+ * cached `null` (public id known not to exist) is distinguishable from a miss.
+ * Negative caching is the point: an attacker replaying random public ids must
+ * not turn into one database read per request.
  */
 function makeTtlCache({ ttlMs, maxEntries = 5000 }) {
   const entries = new Map();
@@ -333,28 +398,31 @@ function makeTtlCache({ ttlMs, maxEntries = 5000 }) {
 module.exports = {
   NAME_CLAIM,
   SCOPES_CLAIM,
-  API_TOKEN_TTL_SECONDS,
-  CREDENTIAL_CACHE_TTL_MS,
+  API_KEY_PREFIX,
+  PUBLIC_ID_LENGTH,
+  SECRET_LENGTH,
+  API_KEY_TTL_MS,
+  API_KEY_CACHE_TTL_MS,
   ROUTE_RESOURCES,
   DELEGATED_RESOURCES,
   isDelegatedPath,
   RESOURCES,
   ACTIONS,
-  SURVEY_READONLY_SCOPES,
   actionForMethod,
   requiredScope,
   scopeGrants,
   normalizeScopes,
-  scopesFromClaims,
-  scopesFromDetails,
-  effectiveScopes,
   isAuthorized,
   canGrantScopes,
   validateScopes,
-  jtiCacheKey,
-  nameCacheKey,
-  apiTokenLookup,
-  buildApiTokenClaims,
-  buildApiTokenDetails,
+  validateApiKeyScopes,
+  parseApiKey,
+  apiKeyToken,
+  hashSecret,
+  secretsMatch,
+  apiKeyCacheValue,
+  keyStatus,
+  apiKeyCacheKey,
+  isFormerApiKey,
   makeTtlCache,
 };

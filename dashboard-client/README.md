@@ -124,6 +124,25 @@ src/
   Meta's Embedded Signup, or pasting a 360dialog API key
   (`documentation/360dialog-dashboard.md`). Connected Accounts lists the two
   kinds of `whatsapp_business` row under separate entries by `details.provider`
+- **Access** — the page at `/` (Navbar's first item): everything that grants
+  access, in two cards. The **API-keys card** (`containers/ApiKeys/`) is the v2
+  key surface — problem-first table, role presets at mint (Full study
+  management / Read-only / Custom / Full access), one-time reveal, rotate,
+  soft revoke, Show-revoked toggle; `ApiKeys/format.js` is the pure logic and
+  `format.test.js` pins it. The **connected-services card**
+  (`containers/Access/ServicesCard.js`) renders today's Connected Accounts
+  rows at today's fidelity (Typeform included) and links each row to its
+  existing connect flow; per-provider management (replace-secret,
+  disconnect, last-updated) is Phase 2 of
+  `planning/credentials-and-api-keys.md`. `/connect/api-keys` redirects to
+  `/#api-keys`
+- **Reloadly / Secrets / FacebookPages / WhatsAppEmbedded / WhatsApp360dialog**
+  — the connect flows the services card links into, routed under `/connect/*`
+  in `root.js`. Every credential read is redacted server-side to the
+  `CREDENTIAL_REGISTRY` allowlist (dashboard-server
+  `api/credentials/credentials.core.js`), so the Reloadly and Secrets edit
+  forms are **replace-style**: a secret input left blank keeps the stored value
+  on save
 - **Media** — the media library: upload a file, get a permanent URL to paste into a survey. See "Media library" below
 - **MessageTemplates** — creates/manages utility message templates per `(account_id, name, language)` for out-of-window sends, on **both** Messenger pages and WhatsApp numbers (`accounts.js` merges the two). Listed name-first, since a survey field names a template but not a platform, so one name is normally registered once per account with independent statuses. **Duplicate** (`/message-templates/new?duplicate=<id>`) pre-fills body and buttons from an existing registration so placeholder and button shape stays in agreement across accounts. See `documentation/utility-messages.md` (Messenger) and `documentation/whatsapp-templates.md` (WhatsApp, and the cross-platform model)
 - **Tickets** — support inbox UI (split list/detail layout with open/closed tabs, Markdown-rendered conversations via the shared `src/components/Markdown` component) backed entirely by Linear (no local storage); see `documentation/tickets.md`

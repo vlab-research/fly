@@ -10,24 +10,33 @@ const Reloadly = () => {
   const query = new URLSearchParams(location.search);
   const key = query.get('key');
 
-  const [cred, setCred] = useState(null);
+  const [editing] = useState(!!key);
   const [items, setItems] = useState([]);
 
   const getCredentials = async () => {
-    const res = await api.fetcher({
-      path: '/credentials', method: 'GET',
-    });
-    const allCreds = await res.json();
-    const rCred = allCreds.filter(e => e.entity === 'reloadly' && e.key === key)[0];
-    setCred(rCred);
+    // The client id is public and prefilled; the secret is never returned by
+    // the server, so it can only ever be replaced, never read back.
+    let id = '';
 
-    const id = rCred && rCred.details && rCred.details.id ? rCred.details.id : '';
-    const secret = rCred && rCred.details && rCred.details.secret ? rCred.details.secret : '';
+    if (key) {
+      const res = await api.fetcher({
+        path: '/credentials', method: 'GET',
+      });
+      const allCreds = await res.json();
+      const rCred = allCreds.filter(e => e.entity === 'reloadly' && e.key === key)[0];
+      id = rCred && rCred.details && rCred.details.id ? rCred.details.id : '';
+    }
 
     const items = [
       { name: 'key', label: 'Name', initialValue: key, input: <Input disabled={!!key} /> },
       { name: 'api_client_id', label: 'API Client ID', initialValue: id, input: <Input /> },
-      { name: 'api_client_secret', label: 'API Client Secret', initialValue: secret, input: <Input.Password /> },
+      {
+        name: 'api_client_secret',
+        label: 'API Client Secret',
+        initialValue: '',
+        input: <Input.Password placeholder={editing ? 'Leave blank to keep the current secret' : ''} />,
+        required: !editing,
+      },
     ]
 
     setItems(items);
@@ -37,16 +46,27 @@ const Reloadly = () => {
     getCredentials();
   }, []);
 
-  const handleCreate = async ({ key, api_client_id: id, api_client_secret: secret }) => {
-    if (!id || !secret) {
-      alert('You must provide valid credentials.');
-      return;
+  const handleCreate = async ({ key: name, api_client_id: id, api_client_secret: secret }) => {
+    if (!id || (!editing && !secret)) {
+      alert('You must provide an API Client ID, and a secret for a new connection.');
+      return false;
     }
 
-    const body = { entity: 'reloadly', key, details: { id, secret } };
-    await api.fetcher({
-      path: '/credentials', method: cred ? 'PUT' : 'POST', body, raw: true,
+    const details = { id };
+    if (secret) details.secret = secret;
+
+    const res = await api.fetcher({
+      path: '/credentials', method: editing ? 'PUT' : 'POST',
+      body: { entity: 'reloadly', key: name, details }, raw: true,
     });
+
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      alert((e.error && e.error.message) || 'Saving the Reloadly credentials failed.');
+      return false;
+    }
+
+    return true;
   };
 
   const description = `To connect to Reloadly provide your "API Client ID" and "API Client Secret". You can find these values in the developers section once you have logged into Reloadly.`
@@ -57,7 +77,7 @@ const Reloadly = () => {
       items={items}
       title="Connect Reloadly"
       description={description}
-      successText={!cred ? "Create" : "Update"}
+      successText={!editing ? "Create" : "Update"}
       handleCreate={handleCreate}
       loading={items.length === 0}
     />

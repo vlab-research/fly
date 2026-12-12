@@ -13,31 +13,32 @@ marked **undetermined** rather than guessed — see "Known gaps" at the end.
 ## Authentication
 
 Every request carries `Authorization: Bearer <token>` against
-`https://<dashboard-server>/api/v1`. The token is an **API key**: an HS256 JWT
-minted by the researcher, tied to their email, and usable on every endpoint in
-this document and on the MCP endpoint in §9. The mechanism lives in
-`dashboard-server/api/auth/auth.core.js`; the implementation detail is in
-`dashboard-server/README.md` and only what an API consumer has to act on is
-repeated here.
+`https://<dashboard-server>/api/v1`. The token is an **API key**: an opaque
+`fly_…` string minted by the researcher, tied to their account, and usable on
+every endpoint in this document and on the MCP endpoint in §9. The mechanism
+lives in `dashboard-server/api/auth/auth.core.js`; the implementation detail
+is in `dashboard-server/README.md` and only what an API consumer has to act
+on is repeated here.
 
 ### Getting a key
 
-```
-POST /api/v1/auth/api-token
-{ "name": "hpv-agent", "scopes": ["surveys:read", "surveys:write"] }
+Keys are created in the dashboard's **Access** page
+([fly.vlab.digital](https://fly.vlab.digital)) — there is no API-only path a
+fresh agent can bootstrap from, by design: minting needs a human (or a
+deliberate Full-access key). Each key gets a **name** (unique among your
+active keys) and a **role**:
 
-201 { "name": "hpv-agent", "token": "eyJ…", "scopes": [...], "expiresAt": "…" }
-```
+| Role | What it grants |
+|---|---|
+| **Full study management** | read+write on everything a study touches — surveys, responses, exports, media, templates, bails, accounts, platform notices. The default for agents. |
+| **Read-only** | every read above, no writes |
+| **Custom…** | exactly the scopes you pick |
+| **Full access** | everything, including creating and revoking keys |
 
-**The token is shown once and never stored**, so there is no endpoint that reads
-it back — losing it means minting another. Names are unique, and uniqueness is
-*global* rather than per user, so a name already taken by anyone is a `400`.
-Newly minted keys **expire after 90 days**; keys minted before this scheme
-existed never expire and are unaffected.
-
-Minting itself needs the `auth:write` scope, and a key can only grant scopes it
-already holds — so an agent's key normally cannot mint more keys, which is the
-intent.
+**The token is shown once and never stored**, so there is no endpoint that
+reads it back — losing it means minting another. Every key lives **365 days**
+from mint; rotating it re-arms the same key for another year. A key minted by
+a key (only a Full-access one can) is attributed to that key in the audit log.
 
 ### Scopes
 
@@ -54,9 +55,9 @@ structure without reading respondents' answers.
 
 Three things will surprise you:
 
-- **A key minted with no `scopes` is unrestricted**, not powerless. That is the
-  backward-compatibility rule for keys that predate scoping, and it applies to
-  new keys too.
+- **`auth` scopes are never granted by a role preset or Custom.** Only the
+  badged Full access role includes key management, so an ordinary agent key
+  cannot mint or revoke keys — including its own replacement.
 - **`/typeform` counts as `surveys`, not as `credentials`.** A `surveys:read`
   key can `GET /api/v1/typeform/form` — the check the runbook in §8 tells you to
   make — because Typeform is where survey content is authored. It spends only
@@ -70,20 +71,22 @@ rather than retrying.
 
 ### Revocation
 
+Revoke in the Access page, or:
+
 ```
-DELETE /api/v1/auth/api-token?name=hpv-agent
+DELETE /api/v1/auth/api-keys/<public_id>
 ```
 
-By **name**, not by token: the name is the only handle that survives the token
-being shown once, and a token in a URL is a token in the access log. Scoped to
-the caller's email, so a globally-unique name is still only revocable by its
-owner. `404` if there is no such key.
+The public id is the `fly_…` handle the Access page shows. Scoped to the
+owner, so a key can only ever be revoked by its owner. `404` if there is no
+such key; revoking an already-revoked key is a `200`, not an error.
 
-Revocation is a delete of the underlying credential row, and validity is
-positive — a key is live only while its row is. There is a **30-second
-in-process cache per replica**, so a revoked key can keep working for up to 30
-seconds on replicas other than the one that served the DELETE. Treat revocation
-as "dead within a minute", not "dead instantly".
+Validity is positive — a key is live only while its row is — and there is a
+**30-second in-process cache per replica**, so a revoked key can keep working
+for up to 30 seconds on replicas other than the one that served the revoke.
+Treat revocation as "dead within a minute", not "dead instantly". Rotating a
+key (new secret, same name and scopes) kills the old secret on the same
+schedule.
 
 ---
 
@@ -428,11 +431,24 @@ survey id. Do not read a `404` here as "the survey was deleted".
 ## 6. Credentials
 
 `GET /api/v1/credentials` returns the caller's credentials, deduped to the
-newest row per `(entity, key)`, as `{entity, key, details, created}`
-(`dashboard-server/queries/credentials/credentials.queries.js` `get`).
+newest row per `(entity, key)`, as `{entity, key, created}` plus whatever
+`details` the entity's registry entry declares public
+(`dashboard-server/api/credentials/credentials.core.js`). **The name is public;
+everything not declared public never leaves the server.** `secrets`,
+`typeform_token`, `api_token` and any unregistered entity return no `details`
+at all.
+
 `POST /api/v1/credentials` takes `{entity, key, details}` and always inserts —
-it never updates. `PUT` updates in place and returns `404` if no
-`(entity, key)` row matches.
+it never updates. `PUT` updates in place and returns `404` if no `(entity,
+key)` row matches. Both verbs **reject `api_token` and
+`whatsapp_registration_pin`** (`400 forbidden_entity`) — `api_token` rows no
+longer exist (v2 keys live in their own `api_keys` table, and the guard stays
+so nothing can ever write one again), and the PIN is written only by
+`/whatsapp/register`. On `PUT`, a secret field that is absent or empty keeps the stored
+value; anything sent overwrites it. Secret material crosses the API exactly
+once, on the write that stores it: create and update responses are redacted
+like the list. Errors are one shape — `{error: {message, code}}` — and never
+echo the request body or a driver error.
 
 Credentials are **append-mostly**: readers everywhere take the newest row per
 `(entity, key)`, so re-POSTing an entity is how rotation works.
@@ -445,7 +461,10 @@ Credentials are **append-mostly**: readers everywhere take the newest row per
 | `reloadly` | your own label, referenced as `payment.key` in a field | `{ id, secret }` | `dashboard-client/.../Reloadly.js`, `dinersclub/reloadly.go` |
 | `secrets` | the variable name used in `<< ... >>` templating | `{ value: "<string>" }` | `dashboard-client/.../Secrets.js`, `dinersclub/http_provider.go` |
 | `whatsapp_registration_pin` | the **phone_number_id** | `{ pin }`: the six-digit two-step verification PIN `POST /whatsapp/register` created for that number. Never returned: `GET /credentials` leaves this entity out | `api/whatsapp/whatsapp.deps.js` |
-| `api_token` | the token name | `{ name, jti, issued_at, expires_at }`, plus `scopes` when the key is scoped. Legacy rows hold only `{ name }`. **This row is the API key** — deleting it revokes the token | `dashboard-server/utils/auth/auth.util.js`, `api/auth/auth.core.js` |
+
+`api_token` is gone from this table because it is gone from the database:
+every legacy key row was deleted at the v2 cutover and keys now live in
+`api_keys`, managed through `/auth/api-keys` and the Access page.
 
 `dingconnect` appears as a payment *provider* but deliberately has **no
 credential entity of its own** — it reads `secrets` rows instead
@@ -648,10 +667,11 @@ order. Steps 1–3 are one-time per researcher; 4–6 are per survey.
 
 1. **Connect Typeform.** A `typeform_token` credential must exist for your
    email under the key `<email>:typeform`. It is created by the OAuth callback
-   `GET /api/v1/typeform/auth/:code`, which is a browser flow. Check it exists
-   with `GET /api/v1/typeform/form` — a `401 Do not have Typeform Token for
-   user` means it does not, and **no agent-only path creates it**; a human has
-   to complete the OAuth flow in the dashboard once.
+   `POST /api/v1/typeform/auth` with `{code}` in the body, which is a browser
+   flow. Check it exists with `GET /api/v1/typeform/form` — a `401` (`No
+   Typeform token for this account`) means it does not, and **no agent-only
+   path creates it**; a human has to complete the OAuth flow in the dashboard
+   once.
 
 2. **Connect a messaging account.** A `facebook_page` or `whatsapp_business`
    credential whose `key` is the page id / phone_number_id. Without one,
@@ -1130,10 +1150,11 @@ cap and an explicit `next_cursor`.
 
 Marked here rather than guessed at.
 
-- **API keys and internal service JWTs share one signing secret**
+- **Internal service JWTs share one signing secret**
   (`AUTH0_DASHBOARD_SECRET`, also deployed to replybot and hermes). This is why
-  the verifier cannot require `exp` and why an absent scopes claim has to mean
-  unrestricted. Splitting the secret was deliberately deferred — see
+  the verifier cannot require `exp` of HS256 tokens and why an absent scopes
+  claim has to mean unrestricted. Researcher keys left that space in the v2
+  cutover; splitting the secret for the internal services remains — see
   `dashboard-server/README.md`.
 - **`whatsapp_business.details.display_phone_number`** is read by
   `Accounts.js` but is not written by the embedded-signup path in

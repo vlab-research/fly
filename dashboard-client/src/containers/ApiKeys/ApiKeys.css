@@ -1,0 +1,4 @@
+/* Revoked keys are history: dimmed, no actions (design §1.8). */
+.key-row-revoked td {
+  opacity: 0.45;
+}

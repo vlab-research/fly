@@ -89,7 +89,7 @@ Staging uses a **separate Auth0 tenant** from production:
 
 ### Server-to-server JWT (HS256)
 
-The `AUTH0_DASHBOARD_SECRET` is **not from Auth0** — it's a homegrown HS256 shared secret used for internal service JWT signing and the `/auth/api-token` endpoint. Despite the `AUTH0_` prefix, this has been homegrown since June 2020 (commit `b179756`). Staging uses its own random secret.
+The `AUTH0_DASHBOARD_SECRET` is **not from Auth0** — it's a homegrown HS256 shared secret used for internal service JWT signing (researcher API keys were HS256 JWTs until the v2 cutover; they are opaque `fly_` keys verified against the `api_keys` table now). Despite the `AUTH0_` prefix, this has been homegrown since June 2020 (commit `b179756`). Staging uses its own random secret.
 
 ## Kubernetes Secrets
 

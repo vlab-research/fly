@@ -3,28 +3,28 @@
 const chai = require('chai');
 const should = chai.should(); // eslint-disable-line no-unused-vars
 
+const { generateApiKey } = require('../../utils').AuthUtil;
 const {
   NAME_CLAIM,
   SCOPES_CLAIM,
-  API_TOKEN_TTL_SECONDS,
-  CREDENTIAL_CACHE_TTL_MS,
+  API_KEY_TTL_MS,
+  API_KEY_CACHE_TTL_MS,
   RESOURCES,
-  SURVEY_READONLY_SCOPES,
   actionForMethod,
   requiredScope,
   scopeGrants,
   normalizeScopes,
-  scopesFromClaims,
-  scopesFromDetails,
-  effectiveScopes,
   isAuthorized,
   canGrantScopes,
   validateScopes,
-  jtiCacheKey,
-  nameCacheKey,
-  apiTokenLookup,
-  buildApiTokenClaims,
-  buildApiTokenDetails,
+  validateApiKeyScopes,
+  parseApiKey,
+  hashSecret,
+  secretsMatch,
+  apiKeyCacheValue,
+  apiKeyCacheKey,
+  keyStatus,
+  isFormerApiKey,
   makeTtlCache,
 } = require('./auth.core');
 
@@ -104,25 +104,31 @@ describe('auth.core: normalizeScopes', () => {
 
 describe('auth.core: isAuthorized', () => {
   /*
-   * THE BACKWARD-COMPATIBILITY INVARIANT. Every API key minted before VIR-37
-   * and every internal service JWT (replybot's `{}`, hermes' `{iat, exp}`) has
-   * no scopes claim. If this ever flips to deny, every one of them breaks.
+   * THE INTERNAL-SERVICE INVARIANT. replybot signs `{}`, hermes signs
+   * `{iat, exp}`, and the email-only test convention carries no scopes. If
+   * this ever flips to deny, every one of them breaks.
    */
   it('gives a token with NO scopes full access', () => {
     isAuthorized(null, 'GET', '/surveys').should.equal(true);
     isAuthorized(null, 'DELETE', '/credentials/x').should.equal(true);
     isAuthorized(null, 'PATCH', '/message-templates').should.equal(true);
-    isAuthorized(null, 'POST', '/auth/api-token').should.equal(true);
+    isAuthorized(null, 'POST', '/auth/api-keys').should.equal(true);
     isAuthorized(undefined, 'GET', '/nonsense').should.equal(true);
   });
 
   it('restricts a survey-only key to reading surveys', () => {
-    const scopes = SURVEY_READONLY_SCOPES;
+    const scopes = ['surveys:read'];
     isAuthorized(scopes, 'GET', '/surveys').should.equal(true);
     isAuthorized(scopes, 'GET', '/surveys/abc/states').should.equal(true);
     isAuthorized(scopes, 'POST', '/surveys').should.equal(false);
     isAuthorized(scopes, 'GET', '/responses').should.equal(false);
     isAuthorized(scopes, 'GET', '/credentials').should.equal(false);
+  });
+
+  it('lets a survey key reach typeform, which is where survey content lives', () => {
+    // GET /typeform/form is how you check a formid before registering it.
+    isAuthorized(['surveys:read'], 'GET', '/typeform/form').should.equal(true);
+    isAuthorized(['responses:read'], 'GET', '/typeform/form').should.equal(false);
   });
 
   /*
@@ -142,8 +148,8 @@ describe('auth.core: isAuthorized', () => {
   });
 
   it('never lets a scoped key reach key management implicitly', () => {
-    isAuthorized(['surveys:*', 'responses:*'], 'POST', '/auth/api-token').should.equal(false);
-    isAuthorized(['auth:write'], 'POST', '/auth/api-token').should.equal(true);
+    isAuthorized(['surveys:*', 'responses:*'], 'POST', '/auth/api-keys').should.equal(false);
+    isAuthorized(['auth:write'], 'POST', '/auth/api-keys').should.equal(true);
   });
 
   it('denies a scoped key on any path it cannot map to a resource', () => {
@@ -175,6 +181,12 @@ describe('auth.core: canGrantScopes', () => {
     canGrantScopes(['surveys:*'], ['surveys:read']).should.equal(true);
     canGrantScopes(['surveys:write'], ['surveys:read']).should.equal(true);
     canGrantScopes(['surveys:read', 'responses:read'], ['surveys:read']).should.equal(true);
+  });
+
+  it('is the same test that answers "is this a narrowing?" for PATCH', () => {
+    canGrantScopes(['surveys:write', 'responses:read'], ['surveys:read']).should.equal(true);
+    canGrantScopes(['surveys:read'], ['surveys:write']).should.equal(false);
+    canGrantScopes(['*'], ['surveys:read']).should.equal(true);
   });
 });
 
@@ -213,71 +225,199 @@ describe('auth.core: validateScopes', () => {
   });
 });
 
-describe('auth.core: apiTokenLookup', () => {
-  it('looks a jti token up by jti', () => {
-    const lookup = apiTokenLookup({ jti: 'abc', email: 'a@b.com', [NAME_CLAIM]: 'k' });
-    lookup.kind.should.equal('jti');
-    lookup.cacheKey.should.equal(jtiCacheKey('abc'));
+describe('auth.core: validateApiKeyScopes', () => {
+  /*
+   * THE H1 PIN. Minting with no scopes used to produce an unrestricted key;
+   * v2 requires the list, and full access has to be asked for as ["*"].
+   */
+  it('requires scopes — absence is no longer full access', () => {
+    const r = validateApiKeyScopes(undefined);
+    r.ok.should.equal(false);
+    r.error.should.match(/full access/);
+    should.equal(validateApiKeyScopes(null).ok, false);
   });
 
-  it('falls back to (email, name) for a legacy key, which is what makes it revocable', () => {
-    const lookup = apiTokenLookup({ email: 'a@b.com', [NAME_CLAIM]: 'k' });
-    lookup.kind.should.equal('name');
-    lookup.email.should.equal('a@b.com');
-    lookup.name.should.equal('k');
-    lookup.cacheKey.should.equal(nameCacheKey('a@b.com', 'k'));
+  it('requires a non-empty list', () => {
+    validateApiKeyScopes([]).ok.should.equal(false);
+    validateApiKeyScopes('').ok.should.equal(false);
   });
 
-  it('looks nothing up for an internal service JWT', () => {
-    should.equal(apiTokenLookup({}), null);
-    should.equal(apiTokenLookup({ iat: 1, exp: 2 }), null);
-    should.equal(apiTokenLookup({ email: 'a@b.com' }), null);
-    should.equal(apiTokenLookup(undefined), null);
-  });
-});
-
-describe('auth.core: minted shape', () => {
-  const now = Date.parse('2026-09-03T00:00:00.000Z');
-
-  it('puts the jti and the namespaced claims on the token', () => {
-    const claims = buildApiTokenClaims({ email: 'a@b.com', name: 'k', jti: 'j', scopes: ['surveys:read'] });
-    claims.email.should.equal('a@b.com');
-    claims.jti.should.equal('j');
-    claims[NAME_CLAIM].should.equal('k');
-    claims[SCOPES_CLAIM].should.deep.equal(['surveys:read']);
+  it('takes an array only — the space-delimited string died with the JWT claim', () => {
+    validateApiKeyScopes('surveys:read').ok.should.equal(false);
+    validateApiKeyScopes(7).ok.should.equal(false);
+    validateApiKeyScopes({ a: 1 }).ok.should.equal(false);
   });
 
-  it('omits the scopes claim entirely for an unscoped key', () => {
-    const claims = buildApiTokenClaims({ email: 'a@b.com', name: 'k', jti: 'j', scopes: null });
-    claims.should.not.have.property(SCOPES_CLAIM);
-    should.equal(scopesFromClaims(claims), null);
+  it('accepts an explicit full-access request', () => {
+    const r = validateApiKeyScopes(['*']);
+    r.ok.should.equal(true);
+    r.scopes.should.deep.equal(['*']);
   });
 
-  it('records the jti, scopes and a 90-day expiry on the row', () => {
-    const details = buildApiTokenDetails({ name: 'k', jti: 'j', scopes: ['surveys:read'], now });
-    details.name.should.equal('k');
-    details.jti.should.equal('j');
-    details.scopes.should.deep.equal(['surveys:read']);
-    Date.parse(details.expires_at).should.equal(now + API_TOKEN_TTL_SECONDS * 1000);
-  });
-
-  it('omits scopes from the row for an unscoped key', () => {
-    const details = buildApiTokenDetails({ name: 'k', jti: 'j', scopes: null, now });
-    details.should.not.have.property('scopes');
-    should.equal(scopesFromDetails(details), null);
+  it('keeps validateScopes\' rejection of unknown scopes', () => {
+    validateApiKeyScopes(['surveys:reed']).ok.should.equal(false);
   });
 });
 
-describe('auth.core: effectiveScopes', () => {
-  it('lets the credentials row narrow a token without reissuing it', () => {
-    effectiveScopes(['surveys:*'], ['surveys:read']).should.deep.equal(['surveys:read']);
-    effectiveScopes(null, ['surveys:read']).should.deep.equal(['surveys:read']);
-    effectiveScopes(['surveys:read'], []).should.deep.equal([]);
+describe('auth.core: parseApiKey', () => {
+  const id = 'k7Q2mX9a';
+  const secret = 'B3nR8vT2qL5wY9cX1dF4gH6jK7mN8pQ0rSaBcDeFgHi';
+
+  it('parses a well-formed token into its id and secret', () => {
+    const parsed = parseApiKey(`fly_${id}_${secret}`);
+    parsed.publicId.should.equal(id);
+    parsed.secret.should.equal(secret);
   });
 
-  it('falls back to the claim when the row carries no scopes', () => {
-    effectiveScopes(['surveys:read'], null).should.deep.equal(['surveys:read']);
-    should.equal(effectiveScopes(null, null), null);
+  it('is strict about both lengths', () => {
+    should.equal(parseApiKey(`fly_${'a'.repeat(7)}_${'b'.repeat(43)}`), null);
+    should.equal(parseApiKey(`fly_${'a'.repeat(9)}_${'b'.repeat(43)}`), null);
+    should.equal(parseApiKey(`fly_${'a'.repeat(8)}_${'b'.repeat(42)}`), null);
+    should.equal(parseApiKey(`fly_${'a'.repeat(8)}_${'b'.repeat(44)}`), null);
+  });
+
+  it('accepts only base62 in both halves', () => {
+    should.equal(parseApiKey(`fly_${'a'.repeat(8)}_${'b'.repeat(42)}-`), null);
+    should.equal(parseApiKey(`fly_${'a'.repeat(8)}_${'b'.repeat(42)}_`), null);
+    should.equal(parseApiKey(`fly_${'a'.repeat(7)}!_${'b'.repeat(43)}`), null);
+  });
+
+  it('refuses anything that is not a fly_ token at all', () => {
+    should.equal(parseApiKey('eyJhbGciOiJIUzI1NiJ9.e30.sig'), null);
+    should.equal(parseApiKey('fly_nonsense'), null);
+    should.equal(parseApiKey(''), null);
+    should.equal(parseApiKey(null), null);
+    should.equal(parseApiKey(undefined), null);
+  });
+});
+
+describe('auth.core: secret hashing and compare', () => {
+  const secretOf = c => c.repeat(43);
+
+  it('hashes the same secret to the same 32 bytes', () => {
+    hashSecret('abc').should.deep.equal(hashSecret('abc'));
+    hashSecret('abc').length.should.equal(32);
+    hashSecret('abc').should.be.an.instanceOf(Buffer);
+  });
+
+  it('differs for different secrets, however slightly', () => {
+    secretsMatch(hashSecret('abc'), hashSecret('abd')).should.equal(false);
+    secretsMatch(hashSecret(secretOf('a')), hashSecret(secretOf('b'))).should.equal(false);
+  });
+
+  it('matches a stored hash of the same secret', () => {
+    secretsMatch(hashSecret('abc'), hashSecret('abc')).should.equal(true);
+  });
+
+  /*
+   * timingSafeEqual throws on unequal lengths; a corrupted or empty stored
+   * hash must land as a non-match, not a 500 on the verifier's hot path.
+   */
+  it('treats a stored hash of the wrong shape as a non-match, not a crash', () => {
+    secretsMatch(hashSecret('abc'), Buffer.from('short')).should.equal(false);
+    secretsMatch(hashSecret('abc'), Buffer.alloc(0)).should.equal(false);
+    secretsMatch(hashSecret('abc'), null).should.equal(false);
+    secretsMatch(hashSecret('abc'), undefined).should.equal(false);
+  });
+});
+
+describe('auth.core: keyStatus', () => {
+  const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+
+  it('is ok for a live, unexpired key', () => {
+    keyStatus({ revokedAt: null, expiresAt }, Date.parse('2026-12-06')).should.equal('ok');
+  });
+
+  it('is expired the instant now reaches expires_at', () => {
+    keyStatus({ revokedAt: null, expiresAt }, Date.parse('2026-12-31T23:59:59.999Z')).should.equal('ok');
+    keyStatus({ revokedAt: null, expiresAt }, Date.parse('2027-01-01T00:00:00.000Z')).should.equal('expired');
+    keyStatus({ revokedAt: null, expiresAt }, Date.parse('2027-06-01')).should.equal('expired');
+  });
+
+  it('revoked wins over expired', () => {
+    keyStatus({ revokedAt: new Date('2026-12-01'), expiresAt }, Date.parse('2027-06-01')).should.equal('revoked');
+  });
+});
+
+describe('auth.core: apiKeyCacheValue and cache keys', () => {
+  it('normalizes a database row into the fields the verifier re-checks', () => {
+    const row = {
+      secret_hash: Buffer.alloc(32),
+      scopes: ['surveys:read'],
+      expires_at: new Date('2027-01-01'),
+      revoked_at: null,
+      email: 'a@b.com',
+    };
+    const value = apiKeyCacheValue(row);
+    value.secretHash.should.equal(row.secret_hash);
+    value.scopes.should.deep.equal(['surveys:read']);
+    value.expiresAt.should.equal(row.expires_at);
+    should.equal(value.revokedAt, null);
+    value.email.should.equal('a@b.com');
+  });
+
+  it('maps a missing row to null — the negative cache value', () => {
+    should.equal(apiKeyCacheValue(undefined), null);
+  });
+
+  it('derives the cache key from the public id alone', () => {
+    apiKeyCacheKey('k7Q2mX9a').should.equal('apikey:k7Q2mX9a');
+  });
+});
+
+describe('auth.core: isFormerApiKey', () => {
+  /*
+   * THE CUTOVER PIN. Every JWT the retired /auth/api-token routes minted
+   * carried one of these three claims; their rows are gone, so each shape
+   * must be refused rather than falling through to the internal-service
+   * branch.
+   */
+  it('flags every retired JWT-key shape', () => {
+    isFormerApiKey({ jti: 'x', email: 'a@b.com', [NAME_CLAIM]: 'k' }).should.equal(true);
+    isFormerApiKey({ email: 'a@b.com', [NAME_CLAIM]: 'legacy' }).should.equal(true);
+    isFormerApiKey({ email: 'a@b.com', [SCOPES_CLAIM]: ['surveys:read'] }).should.equal(true);
+  });
+
+  it('passes the internal service JWT shapes and the email-only test convention', () => {
+    isFormerApiKey({}).should.equal(false);
+    isFormerApiKey({ iat: 1, exp: 2 }).should.equal(false);
+    isFormerApiKey({ iat: 1 }).should.equal(false);
+    isFormerApiKey({ email: 'a@b.com' }).should.equal(false);
+    isFormerApiKey(undefined).should.equal(false);
+  });
+});
+
+describe('auth.core: key lifetime', () => {
+  it('is exactly 365 days, fixed', () => {
+    API_KEY_TTL_MS.should.equal(365 * 24 * 60 * 60 * 1000);
+  });
+
+  it('caches lookups for at most a minute, so revocation is bounded', () => {
+    API_KEY_CACHE_TTL_MS.should.be.at.most(60 * 1000);
+  });
+});
+
+describe('generateApiKey', () => {
+  it('mints a token that parses back to its own id and secret', () => {
+    const { publicId, secret, token, secretHash } = generateApiKey();
+    const parsed = parseApiKey(token);
+    parsed.publicId.should.equal(publicId);
+    parsed.secret.should.equal(secret);
+    secretsMatch(hashSecret(secret), secretHash).should.equal(true);
+  });
+
+  it('keeps the id and secret at their fixed base62 lengths', () => {
+    for (let i = 0; i < 50; i++) {
+      const { publicId, secret } = generateApiKey();
+      publicId.should.match(/^[A-Za-z0-9]{8}$/);
+      secret.should.match(/^[A-Za-z0-9]{43}$/);
+    }
+  });
+
+  it('does not mint the same key twice in any small sample', () => {
+    const seen = new Set();
+    for (let i = 0; i < 200; i++) seen.add(generateApiKey().token);
+    seen.size.should.equal(200);
   });
 });
 
@@ -303,21 +443,11 @@ describe('auth.core: makeTtlCache', () => {
     should.equal(cache.get('k', 10), undefined);
   });
 
-  it('is bounded, so replaying random jtis cannot grow it without limit', () => {
+  it('is bounded, so replaying random public ids cannot grow it without limit', () => {
     const cache = makeTtlCache({ ttlMs: 1000, maxEntries: 3 });
     ['a', 'b', 'c', 'd', 'e'].forEach(k => cache.set(k, null, 0));
     cache.size().should.equal(3);
     should.equal(cache.get('a', 10), undefined);
     should.equal(cache.get('e', 10), null);
-  });
-
-  it('is configured with a short TTL, so a revoked key dies quickly', () => {
-    CREDENTIAL_CACHE_TTL_MS.should.be.at.most(60 * 1000);
-  });
-
-  it('lets a survey key reach typeform, which is where survey content lives', () => {
-    // GET /typeform/form is how you check a formid before registering it.
-    isAuthorized(['surveys:read'], 'GET', '/typeform/form').should.equal(true);
-    isAuthorized(['responses:read'], 'GET', '/typeform/form').should.equal(false);
   });
 });

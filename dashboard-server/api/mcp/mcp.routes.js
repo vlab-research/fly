@@ -3,11 +3,11 @@
 /*
  * Transport wiring for the MCP endpoint.
  *
- * Mounted at /api/v1/mcp, which is inside the JWT middleware applied to the
+ * Mounted at /api/v1/mcp, which is inside the auth middleware applied to the
  * whole /api/v1 tree in server.js. That is the entire authentication story:
  * an MCP client sends `Authorization: Bearer <api key>`, the existing
- * middleware verifies it (Auth0 RS256 first, then the HS256 API keys minted by
- * POST /api/v1/auth/api-token), and req.user.email is the identity every tool
+ * middleware verifies it (Auth0 RS256 first, then the fly_ opaque keys minted
+ * on the Access page), and req.user.email is the identity every tool
  * scopes on — the same identity every REST controller scopes on. There is no
  * MCP-specific auth here and there must never be one: a second way to say who
  * you are is a second way to get it wrong.
