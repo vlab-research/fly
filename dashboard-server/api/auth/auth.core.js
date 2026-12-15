@@ -117,10 +117,12 @@ const ROUTE_RESOURCES = {
  * not call list_surveys, while an `mcp:write` key could call every tool there
  * is. That is the opposite of scoping.
  *
- * So the route lets any authenticated key through and the MCP dispatcher
- * enforces the real scope per tool (TOOL_SCOPES in api/mcp/mcp.tools.js) from
- * the scopes this middleware leaves on req.apiScopes. That check is NOT
- * optional: it is the only scope enforcement /mcp gets.
+ * So this layer lets any authenticated caller through. The MCP router refuses
+ * every caller without a scope list (anything but a fly_ key), and the
+ * dispatcher enforces the real scope per tool (TOOL_SCOPES in
+ * api/mcp/mcp.tools.js) from the scopes this middleware leaves on
+ * req.apiScopes. That check is NOT optional: it is the only scope enforcement
+ * /mcp gets.
  */
 const DELEGATED_RESOURCES = ['mcp'];
 

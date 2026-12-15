@@ -260,9 +260,13 @@ const routes = proxyquire('./mcp.routes', { './mcp.server': mcpServer });
 
 /*
  * Mirrors server.js: express.json() globally, auth in front of the router. The
- * fake auth stands in for middleware/auth.js and does the one thing that
- * matters downstream — put an email on req.user when a Bearer token is present.
+ * fake auth stands in for middleware/auth.js and does the two things that
+ * matter downstream: put an email on req.user when a Bearer token is present,
+ * and leave a scope list on req.apiScopes for an API key. DASHBOARD_TOKEN gets
+ * what an Auth0 login gets from the real middleware: a user and no scopes.
  */
+const DASHBOARD_TOKEN = 'dashboard-login';
+
 function makeApp() {
   return express()
     .use('/api/v1/mcp', express.json({ limit: MCP_BODY_LIMIT_BYTES }))
@@ -270,6 +274,9 @@ function makeApp() {
     .use('/api/v1', (req, res, next) => {
       const header = req.get('authorization') || '';
       if (header.startsWith('Bearer ')) req.user = { email: EMAIL };
+      if (header.startsWith('Bearer ') && header !== `Bearer ${DASHBOARD_TOKEN}`) {
+        req.apiScopes = ['*'];
+      }
       next();
     })
     .use('/api/v1/mcp', routes);
@@ -602,6 +609,24 @@ describe('mcp transport: HTTP contract', () => {
     const res = await post(INITIALIZE, { Authorization: '' });
     expect(res.status).to.equal(401);
     expect((await res.json()).error.message).to.match(/Unauthorized/);
+  });
+
+  it('refuses a caller with no scope list with a 403 that says to use an API key', async () => {
+    const res = await post(INITIALIZE, { Authorization: `Bearer ${DASHBOARD_TOKEN}` });
+    expect(res.status).to.equal(403);
+    const { error } = await res.json();
+    expect(error.data).to.eql({ reason: 'api_key_required' });
+    expect(error.message).to.match(/accepts API keys only/);
+    expect(error.message).to.match(/Access page/);
+  });
+
+  it('refuses a scopeless caller before any tool runs', async () => {
+    const res = await post(
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_surveys', arguments: {} } },
+      { Authorization: `Bearer ${DASHBOARD_TOKEN}` },
+    );
+    expect(res.status).to.equal(403);
+    expect(seen).to.have.length(0);
   });
 
   it('refuses GET and DELETE, naming POST as the only method', async () => {

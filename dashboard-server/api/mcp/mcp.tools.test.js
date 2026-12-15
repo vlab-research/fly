@@ -13,7 +13,8 @@ const proxyquire = require('proxyquire');
 
 const { NO_TYPEFORM_CREDENTIAL, BAIL_EVENT_USER_SAMPLE } = require('./mcp.core');
 
-const CONTEXT = { email: 'researcher@example.org' };
+// A full-access API key: /mcp serves API keys only, and every key has a scope list.
+const CONTEXT = { email: 'researcher@example.org', scopes: ['*'] };
 
 const SURVEYS = [
   { id: 'v2', survey_name: 'HPV', shortcode: 'main', title: 'Main', formid: 'f1', created: '2026-02-01', metadata: { wave: 1 }, translation_conf: {} },
@@ -479,10 +480,24 @@ describe('mcp.tools: update_survey_settings', () => {
       expect(out.isError).to.not.equal(true);
     });
 
-    it('treats absent scopes as unrestricted, like the middleware does', async () => {
-      const { runTool } = loadTools({ listSurveys: async () => SURVEYS });
-      const out = await runTool('list_surveys', {}, { email: CONTEXT.email });
-      expect(out.isError).to.not.equal(true);
+    it('denies every tool to a caller with no scope list, and says an API key is needed', async () => {
+      const { runTool, calls } = loadTools({ listSurveys: async () => SURVEYS });
+      for (const scopes of [undefined, null]) {
+        const out = await runTool('list_surveys', {}, { email: CONTEXT.email, scopes });
+        expect(out.isError).to.equal(true);
+        expect(textOf(out)).to.match(/accepts API keys only/);
+        expect(textOf(out)).to.match(/Access page/);
+      }
+      expect(calls).to.have.length(0);
+    });
+
+    it('answers toolAllowed false for absent scopes, whatever the tool', () => {
+      const { toolAllowed, TOOL_SCOPES } = loadTools().tools;
+      Object.keys(TOOL_SCOPES).forEach(name => {
+        expect(toolAllowed(undefined, name), name).to.equal(false);
+        expect(toolAllowed(null, name), name).to.equal(false);
+        expect(toolAllowed(['*'], name), name).to.equal(true);
+      });
     });
 
     it('denies every tool to a key with an empty scope list', async () => {
