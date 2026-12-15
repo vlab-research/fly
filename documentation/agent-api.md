@@ -734,6 +734,10 @@ rows.
   versioning and identifier model from §1 — worth reading, because an agent that
   has not internalised "POST is the update" will create duplicate studies trying
   to edit one.
+- **Clients**: Claude custom connectors (claude.ai and Claude Desktop) connect
+  with the server URL and the API key sent as a static `Authorization: Bearer`
+  header; no local process is needed. Researcher-facing steps for every client
+  are at https://vlab.digital/docs/agents/.
 
 Statelessness is why a session id is never issued: the server runs on several
 replicas behind a load balancer, and a session would pin a client to one pod.
