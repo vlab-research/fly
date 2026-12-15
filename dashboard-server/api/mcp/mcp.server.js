@@ -34,7 +34,7 @@ const SERVER_INFO = {
   version: '0.2.0',
 };
 
-function buildServer({ email, scopes = null }) {
+function buildServer({ email, scopes }) {
   const server = new Server(SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: SERVER_INSTRUCTIONS,

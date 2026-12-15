@@ -82,9 +82,10 @@ const TOOL_SCOPES = {
   list_typeform_forms: 'surveys:read',
 };
 
-// Absent scopes are unrestricted, matching the middleware exactly.
+// Absent scopes deny: only an API key carries a scope list, and /mcp serves
+// API keys only.
 function toolAllowed(scopes, name) {
-  if (scopes === null || scopes === undefined) return true;
+  if (!core.hasScopeList(scopes)) return false;
   const required = TOOL_SCOPES[name];
   if (!required) return false;
   return scopes.some(granted => scopeGrants(granted, required));
@@ -646,11 +647,13 @@ async function runTool(name, args, context) {
 
   // Said as a tool error rather than a transport 403 so the model can read why
   // it was refused and stop retrying, instead of seeing a dead turn.
-  if (!toolAllowed(context && context.scopes, name)) {
+  const scopes = context && context.scopes;
+  if (!core.hasScopeList(scopes)) return toolError(core.API_KEY_REQUIRED_MESSAGE);
+  if (!toolAllowed(scopes, name)) {
     return toolError(
       `This API key is not permitted to use "${name}". It needs the ` +
         `${TOOL_SCOPES[name] || 'required'} scope; it has ` +
-        `${(context.scopes || []).join(', ') || 'no scopes'}.`,
+        `${scopes.join(', ') || 'no scopes'}.`,
     );
   }
 

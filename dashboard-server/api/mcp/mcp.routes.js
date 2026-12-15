@@ -3,14 +3,16 @@
 /*
  * Transport wiring for the MCP endpoint.
  *
- * Mounted at /api/v1/mcp, which is inside the auth middleware applied to the
- * whole /api/v1 tree in server.js. That is the entire authentication story:
- * an MCP client sends `Authorization: Bearer <api key>`, the existing
- * middleware verifies it (Auth0 RS256 first, then the fly_ opaque keys minted
- * on the Access page), and req.user.email is the identity every tool
- * scopes on — the same identity every REST controller scopes on. There is no
- * MCP-specific auth here and there must never be one: a second way to say who
- * you are is a second way to get it wrong.
+ * Mounted at /api/v1/mcp, inside the auth middleware applied to the whole
+ * /api/v1 tree in server.js. That middleware decides who the caller is, and
+ * req.user.email is the identity every tool scopes on, as every REST
+ * controller does. This file never verifies a credential itself: a second way
+ * to say who you are is a second way to get it wrong.
+ *
+ * What it does decide is which kind of caller it serves: only fly_ API keys,
+ * the one credential that carries the scope list TOOL_SCOPES is checked
+ * against. The middleware also admits the dashboard's Auth0 login and
+ * internal service JWTs, and those carry no scopes, so they are refused here.
  *
  * Stateless mode, one transport per request. Sessions would pin a client to the
  * pod that issued the session id, which is wrong behind a load balancer with
@@ -23,11 +25,12 @@ const {
 } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const { buildServer } = require('./mcp.server');
+const { API_KEY_REQUIRED, API_KEY_REQUIRED_MESSAGE, hasScopeList } = require('./mcp.core');
 const { log } = require('../../lib/log');
 
-const jsonRpcError = (code, message) => ({
+const jsonRpcError = (code, message, data) => ({
   jsonrpc: '2.0',
-  error: { code, message },
+  error: data === undefined ? { code, message } : { code, message, data },
   id: null,
 });
 
@@ -41,8 +44,16 @@ async function handlePost(req, res) {
     return res.status(401).json(jsonRpcError(-32001, 'Unauthorized: no user on request'));
   }
 
-  // req.apiScopes is set by middleware/auth.js. null means unrestricted; the
-  // dispatcher enforces the per-tool scope because this path is delegated.
+  // 403, not 401: the credential is valid, just the wrong kind for this
+  // endpoint. MCP clients answer a 401 by starting a sign-in flow, which
+  // cannot produce an API key and would only send the same token back.
+  if (!hasScopeList(req.apiScopes)) {
+    return res
+      .status(403)
+      .json(jsonRpcError(-32001, API_KEY_REQUIRED_MESSAGE, { reason: API_KEY_REQUIRED }));
+  }
+
+  // The dispatcher enforces the per-tool scope because this path is delegated.
   const server = buildServer({ email, scopes: req.apiScopes });
 
   // `sessionIdGenerator: undefined` is what selects stateless mode.

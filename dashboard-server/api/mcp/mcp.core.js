@@ -2645,6 +2645,21 @@ const NO_FLY_ACCOUNT =
   'This key authenticates, but no Fly account exists for its email — the key has ' +
   'outlived its account, so nothing can be created with it.';
 
+/*
+ * /mcp serves API-key callers only, because a key always carries the scope list
+ * TOOL_SCOPES is checked against. A dashboard login or a service token carries
+ * none, so it is refused rather than given every tool.
+ */
+const API_KEY_REQUIRED = 'api_key_required';
+
+const API_KEY_REQUIRED_MESSAGE =
+  'The Fly MCP endpoint accepts API keys only. Create a key on the Access page of ' +
+  'the Fly dashboard (https://fly.vlab.digital), choosing the scopes the agent ' +
+  'needs, and send it as "Authorization: Bearer fly_...". Dashboard login ' +
+  'tokens and service tokens are not accepted here.';
+
+const hasScopeList = scopes => Array.isArray(scopes);
+
 module.exports = {
   // constants / data
   TOOLS,
@@ -2663,6 +2678,9 @@ module.exports = {
   MAX_CHOICES,
   NO_TYPEFORM_CREDENTIAL,
   NO_FLY_ACCOUNT,
+  API_KEY_REQUIRED,
+  API_KEY_REQUIRED_MESSAGE,
+  hasScopeList,
 
   // schema + validation
   validateAgainstSchema,

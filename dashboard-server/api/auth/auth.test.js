@@ -305,6 +305,61 @@ describe('verifier: what authenticates after the cutover', () => {
 })
 
 
+/*
+ * /mcp through the real middleware and the real tools. The email-only JWT is
+ * the suites' stand-in for a dashboard login: the middleware admits it with no
+ * scope list, exactly as it admits an Auth0 token.
+ */
+describe('/mcp accepts API keys only', () => {
+  let dashboardToken;
+  let pool;
+
+  const mcpCall = (token, name, args = {}) => request(app)
+    .post('/api/v1/mcp')
+    .set('Authorization', `Bearer ${token}`)
+    .set('Content-Type', 'application/json')
+    .set('Accept', 'application/json, text/event-stream')
+    .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+
+  before(async () => {
+    dashboardToken = await makeAPIToken({ email });
+    pool = new Pool(DATABASE_CONFIG);
+    await User.create({ email });
+  })
+
+  beforeEach(() => authMiddleware.clearCredentialCache())
+
+  afterEach(async () => {
+    await clearKeys(pool);
+  })
+
+  it('runs a tool for a key holding its scope', async () => {
+    const { token } = await insertKey({ email, name: 'agent', scopes: ['surveys:read'] });
+    const res = await mcpCall(token, 'list_surveys').expect(200);
+    expect(res.body.result.isError).to.not.equal(true);
+  })
+
+  it('answers a key lacking the scope with a tool error naming it', async () => {
+    const { token } = await insertKey({ email, name: 'reader', scopes: ['surveys:read'] });
+    const res = await mcpCall(token, 'get_platform_notices').expect(200);
+    res.body.result.isError.should.equal(true);
+    res.body.result.content[0].text.should.match(/platform:read/);
+  })
+
+  it('refuses a dashboard login with a 403 that says to use an API key', async () => {
+    const res = await mcpCall(dashboardToken, 'list_surveys').expect(403);
+    res.body.error.data.should.eql({ reason: 'api_key_required' });
+    res.body.error.message.should.match(/accepts API keys only/);
+    res.body.error.message.should.match(/Access page/);
+  })
+
+  it('still serves the REST routes to the same dashboard login', async () => {
+    await probe(dashboardToken, '/api/v1/surveys').expect(200);
+    await allowed(dashboardToken, '/api/v1/responses');
+  })
+})
+
+
 describe('GET /auth/api-keys', () => {
   let authToken;
   let pool;

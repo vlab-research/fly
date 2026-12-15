@@ -63,7 +63,8 @@ Three things will surprise you:
   make — because Typeform is where survey content is authored. It spends only
   your own stored `typeform_token`, which stays unreadable through
   `/credentials`.
-- **`mcp` is not a scope.** `/mcp` enforces scopes per tool instead; see §9.
+- **`mcp` is not a scope.** `/mcp` enforces scopes per tool instead, and
+  accepts nothing but an API key; see §9.
 
 A refusal is `403` with `{"error": {"message", "required", "scopes"}}` — it names
 the scope the request needed and the ones the key holds, so it is worth reading
@@ -730,6 +731,21 @@ rows.
   a notification stream will not work.
 - **Auth**: `Authorization: Bearer <api key>` on the POST, exactly as in "Authentication".
   There is no MCP-specific handshake, no OAuth flow and no separate credential.
+  **Only a `fly_` API key is accepted.** The REST routes also accept the
+  dashboard's own login token, but `/mcp` refuses it, and any other credential
+  without a scope list, with `403` and a JSON-RPC error:
+
+  ```json
+  {"jsonrpc": "2.0", "id": null,
+   "error": {"code": -32001,
+             "message": "The Fly MCP endpoint accepts API keys only. Create a key on the Access page ...",
+             "data": {"reason": "api_key_required"}}}
+  ```
+
+  `403`, not `401`, because the token is valid but the wrong kind: MCP clients
+  answer a `401` by starting a sign-in flow, and no sign-in produces an API
+  key. A `401` from `/mcp` still means what it means everywhere else, a
+  missing, unknown, revoked or expired token.
 - **Server identity**: `vlab-fly-surveys`, and its `instructions` carry the
   versioning and identifier model from §1 — worth reading, because an agent that
   has not internalised "POST is the update" will create duplicate studies trying
@@ -808,7 +824,9 @@ naming the missing scope — not as an HTTP `403`, so read the result rather tha
 retrying. `create_typeform_form` is `surveys:write` because authoring the
 questions is authoring the survey.
 
-An unscoped key (see "Authentication") can call everything.
+Every caller `/mcp` serves holds a scope list, because it serves API keys
+only (see "Connecting"). The dispatcher also treats a missing list as deny, so
+no path reaches a tool without one.
 
 ### Survey tools
 
