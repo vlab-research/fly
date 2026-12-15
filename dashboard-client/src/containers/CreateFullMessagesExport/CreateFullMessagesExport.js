@@ -5,6 +5,7 @@ import {
 } from 'antd';
 import moment from 'moment';
 import { PrimaryBtn } from '../../components/UI';
+import MaskPiiFormItem from '../../components/MaskPiiFormItem';
 
 import startExport from '../../services/api/startExport';
 
@@ -45,6 +46,7 @@ const CreateFullMessagesExport = () => {
   const defaults = {
     event_groups: ALL_GROUPS,
     include_raw_json: false,
+    mask_pii: true,
   };
 
   return (
@@ -89,6 +91,8 @@ const CreateFullMessagesExport = () => {
         >
           <DatePicker showTime format="YYYY-MM-DD HH:mm" style={{ width: '100%' }} />
         </Form.Item>
+
+        <MaskPiiFormItem />
 
         <Form.Item
           label="Include raw JSON"

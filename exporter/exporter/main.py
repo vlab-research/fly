@@ -22,6 +22,7 @@ WORKER_THREADS = int(os.getenv("WORKER_THREADS", "4"))
 class ChatLogExportOptions(BaseModel):
     include_raw_payload: bool = False
     include_metadata: bool = False
+    mask_pii: bool = True
 
 
 class FullMessagesExportOptions(BaseModel):
@@ -32,6 +33,7 @@ class FullMessagesExportOptions(BaseModel):
     include_raw_json: bool = False
     start_time: datetime | None = None
     end_time: datetime | None = None
+    mask_pii: bool = True
 
 
 def claim_job(cnf, max_retries, stuck_timeout_minutes):

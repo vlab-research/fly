@@ -788,6 +788,13 @@ describe('mcp.core: data', () => {
     expect(validateExportOptions('responses', undefined)).to.eql([]);
   });
 
+  it('accepts mask_pii on every export type', () => {
+    EXPORT_TYPES.forEach(type => {
+      expect(validateExportOptions(type, { mask_pii: false }), type).to.eql([]);
+    });
+    expect(validateExportOptions('chat_log', { mask_pii: 'no' })).to.have.length(1);
+  });
+
   // A key from a different type is a typo the exporter would silently drop.
   it('rejects an option key that belongs to a different export type', () => {
     const [err] = validateExportOptions('chat_log', { pivot: true });

@@ -29,7 +29,8 @@ The `CreateFullMessagesExport` container at `/exports/create-full-messages?surve
 - **Event types to include** — checkbox group over: conversation, referrals, bails, payments, external_tracking, retries, system, other. Groups are expanded into concrete event types by the exporter (`expand_groups`).
 - **Start time (UTC, optional)** — lower bound on `messages.timestamp`, inclusive.
 - **End time (UTC, optional)** — upper bound on `messages.timestamp`, exclusive.
-- **Include raw JSON** — adds a column with the unparsed message payload.
+- **Mask participant IDs** (default on) — replaces `userid` with a keyed pseudonym; see `export-pii-masking.md`.
+- **Include raw JSON** — adds a column with the unparsed message payload. Not masked: for WhatsApp it contains the participant's phone number.
 
 The date/time pickers always operate in UTC to match how `messages.timestamp` is stored. Both bounds are independently optional: leave either blank to leave that side open. With both blank, the export covers all messages for every respondent (current default behavior).
 

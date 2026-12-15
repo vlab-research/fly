@@ -70,6 +70,7 @@ On failure, if `retry_count < MAX_EXPORT_RETRIES`, the job is reset to `Requeste
 | `MAX_EXPORT_RETRIES` | 3 | Maximum attempts per job before marking Failed |
 | `STUCK_TIMEOUT_MINUTES` | 120 | Minutes a Processing job can be locked before resetting to Requested |
 | `STORAGE_BACKEND` | (no-op) | Storage backend: `google` (GCS), `s3` (MinIO), or unset for dev |
+| `EXPORT_PSEUDONYM_KEY` | Required for masked exports | HMAC key (≥32 chars) for `mask_pii`, which is on by default. Never rotate it — see `documentation/export-pii-masking.md` |
 
 ### Storage-Specific Configuration
 
@@ -123,6 +124,7 @@ export requested against a title silently matches zero rows and hits this path.
 
 ## See Also
 
+- `documentation/export-pii-masking.md` — the `mask_pii` option and its key
 - `documentation/full-messages-export.md` — event classification and
   full-messages-specific options
 - `documentation/exports-storage.md` — storage backend, bucket-per-environment

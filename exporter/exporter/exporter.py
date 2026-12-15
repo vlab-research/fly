@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from toolz import pipe
 from vlab_prepro import Preprocessor
 
-from . import storage
+from . import pii, storage
 from .db import query, execute
 from .log import log
 
@@ -184,6 +184,7 @@ class ExportOptions(BaseModel):
     metadata: list[str] | None = None
     drop_users_without: str | None = None
     response_value: str | None = None
+    mask_pii: bool = True
 
 
 class InvalidOptionsError(BaseException):
@@ -246,12 +247,32 @@ def format_data(
     )
 
 
+def get_owner_id(cnf, user):
+    rows = list(query(cnf, "SELECT id::string FROM users WHERE email = %s", vals=(user,)))
+    if not rows:
+        raise ValueError(f"no users row for export owner {user!r}")
+    return rows[0][0]
+
+
+def build_masker(cnf, user, mask_pii):
+    """
+    Returns the userid masker for this export, or None when masking is off.
+    Loads the key first so a missing key fails before any data is queried.
+    """
+    if not mask_pii:
+        return None
+    key = pii.load_key(os.environ)
+    return pii.make_masker(key, get_owner_id(cnf, user))
+
+
 def export_data(cnf, export_id, user, survey, options: ExportOptions):
     log.info(f"starting csv export for survey: {survey}")
     set_export_status(cnf, export_id, status="Querying")
     storage_backend = storage.get_storage_backend(file_path=f"exports/{survey}.csv")
 
     try:
+        masker = build_masker(cnf, user, options.mask_pii)
+
         # Get responses and form data from database
         responses = get_responses(cnf, user, survey)
         users = int(responses['userid'].nunique()) if len(responses) else 0
@@ -261,6 +282,8 @@ def export_data(cnf, export_id, user, survey, options: ExportOptions):
         # process data using the vlab prepro library
         set_export_status(cnf, export_id, status="Formatting")
         dd = format_data(responses, form_data, options)
+        if masker:
+            dd = pii.mask_frame(dd, masker)
         set_metadata(cnf, export_id, rows=len(dd))
 
         # store as csv on configured backend
@@ -378,6 +401,7 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options):
     )
 
     try:
+        masker = build_masker(cnf, user, full_messages_options.mask_pii)
         allowed_types = expand_groups(full_messages_options.event_groups)
         include_raw = full_messages_options.include_raw_json
         columns = FULL_MESSAGES_COLUMNS_WITH_RAW if include_raw else FULL_MESSAGES_COLUMNS
@@ -434,6 +458,8 @@ def export_full_messages(cnf, export_id, user, survey, full_messages_options):
                 yield from query(cnf, q, vals=tuple(batch) + tuple(extra_vals), as_dict=True)
 
         rows = _iter_messages(_batched_message_rows(), allowed_types, include_raw, stats)
+        if masker:
+            rows = (pii.mask_row(row, masker) for row in rows)
 
         set_export_status(cnf, export_id, status="Writing")
         tmp = tempfile.NamedTemporaryFile(
@@ -486,7 +512,10 @@ def export_chat_log(cnf, export_id, user, survey, chat_log_options):
     )
 
     try:
+        masker = build_masker(cnf, user, chat_log_options.mask_pii)
         chat_data = get_chat_log(cnf, user, survey, chat_log_options)
+        if masker:
+            chat_data = pii.mask_frame(chat_data, masker)
         set_metadata(cnf, export_id, rows=len(chat_data))
 
         if chat_data.empty:

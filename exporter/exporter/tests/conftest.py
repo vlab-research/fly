@@ -21,6 +21,25 @@ def _stub_set_metadata(request):
     with patch("exporter.exporter.set_metadata"):
         yield
 
+
+TEST_PSEUDONYM_KEY = "k" * 32
+TEST_OWNER_ID = "owner-1"
+
+
+@pytest.fixture(autouse=True)
+def _pseudonym_env(request, monkeypatch):
+    """
+    Exports mask userids by default, which needs a key and the owner's
+    users.id. Unit tests get a fixed key and a stubbed owner lookup so they
+    exercise the default path without a DB.
+    """
+    if request.node.get_closest_marker("integration"):
+        yield
+        return
+    monkeypatch.setenv("EXPORT_PSEUDONYM_KEY", TEST_PSEUDONYM_KEY)
+    with patch("exporter.exporter.get_owner_id", return_value=TEST_OWNER_ID):
+        yield
+
 # Set DATABASE_URL to the test CockroachDB to run integration tests.
 # Quick start: `make test-db` in devops/, then:
 #   DATABASE_URL=postgresql://root@localhost:5433/chatroach python -m pytest

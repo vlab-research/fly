@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useLocation, useHistory } from 'react-router-dom';
 import { PrimaryBtn } from '../../components/UI';
+import MaskPiiFormItem from '../../components/MaskPiiFormItem';
 import {
   Form, Switch, Spin
 } from 'antd';
@@ -27,6 +28,7 @@ const CreateChatLogExport = () => {
   const defaults = {
     include_metadata: false,
     include_raw_payload: false,
+    mask_pii: true,
   };
 
   return (
@@ -43,6 +45,8 @@ const CreateChatLogExport = () => {
         initialValues={defaults}
         size="large"
       >
+
+        <MaskPiiFormItem />
 
         <Form.Item
           label="Include metadata"

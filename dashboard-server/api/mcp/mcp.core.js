@@ -764,6 +764,15 @@ const EVENT_GROUPS = [
  * FullMessagesExportOptions). additionalProperties is false on purpose: a key
  * from the wrong type is a typo the exporter would otherwise silently drop.
  */
+// Every export type accepts this; the exporter defaults it to true.
+const MASK_PII_OPTION = {
+  type: 'boolean',
+  description:
+    'Replace userid (a phone number on WhatsApp) with a stable keyed pseudonym, ' +
+    'consistent across all of your exports. Default true; false exports raw ids. ' +
+    'Does not scrub metadata or raw payload columns.',
+};
+
 const EXPORT_OPTION_SCHEMAS = {
   responses: {
     type: 'object',
@@ -801,6 +810,7 @@ const EXPORT_OPTION_SCHEMAS = {
         items: { type: 'string' },
         description: 'Metadata keys to project into their own columns (e.g. ["wave", "arm"]).',
       },
+      mask_pii: MASK_PII_OPTION,
     },
   },
   chat_log: {
@@ -815,6 +825,7 @@ const EXPORT_OPTION_SCHEMAS = {
         type: 'boolean',
         description: 'Include the raw platform payload of each message. Default false.',
       },
+      mask_pii: MASK_PII_OPTION,
     },
   },
   full_messages: {
@@ -839,6 +850,7 @@ const EXPORT_OPTION_SCHEMAS = {
         type: 'string',
         description: 'ISO-8601 upper bound on event time (exclusive). Omit for unbounded.',
       },
+      mask_pii: MASK_PII_OPTION,
     },
   },
 };

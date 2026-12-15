@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import PropTypes from 'prop-types';
 import { useLocation, useHistory } from 'react-router-dom';
 import { PrimaryBtn } from '../../components/UI';
+import MaskPiiFormItem from '../../components/MaskPiiFormItem';
 import {
   Form, Select, Input, Switch, Spin
 } from 'antd';
@@ -39,6 +40,7 @@ const CreateExport = () => {
     drop_duplicated_users: true,
     add_duration: true,
     response_value: "translated_response",
+    mask_pii: true,
   };
 
   const [pivot, setPivot] = useState(true)
@@ -59,6 +61,8 @@ const CreateExport = () => {
         size="large"
       >
 
+
+        <MaskPiiFormItem />
 
         <Form.Item
           label="Keep final answer only"

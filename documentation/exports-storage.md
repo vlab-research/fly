@@ -14,6 +14,9 @@ The response body structure and status polling shape depend on the export type.
 
 ### Request bodies by export type
 
+Every type accepts `mask_pii` (default `true`), which replaces `userid` with a
+keyed pseudonym. See `export-pii-masking.md`.
+
 All requests are `POST /api/v1/exports?survey=<name>` and return `201 { status: "success", export_id: <uuid> }`.
 
 #### `responses` (no `export_type`)
@@ -26,7 +29,8 @@ All requests are `POST /api/v1/exports?survey=<name>` and return `201 { status: 
   "add_duration": boolean,
   "drop_users_without": string,
   "response_value": "response" | "translated_response",
-  "metadata": [string]
+  "metadata": [string],
+  "mask_pii": boolean
 }
 ```
 
@@ -40,7 +44,8 @@ comma-separated string); `response_value` is required when `pivot` is true.
 {
   "export_type": "chat_log",
   "include_metadata": boolean,
-  "include_raw_payload": boolean
+  "include_raw_payload": boolean,
+  "mask_pii": boolean
 }
 ```
 
@@ -58,7 +63,8 @@ this type.
   "event_groups": ["conversation", "referrals", "bails", "payments", "external_tracking", "retries", "system", "other"],
   "include_raw_json": boolean,
   "start_time": "2026-08-14T00:00:00Z",
-  "end_time": "2026-08-15T00:00:00Z"
+  "end_time": "2026-08-15T00:00:00Z",
+  "mask_pii": boolean
 }
 ```
 
