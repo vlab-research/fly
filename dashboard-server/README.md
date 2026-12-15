@@ -150,10 +150,24 @@ would have been worse than useless — a `surveys:read` key could not call
 `list_surveys` while an `mcp:write` key could call every tool there is.
 
 So `/mcp` is listed in `DELEGATED_RESOURCES` instead. The middleware lets any
-authenticated key through, leaves the caller's scopes on **`req.apiScopes`**, and
+authenticated caller through, leaves the caller's scopes on **`req.apiScopes`**, and
 `TOOL_SCOPES` in `api/mcp/mcp.tools.js` enforces the real scope per tool. That
 table is the only scope check an MCP call gets, and a tool with no entry in it is
 denied rather than allowed.
+
+**`/mcp` serves `fly_` API keys only.** `req.apiScopes` is an array only for an
+API key; the Auth0 login leaves it unset and an internal service JWT sets it to
+`null`. On REST both of those mean unrestricted, and the dashboard and the
+internal services depend on that. On `/mcp` they would mean every tool, so
+`mcp.routes.js` refuses any request whose `req.apiScopes` is not an array, and
+`toolAllowed` treats a missing list as deny as well. No legitimate caller sends
+anything but an API key here: the dashboard client never calls `/mcp`, and
+neither does any internal service.
+
+The refusal is `403` with a JSON-RPC error, `data: {reason: "api_key_required"}`,
+and a message that points at the Access page. It is `403` rather than `401`
+because the credential is valid but the wrong kind: MCP clients read a `401` as
+"sign in again", and no sign-in yields an API key.
 
 Consequences worth knowing:
 
@@ -213,7 +227,7 @@ pre-filter so the lateral version-resolution join does not scan the whole
 | `/credentials` | Credential management. **Messaging entities dual-write the account registry — see "Credentials and the messaging account registry"** |
 | `/facebook` | Facebook integration |
 | `/auth` | API key management (`GET/POST /auth/api-keys`, `PATCH /auth/api-keys/:public_id`, `POST .../rotate`, `DELETE .../:public_id`); see "Authentication" |
-| `/mcp` | MCP server — `POST` only, Streamable HTTP, thirty-one tools (six survey, five monitoring, three data, four template, two media, seven bail, four account). Authorization is **delegated** to `TOOL_SCOPES`; see "MCP server" below |
+| `/mcp` | MCP server — `POST` only, Streamable HTTP, thirty-one tools (six survey, five monitoring, three data, four template, two media, seven bail, four account). API keys only; authorization is **delegated** to `TOOL_SCOPES`; see "MCP server" below |
 | `/users/:userId/bails` | User-scoped bail-out system management (list, create, get, update, delete, preview); access controlled via `validateUserAccess` middleware. Bail definitions are JSON objects with `type` (default `"conditions"`), a condition tree or user list, execution timing, action, and optional destination form. See `documentation/bail-systems.md` §4–5 for the complete grammar: condition types (form, state, error_code, current_question, elapsed_time, question_response, surveyid), logical operators (and, or, not), and user list structure. |
 | `/users/:userId/bail-events` | All bail events for a user. Both bail routes are also the seven bail MCP tools, which resolve the user id from the caller's email instead of taking it in the path. See "Bail systems" below for what this server does and does not decide about a bail |
 | `/surveys/:surveyName/states` | Participant state monitoring (summary, list, detail) |
@@ -326,10 +340,11 @@ A Model Context Protocol server exposing survey creation and versioning to AI
 agents. Mounted at **`POST /api/v1/mcp`** — inside the same JWT middleware as
 every other route, so an MCP client authenticates with `Authorization: Bearer
 <api key>` exactly like a REST client and `req.user.email` is the identity every
-tool scopes on. **There is no MCP-specific authentication and there must never
-be one**: a second way to say who you are is a second way to get it wrong.
-Authorization is the delegated-scope arrangement described under
-"Authentication". The agent-facing contract — request shapes, arguments, failure
+tool scopes on. **`/mcp` never verifies a credential itself**: a second way to
+say who you are is a second way to get it wrong. What it adds is a restriction
+on *which* verified callers it serves, API keys only (see "`/mcp` and delegated
+authorization"). Authorization is the delegated-scope arrangement described
+under "Authentication". The agent-facing contract — request shapes, arguments, failure
 modes — is `documentation/agent-api.md`.
 
 **Stateless Streamable HTTP.** `StreamableHTTPServerTransport` with
