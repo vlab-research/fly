@@ -38,6 +38,7 @@ function makeService(overrides = {}) {
 
   const service = {
     listSurveys: record('listSurveys'),
+    getSurveyForm: record('getSurveyForm'),
     createTypeformForm: record('createTypeformForm'),
     registerSurveyVersion: record('registerSurveyVersion'),
     updateSettings: record('updateSettings'),
@@ -343,6 +344,42 @@ describe('mcp.tools: create_survey_version', () => {
 
     expect(calls[1].args).to.include({ shortcode: 'main', formid: 'f5' });
     expect(calls[1].args.metadata).to.eql({ wave: 1 });
+  });
+});
+
+describe('mcp.tools: get_survey_form', () => {
+  const STORED = { form: '{"fields":[{"ref":"q1"}]}', messages: '{"k":"v"}' };
+
+  it('reads the latest version of the named form', async () => {
+    const { runTool, calls } = loadTools({ getSurveyForm: STORED });
+    const out = await runTool('get_survey_form', { survey_name: 'HPV', shortcode: 'main' }, CONTEXT);
+
+    expect(calls[1]).to.eql({ name: 'getSurveyForm', args: { email: CONTEXT.email, id: 'v2' }, args2: undefined });
+    expect(payloadOf(out)).to.include({ id: 'v2', version: 2, is_latest: true });
+    expect(payloadOf(out).form).to.eql({ fields: [{ ref: 'q1' }] });
+  });
+
+  it('reads an older version by id', async () => {
+    const { runTool } = loadTools({ getSurveyForm: STORED });
+    const out = await runTool('get_survey_form', { id: 'v1' }, CONTEXT);
+
+    expect(payloadOf(out)).to.include({ id: 'v1', version: 1, is_latest: false });
+  });
+
+  it('never queries for an id the caller does not own', async () => {
+    const { runTool, calls } = loadTools({ getSurveyForm: STORED });
+    const out = await runTool('get_survey_form', { id: 'someone-elses' }, CONTEXT);
+
+    expect(out.isError).to.equal(true);
+    expect(calls.map(c => c.name)).to.eql(['listSurveys']);
+  });
+
+  it('reports a version that vanished between the list and the read', async () => {
+    const { runTool } = loadTools({ getSurveyForm: undefined });
+    const out = await runTool('get_survey_form', { survey_name: 'Solo' }, CONTEXT);
+
+    expect(out.isError).to.equal(true);
+    expect(textOf(out)).to.match(/no longer exists/);
   });
 });
 

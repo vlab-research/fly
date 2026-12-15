@@ -60,6 +60,10 @@ async function createTypeformForm({ email, payload }) {
 
 const listSurveys = ({ email }) => Survey.retrieve({ email });
 
+// Only ever called with an id taken from the caller's own listSurveys, so the
+// UUID cast in the statement never sees an invented id.
+const getSurveyForm = ({ email, id }) => Survey.retrieveForm({ id, email });
+
 /*
  * Read-modify-write on survey_settings.
  *
@@ -95,6 +99,7 @@ module.exports = {
   ToolFailure: SurveyFailure,
   typeformToken,
   listSurveys,
+  getSurveyForm,
   createTypeformForm,
   registerSurveyVersion,
   updateSettings,

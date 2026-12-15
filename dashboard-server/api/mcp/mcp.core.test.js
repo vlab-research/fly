@@ -66,6 +66,8 @@ const {
   findById,
   surveyNameExists,
   resolvePreviousVersion,
+  resolveFormVersion,
+  shapeSurveyForm,
   buildVersionRequest,
   mergeSettings,
   toolResult,
@@ -81,6 +83,7 @@ const {
 const TOOL_NAMES = {
   SURVEY_TOOLS: [
     'list_surveys',
+    'get_survey_form',
     'create_typeform_form',
     'create_survey',
     'create_survey_version',
@@ -510,6 +513,83 @@ describe('mcp.core: resolvePreviousVersion', () => {
 
   it('says so when the researcher has nothing at all', () => {
     expect(resolvePreviousVersion([], { survey_name: 'x' }).error).to.match(/no surveys yet/);
+  });
+});
+
+describe('mcp.core: resolveFormVersion', () => {
+  const rows = [
+    { id: 'a2', survey_name: 'HPV', shortcode: 'main', created: '2026-02-01' },
+    { id: 'a1', survey_name: 'HPV', shortcode: 'main', created: '2026-01-01' },
+    { id: 'b1', survey_name: 'HPV', shortcode: 'branch', created: '2026-01-15' },
+    { id: 'c1', survey_name: 'Solo', shortcode: 'only', created: '2026-01-20' },
+  ];
+
+  it('takes the newest version of a single-form study', () => {
+    expect(resolveFormVersion(rows, { survey_name: 'Solo' }).row.id).to.equal('c1');
+  });
+
+  it('takes the newest version of the named form', () => {
+    expect(resolveFormVersion(rows, { survey_name: 'HPV', shortcode: 'main' }).row.id).to.equal('a2');
+  });
+
+  it('reads an older version by id', () => {
+    expect(resolveFormVersion(rows, { id: 'a1' }).row.id).to.equal('a1');
+  });
+
+  it('refuses an id that is not in the caller\'s list', () => {
+    const out = resolveFormVersion(rows, { id: 'someone-elses' });
+    expect(out.ok).to.equal(false);
+    expect(out.error).to.match(/No survey version with id "someone-elses" belongs to you/);
+  });
+
+  it('refuses an id combined with a name', () => {
+    const out = resolveFormVersion(rows, { id: 'a1', survey_name: 'HPV' });
+    expect(out.ok).to.equal(false);
+    expect(out.error).to.match(/not both/);
+  });
+
+  it('refuses a call that names nothing', () => {
+    expect(resolveFormVersion(rows, {}).error).to.match(/Pass `survey_name`/);
+  });
+
+  it('refuses an ambiguous study and names the forms', () => {
+    const out = resolveFormVersion(rows, { survey_name: 'HPV' });
+    expect(out.ok).to.equal(false);
+    expect(out.error).to.match(/contains 2 forms \("main", "branch"\)/);
+  });
+
+  it('refuses an unknown shortcode and lists the real ones', () => {
+    const out = resolveFormVersion(rows, { survey_name: 'HPV', shortcode: 'maim' });
+    expect(out.error).to.match(/no form with shortcode "maim".*"main", "branch"/);
+  });
+
+  it('refuses an unknown survey_name and lists the real ones', () => {
+    const out = resolveFormVersion(rows, { survey_name: 'HPB' });
+    expect(out.error).to.match(/No survey named "HPB"\. Your surveys are: "HPV", "Solo"/);
+  });
+});
+
+describe('mcp.core: shapeSurveyForm', () => {
+  const rows = [
+    { id: 'a2', survey_name: 'HPV', shortcode: 'main', title: 'M', formid: 'f1', created: '2026-02-01' },
+    { id: 'a1', survey_name: 'HPV', shortcode: 'main', title: 'M', formid: 'f0', created: '2026-01-01', off_time: '2026-02-01' },
+    { id: 'b1', survey_name: 'HPV', shortcode: 'branch', title: 'B', formid: 'f2', created: '2026-03-01' },
+  ];
+  const stored = { form: '{"fields":[{"ref":"q1"}]}', messages: '{"k":"v"}' };
+
+  it('parses the stored JSON and numbers the version within its form', () => {
+    const out = shapeSurveyForm(rows[1], rows, stored);
+    expect(out).to.include({ id: 'a1', version: 1, version_count: 2, is_latest: false, off_time: '2026-02-01' });
+    expect(out.form).to.eql({ fields: [{ ref: 'q1' }] });
+    expect(out.messages).to.eql({ k: 'v' });
+  });
+
+  it('marks the newest row of the form as latest, ignoring other forms', () => {
+    expect(shapeSurveyForm(rows[0], rows, stored)).to.include({ version: 2, is_latest: true });
+  });
+
+  it('returns null messages when none were stored', () => {
+    expect(shapeSurveyForm(rows[0], rows, { form: '{}', messages: null }).messages).to.equal(null);
   });
 });
 
