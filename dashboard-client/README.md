@@ -132,7 +132,9 @@ src/
   `format.test.js` pins it. The **connected-services card**
   (`containers/Access/ServicesCard.js`) renders today's Connected Accounts
   rows at today's fidelity (Typeform included) and links each row to its
-  existing connect flow; per-provider management (replace-secret,
+  existing connect flow (Typeform's is the OAuth redirect, labelled Reconnect
+  once connected, and returns to `/` through the `typeformReturnTo` session
+  key that `/surveys/auth` reads); per-provider management (replace-secret,
   disconnect, last-updated) is Phase 2 of
   `planning/credentials-and-api-keys.md`. `/connect/api-keys` redirects to
   `/#api-keys`

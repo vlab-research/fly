@@ -72,6 +72,7 @@ describe('typeform authorize', () => {
 
     calls.create.should.have.lengthOf(1);
     calls.create[0].details.access_token.should.equal('tf-tok');
+    expect(new Date(calls.create[0].details.obtained_at).getTime()).to.be.closeTo(Date.now(), 5000);
     expect(JSON.stringify(res.body)).to.not.contain('tf-tok');
   });
 
@@ -90,6 +91,40 @@ describe('typeform authorize', () => {
     const res = await call({ code: 'good' });
     res.statusCode.should.equal(500);
     res.body.error.code.should.equal('internal');
+    expect(JSON.stringify(res.body)).to.not.contain('driver detail');
+  });
+});
+
+describe('typeform getForm', () => {
+  let outcome;
+
+  const { getForm } = proxyquire('./typeform.controller', {
+    './typeform.service': { listForms: async () => outcome() },
+  });
+
+  const call = async () => {
+    const res = { statusCode: 0, body: null };
+    res.status = (s) => { res.statusCode = s; return res; };
+    res.json = (b) => { res.body = b; return res; };
+    await getForm({ user: { email } }, res);
+    return res;
+  };
+
+  it('401s when Typeform refuses the stored token, so the dashboard re-authorizes', async () => {
+    outcome = async () => {
+      const err = new Error('Typeform refused the connected account token');
+      err.typeformAuth = true;
+      throw err;
+    };
+    const res = await call();
+    res.statusCode.should.equal(401);
+    res.body.error.code.should.equal('typeform_reauthorize');
+  });
+
+  it('keeps a generic 500 for anything else', async () => {
+    outcome = async () => { throw new Error('driver detail'); };
+    const res = await call();
+    res.statusCode.should.equal(500);
     expect(JSON.stringify(res.body)).to.not.contain('driver detail');
   });
 });

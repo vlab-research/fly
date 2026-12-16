@@ -126,6 +126,32 @@ to check a `formid` before registering it — the step that catches a bad id bef
 it becomes a silently broken survey. It reads and spends only the caller's own
 `typeform_token`, which stays unreadable through `/credentials`.
 
+### The Typeform token
+
+The dashboard connects Typeform by OAuth with the scopes `accounts:read
+forms:read forms:write offline` (`dashboard-client/src/services/typeform/Oauth-variables.js`).
+`forms:write` is what `create_typeform_form` spends; `offline` is what makes the
+token survive: Typeform access tokens expire after a week, and only the refresh
+token that `offline` grants can renew one.
+
+- **Stored as** the `typeform_token` credential: Typeform's token response plus
+  `obtained_at`, written by `POST /typeform/auth`.
+- **Read through one function**, `survey.service#typeformToken`. When the token
+  is within ten minutes of expiry and has a refresh token, it refreshes first and
+  stores the new pair (`api/typeform/typeform.core.js` holds the pure expiry
+  decisions). Typeform invalidates a refresh token on use, so concurrent refreshes
+  are joined per process, and a replica whose refresh is refused re-reads the row
+  for the token the winner stored.
+- **A 401 or 403 from Typeform** (expired with no refresh token, revoked, or a
+  token connected before `forms:write` was asked for) becomes an `expected` error
+  telling the researcher to reconnect: MCP tools return it as the tool error,
+  `GET /typeform/form` answers `401 typeform_reauthorize`, which sends the
+  dashboard back through Typeform's consent screen.
+- **Reconnecting** is the Typeform row's Reconnect button on the Access page. It
+  always goes through Typeform's consent screen and replaces the stored token.
+  Tokens connected before `offline` and `forms:write` were requested have neither,
+  so those researchers must reconnect once.
+
 A segment absent from `ROUTE_RESOURCES` fails closed, so a *scoped* key gets
 `403` on it. Unscoped keys, legacy keys, internal JWTs and Auth0 tokens are
 unaffected. **Any new top-level route must be added to `ROUTE_RESOURCES` to be
@@ -361,7 +387,7 @@ through nginx.
 | `mcp.core.js` | Pure. The tool definitions (name, description, JSON Schema) as one array per area — `SURVEY_TOOLS`, `MONITORING_TOOLS`, … — concatenated into `TOOLS`; the server instructions; a small JSON Schema validator; and every decision function — `summariseSurveys`, `resolvePreviousVersion`, `buildVersionRequest`, `mergeSettings`, `clampLimit`, `redactCredential`, result shaping. No IO, no clock |
 | `mcp.tools.js` | Dispatch. `TOOL_SCOPES` (the per-tool scope check), one thin async handler per tool, and `runTool`, which turns every failure into a tool error rather than letting it escape as a transport error |
 | `mcp.service.js` | The shell: Typeform authoring and the `survey_settings` read-modify-write, plus re-exports of every other module's service functions (`api/states/states.service.js`, `api/health/health.service.js`, …) so the dispatcher has one import to stub. **Nothing else is implemented here** — see below |
-| `mcp.typeform.js` | `createForm` — the one Typeform call the dashboard has never needed, since `utils/typeform/` only ever read |
+| `mcp.typeform.js` | `createForm` — the one Typeform write; needs the `forms:write` scope (see "The Typeform token") |
 | `mcp.server.js` | Builds one `Server` per request, bound to one email + scope set |
 | `mcp.routes.js` | Transport wiring |
 

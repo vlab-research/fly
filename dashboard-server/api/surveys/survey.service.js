@@ -21,6 +21,8 @@
 const { Survey, User, Credential } = require('../../queries');
 const { SurveyUtil, TypeformUtil } = require('../../utils');
 const { buildSurveyRecord } = require('./survey.core');
+const { needsRefresh, refreshedDetails } = require('../typeform/typeform.core');
+const { log } = require('../../lib/log');
 
 class SurveyFailure extends Error {
   constructor(message) {
@@ -34,15 +36,60 @@ const fail = message => {
   throw new SurveyFailure(message);
 };
 
-async function typeformToken({ email }) {
-  const cred = await Credential.getOne({
-    email,
-    entity: 'typeform_token',
-    key: TypeformUtil.makeKey(email),
-  });
+const TYPEFORM_ENTITY = 'typeform_token';
 
-  const token = cred && cred.details && cred.details.access_token;
-  return token || null;
+const credentialKey = email => ({
+  email,
+  entity: TYPEFORM_ENTITY,
+  key: TypeformUtil.makeKey(email),
+});
+
+/*
+ * The researcher's Typeform access token, refreshed first when it is due.
+ *
+ * Typeform invalidates a refresh token the moment it is used, so two refreshes
+ * of the same token cannot both succeed. Within one process they are joined
+ * here; across replicas the loser re-reads the row, where the winner has just
+ * stored the new token.
+ */
+const refreshing = new Map();
+
+async function refreshTypeformToken({ email, details, now }) {
+  let response = null;
+  try {
+    response = await TypeformUtil.TypeformRefresh(details.refresh_token);
+  } catch (err) {
+    log.warn({ err }, 'typeform token refresh failed');
+  }
+
+  if (response && response.access_token) {
+    const next = refreshedDetails(details, response, now);
+    await Credential.update({ ...credentialKey(email), details: next });
+    return next.access_token;
+  }
+
+  const latest = await Credential.getOne(credentialKey(email));
+  const stored = latest && latest.details && latest.details.access_token;
+  if (stored && stored !== details.access_token) return stored;
+
+  // Nothing fresher exists. The stale token goes out anyway, and Typeform's
+  // 401 is what tells the researcher to reconnect.
+  return details.access_token;
+}
+
+async function typeformToken({ email, now = new Date() }) {
+  const cred = await Credential.getOne(credentialKey(email));
+  const details = cred && cred.details;
+  if (!details || !details.access_token) return null;
+
+  if (!needsRefresh(details, cred.created, now)) return details.access_token;
+
+  if (!refreshing.has(email)) {
+    const pending = refreshTypeformToken({ email, details, now })
+      .finally(() => refreshing.delete(email));
+    refreshing.set(email, pending);
+  }
+  return refreshing.get(email);
 }
 
 // Returns null rather than failing, so callers keep their own status for it —
