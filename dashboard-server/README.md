@@ -18,8 +18,14 @@ three token shapes and stops at the first that accepts the bearer token:
    public id names: constant-time SHA-256 compare of the secret, then expiry
    and revocation checked against the clock on every request. Scopes come from
    the row and nowhere else.
-2. **Auth0 RS256** (`config.JWT`) — the dashboard SPA's token, verified against
-   Auth0's JWKS. Unscoped: always full access for the account it names.
+2. **Auth0 RS256** (`config.JWT`) — the dashboard SPA's ID token, verified
+   against Auth0's JWKS. Unscoped: always full access for the account it names.
+   Dashboard sessions require a verified email: a token whose `email_verified`
+   claim is not exactly `true` (false or missing) is answered
+   `403 {"error": {"message", "code": "email_unverified"}}`. It is a 403 rather
+   than a 401 because clients answer 401 by signing in again, and a new token
+   carries the same claim until the email is verified. The claim is fixed when
+   Auth0 issues the token, so verifying takes effect at the next token.
 3. **HS256 against `AUTH0_DASHBOARD_SECRET`** (`config.SERVER_JWT`) — internal
    service JWTs only (replybot signs `{}`, hermes `{iat, exp}`). No lookup,
    unrestricted. A JWT carrying a `jti`, the token-name claim or the scopes

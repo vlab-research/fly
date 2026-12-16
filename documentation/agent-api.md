@@ -23,7 +23,8 @@ on is repeated here.
 ### Getting a key
 
 Keys are created in the dashboard's **Access** page
-([fly.vlab.digital](https://fly.vlab.digital)) — there is no API-only path a
+([fly.vlab.digital](https://fly.vlab.digital)), which needs an account with a
+verified email address. There is no API-only path a
 fresh agent can bootstrap from, by design: minting needs a human (or a
 deliberate Full-access key). Each key gets a **name** (unique among your
 active keys) and a **role**:

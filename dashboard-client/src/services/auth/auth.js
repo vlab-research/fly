@@ -3,6 +3,7 @@ import auth0 from 'auth0-js';
 import history from '../history';
 
 import AUTH_CONFIG from './auth0-variables';
+import { decodeJwtPayload, isEmailVerified } from './emailVerification';
 
 class Auth {
   constructor() {
@@ -35,6 +36,7 @@ class Auth {
           this.idToken = session.idToken;
           this.expiresAt = session.expiresAt;
           this.userEmail = session.userEmail;
+          this.emailVerified = isEmailVerified(decodeJwtPayload(session.idToken));
           localStorage.setItem('isLoggedIn', 'true');
           console.log('[AUTH] Restored session from sessionStorage');
         } else {
@@ -88,10 +90,35 @@ class Auth {
 
   getUserEmail = () => this.userEmail;
 
+  hasVerifiedEmail = () => this.emailVerified === true;
+
+  // dashboard-server is the authority; this catches a refusal the token's
+  // claims did not predict.
+  markEmailUnverified = () => {
+    if (this.emailVerified === false) return;
+    this.emailVerified = false;
+    this.notify();
+  };
+
+  // The claim is fixed when a token is issued, so seeing a verification that
+  // happened since takes a new token. Silent auth gets one without a password;
+  // without an Auth0 session, the user signs in again.
+  recheckEmail = () => new Promise((resolve) => {
+    this.auth0.checkSession({}, (err, authResult) => {
+      if (authResult && authResult.accessToken && authResult.idToken) {
+        this.setSession(authResult);
+        return resolve(this.hasVerifiedEmail());
+      }
+      this.login();
+      return resolve(false);
+    });
+  });
+
   setSession = ({
     expiresIn, accessToken, idToken, idTokenPayload,
   }, forward) => {
     this.userEmail = idTokenPayload.email;
+    this.emailVerified = isEmailVerified(idTokenPayload);
 
     localStorage.setItem('isLoggedIn', 'true');
 
@@ -141,6 +168,7 @@ class Auth {
     this.idToken = null;
     this.expiresAt = 0;
     this.userEmail = null;
+    this.emailVerified = false;
     localStorage.removeItem('isLoggedIn');
     sessionStorage.removeItem('authSession');
   }
