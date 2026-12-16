@@ -74,7 +74,8 @@ Current versions (as of 2026-02-08):
 - Test files: `containers/App/App.test.js` (smoke),
   `containers/StatesExplorer/healthNav.test.js`, `containers/Media/format.test.js`,
   `containers/WhatsAppEmbedded/embeddedSignup.test.js`,
-  `containers/WhatsApp360dialog/d360Connect.test.js`
+  `containers/WhatsApp360dialog/d360Connect.test.js`,
+  `services/auth/emailVerification.test.js`
 - Run one area without watch mode: `CI=true npx react-scripts test --watchAll=false src/containers/WhatsApp360dialog`
 - Coverage is otherwise low; containers themselves are untested
 
@@ -86,6 +87,17 @@ Auth0 is implemented as a **singleton class** in `src/services/auth/auth.js`:
 - Stores tokens as instance properties
 - Uses the `history` package for navigation after auth events
 - `PrivateRoute` component gates authenticated routes by checking `auth.isAuthenticated()`
+- Dashboard sessions require a verified email. The decision is the pure
+  `routeGate` in `services/auth/emailVerification.js`: a signed-in user whose ID
+  token lacks `email_verified: true` gets the `VerifyEmail` screen instead of
+  the page, so no page mounts and no API call is made. dashboard-server is the
+  authority: `fetcher` also switches to that screen on a `403` whose
+  `error.code` is `email_unverified`, which tells it apart from the survey and
+  user access `403`s
+- The screen's Continue button calls `auth.recheckEmail()`: a silent
+  `checkSession` for a new ID token, because the claim is fixed when a token is
+  issued. Without an Auth0 session it falls back to the login page. Sign out is
+  the other way back in
 
 ## Styling
 

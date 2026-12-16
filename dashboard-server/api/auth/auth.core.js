@@ -356,6 +356,15 @@ function isFormerApiKey(claims) {
   return Boolean(claims && (claims.jti || claims[NAME_CLAIM] || claims[SCOPES_CLAIM]));
 }
 
+const EMAIL_UNVERIFIED = 'email_unverified';
+const EMAIL_UNVERIFIED_MESSAGE =
+  'Verify your email address to use Fly: open the link in the verification email we sent you, then sign in again.';
+
+// Strictly the boolean true: a missing claim or a string is not a verified email.
+function isEmailVerified(claims) {
+  return Boolean(claims) && claims.email_verified === true;
+}
+
 /*
  * Bounded TTL cache. Stateful but IO-free and clock-injected, so its expiry and
  * eviction behaviour is asserted by passing `now` rather than by sleeping.
@@ -426,5 +435,8 @@ module.exports = {
   keyStatus,
   apiKeyCacheKey,
   isFormerApiKey,
+  EMAIL_UNVERIFIED,
+  EMAIL_UNVERIFIED_MESSAGE,
+  isEmailVerified,
   makeTtlCache,
 };

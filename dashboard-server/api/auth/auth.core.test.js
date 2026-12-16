@@ -25,6 +25,7 @@ const {
   apiKeyCacheKey,
   keyStatus,
   isFormerApiKey,
+  isEmailVerified,
   makeTtlCache,
 } = require('./auth.core');
 
@@ -384,6 +385,19 @@ describe('auth.core: isFormerApiKey', () => {
     isFormerApiKey({ iat: 1 }).should.equal(false);
     isFormerApiKey({ email: 'a@b.com' }).should.equal(false);
     isFormerApiKey(undefined).should.equal(false);
+  });
+});
+
+describe('auth.core: isEmailVerified', () => {
+  it('accepts only the boolean true', () => {
+    isEmailVerified({ email: 'a@b.com', email_verified: true }).should.equal(true);
+  });
+
+  it('refuses false, a missing claim, a string and no claims at all', () => {
+    isEmailVerified({ email: 'a@b.com', email_verified: false }).should.equal(false);
+    isEmailVerified({ email: 'a@b.com' }).should.equal(false);
+    isEmailVerified({ email: 'a@b.com', email_verified: 'true' }).should.equal(false);
+    isEmailVerified(undefined).should.equal(false);
   });
 });
 

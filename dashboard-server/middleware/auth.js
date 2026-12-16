@@ -1,6 +1,6 @@
 const jwt = require('express-jwt');
 
-const { JWT: clientConfig, SERVER_JWT: serverConfig } = require('../config');
+const config = require('../config');
 const { ApiKey } = require('../queries');
 const { log } = require('../lib/log');
 const {
@@ -8,8 +8,11 @@ const {
   API_KEY_PREFIX,
   apiKeyCacheKey,
   apiKeyCacheValue,
+  EMAIL_UNVERIFIED,
+  EMAIL_UNVERIFIED_MESSAGE,
   hashSecret,
   isAuthorized,
+  isEmailVerified,
   isFormerApiKey,
   keyStatus,
   makeTtlCache,
@@ -148,30 +151,43 @@ async function checkServerToken(req, res, next) {
   return next();
 }
 
+// 403, not 401: a client answers 401 by signing in again, which cannot help
+// until the email is verified, so it would loop.
+function emailUnverified(res) {
+  return res.status(403).json({
+    error: { message: EMAIL_UNVERIFIED_MESSAGE, code: EMAIL_UNVERIFIED },
+  });
+}
+
 // Auth0 (the browser's RS256 token) first, then the server secret (internal
 // service JWTs). A fly_-prefixed bearer token is not a JWT and never enters
 // the chain.
-function auth(req, res, next) {
-  const token = bearerToken(req);
-  if (token && token.startsWith(API_KEY_PREFIX)) {
-    return verifyApiKey(req, res, next);
-  }
+function makeAuth({ clientConfig, serverConfig }) {
+  return function auth(req, res, next) {
+    const token = bearerToken(req);
+    if (token && token.startsWith(API_KEY_PREFIX)) {
+      return verifyApiKey(req, res, next);
+    }
 
-  jwt(clientConfig)(req, res, err => {
-    if (!err) return next();
-    if (err.name !== 'UnauthorizedError') return next(err);
+    jwt(clientConfig)(req, res, err => {
+      if (!err) return isEmailVerified(req.user) ? next() : emailUnverified(res);
+      if (err.name !== 'UnauthorizedError') return next(err);
 
-    return jwt(serverConfig)(req, res, err2 => {
-      if (err2) return next(err2);
+      return jwt(serverConfig)(req, res, err2 => {
+        if (err2) return next(err2);
 
-      return checkServerToken(req, res, next);
+        return checkServerToken(req, res, next);
+      });
     });
-  });
+  };
 }
+
+const auth = makeAuth({ clientConfig: config.JWT, serverConfig: config.SERVER_JWT });
 
 // Revoke and rotate evict locally so the owner's own next request is answered
 // with the row's new state immediately rather than after the TTL.
 auth.forgetCredential = cacheKey => apiKeyCache.delete(cacheKey);
 auth.clearCredentialCache = () => apiKeyCache.clear();
+auth.makeAuth = makeAuth;
 
 module.exports = auth;

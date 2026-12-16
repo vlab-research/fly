@@ -1,5 +1,6 @@
 import auth from '../auth';
 import { Validator } from '../../helpers';
+import { isEmailUnverifiedResponse } from '../auth/emailVerification';
 
 export async function wrapApiResponse(res) {
   if (!res.ok) {
@@ -34,6 +35,10 @@ export default async function fetcher({
   opts.headers.Authorization = `Bearer ${TOKEN}`;
 
   const res = await fetch(URL, opts);
+  if (res.status === 403) {
+    const body = await res.clone().json().catch(() => null);
+    if (isEmailUnverifiedResponse(res.status, body)) auth.markEmailUnverified();
+  }
   if (raw) return res;
 
   return wrapper(res);
