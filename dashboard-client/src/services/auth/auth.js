@@ -3,6 +3,7 @@ import auth0 from 'auth0-js';
 import history from '../history';
 
 import AUTH_CONFIG from './auth0-variables';
+import { sessionExpiresAt } from './session';
 
 class Auth {
   constructor() {
@@ -95,7 +96,7 @@ class Auth {
 
     localStorage.setItem('isLoggedIn', 'true');
 
-    const expiresAt = expiresIn * 3600 + new Date().getTime();
+    const expiresAt = sessionExpiresAt(expiresIn, new Date().getTime());
     this.accessToken = accessToken;
     this.idToken = idToken;
     this.expiresAt = expiresAt;
