@@ -129,10 +129,15 @@ it becomes a silently broken survey. It reads and spends only the caller's own
 ### The Typeform token
 
 The dashboard connects Typeform by OAuth with the scopes `accounts:read
-forms:read forms:write offline` (`dashboard-client/src/services/typeform/Oauth-variables.js`).
-`forms:write` is what `create_typeform_form` spends; `offline` is what makes the
-token survive: Typeform access tokens expire after a week, and only the refresh
-token that `offline` grants can renew one.
+forms:read forms:write` (`dashboard-client/src/services/typeform/Oauth-variables.js`).
+`forms:write` is what `create_typeform_form` spends.
+
+Fly's Typeform app issues **long-lived tokens** (`expires_in` 315360000, ten
+years). Typeform refuses the code exchange with "this kind of access tokens
+cannot have refresh tokens" if such an app asks for `offline`, so the scope is
+not requested and stored tokens carry no refresh token. The refresh path below
+only runs for a token that has one, which happens only if the app is switched to
+short-lived tokens and `offline` is added back.
 
 - **Stored as** the `typeform_token` credential: Typeform's token response plus
   `obtained_at`, written by `POST /typeform/auth`.
@@ -149,8 +154,8 @@ token that `offline` grants can renew one.
   dashboard back through Typeform's consent screen.
 - **Reconnecting** is the Typeform row's Reconnect button on the Access page. It
   always goes through Typeform's consent screen and replaces the stored token.
-  Tokens connected before `offline` and `forms:write` were requested have neither,
-  so those researchers must reconnect once.
+  Tokens connected before `forms:write` was requested lack it, so those
+  researchers must reconnect once.
 
 A segment absent from `ROUTE_RESOURCES` fails closed, so a *scoped* key gets
 `403` on it. Unscoped keys, legacy keys, internal JWTs and Auth0 tokens are
