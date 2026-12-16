@@ -21,7 +21,7 @@ const TypeformCreate = ({ cb, children }) => {
 };
 
 export const TypeformCreateAuth = ({ location, history }) => {
-  const code = location.search && location.search.match(/([A-Z,0-9])\w+/)[0];
+  const code = new URLSearchParams(location.search).get('code');
 
   useEffect(() => {
     if (code) {
