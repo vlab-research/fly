@@ -1,9 +1,8 @@
 import React, { useEffect } from 'react';
 import { Route, useRouteMatch } from 'react-router-dom';
 import PropTypes from 'prop-types';
-import { Spin } from 'antd';
 import { Typeform } from '../../services';
-import { CreateBtn, Container } from '../UI';
+import { CreateBtn, Container, Loading } from '../UI';
 import TypeformCreateForm from './TypeformCreateForm';
 
 const { handleAuthorization, takeReturnTo } = Typeform;
@@ -42,11 +41,7 @@ export const TypeformCreateAuth = ({ location, history }) => {
     }
   }, [code]);
 
-  return (
-    <div style={{ display: 'flex', justifyContent: 'center', padding: '20vh 0' }}>
-      <Spin size="large" tip="Connecting Typeform…" />
-    </div>
-  );
+  return <Loading>Connecting Typeform…</Loading>;
 };
 
 TypeformCreate.propTypes = {
