@@ -3,7 +3,6 @@ const { Credential } = require('../../queries');
 const { TypeformUtil } = require('../../utils');
 const { isUniqueViolation } = require('../../utils/db');
 const { listForms } = require('./typeform.service');
-const { withObtainedAt } = require('./typeform.core');
 const { log } = require('../../lib/log');
 
 // The authorization code arrives in the POST body, never the URL: morgan logs
@@ -29,7 +28,7 @@ exports.authorize = async (req, res) => {
     }
 
     const { email } = req.user;
-    const data = { entity: 'typeform_token', key: TypeformUtil.makeKey(email), details: withObtainedAt(r, new Date()), email };
+    const data = { entity: 'typeform_token', key: TypeformUtil.makeKey(email), details: r, email };
 
     // Re-authorizing replaces the stored token rather than failing on the
     // duplicate row: the old token is exactly what is being refreshed. The

@@ -133,23 +133,15 @@ forms:read forms:write` (`dashboard-client/src/services/typeform/Oauth-variables
 `forms:write` is what `create_typeform_form` spends.
 
 Fly's Typeform app issues **long-lived tokens** (`expires_in` 315360000, ten
-years). Typeform refuses the code exchange with "this kind of access tokens
-cannot have refresh tokens" if such an app asks for `offline`, so the scope is
-not requested and stored tokens carry no refresh token. The refresh path below
-only runs for a token that has one, which happens only if the app is switched to
-short-lived tokens and `offline` is added back.
+years), so tokens are never refreshed. Do not add the `offline` scope: Typeform
+refuses the code exchange for such an app with "this kind of access tokens
+cannot have refresh tokens".
 
-- **Stored as** the `typeform_token` credential: Typeform's token response plus
-  `obtained_at`, written by `POST /typeform/auth`.
-- **Read through one function**, `survey.service#typeformToken`. When the token
-  is within ten minutes of expiry and has a refresh token, it refreshes first and
-  stores the new pair (`api/typeform/typeform.core.js` holds the pure expiry
-  decisions). Typeform invalidates a refresh token on use, so concurrent refreshes
-  are joined per process, and a replica whose refresh is refused re-reads the row
-  for the token the winner stored.
-- **A 401 or 403 from Typeform** (expired with no refresh token, revoked, or a
-  token connected before `forms:write` was asked for) becomes an `expected` error
-  telling the researcher to reconnect: MCP tools return it as the tool error,
+- **Stored as** the `typeform_token` credential, Typeform's token response as
+  it is, written by `POST /typeform/auth` and read by
+  `survey.service#typeformToken`.
+- **A 401 or 403 from Typeform** (a revoked token, or one connected before
+  `forms:write` was asked for) becomes an `expected` error telling the researcher to reconnect: MCP tools return it as the tool error,
   `GET /typeform/form` answers `401 typeform_reauthorize`, which sends the
   dashboard back through Typeform's consent screen.
 - **Reconnecting** is the Typeform row's Reconnect button on the Access page. It
