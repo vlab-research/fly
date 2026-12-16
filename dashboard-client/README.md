@@ -86,6 +86,8 @@ Auth0 is implemented as a **singleton class** in `src/services/auth/auth.js`:
 - Stores tokens as instance properties
 - Uses the `history` package for navigation after auth events
 - `PrivateRoute` component gates authenticated routes by checking `auth.isAuthenticated()`
+- A session ends when Auth0's token does: `expiresAt` is `expiresIn` (seconds)
+  from login, computed by `sessionExpiresAt` in `services/auth/session.js`
 
 ## Styling
 
