@@ -19,7 +19,10 @@ exports.authorize = async (req, res) => {
   try {
     const r = await TypeformUtil.TypeformToken(code);
     if (!r || !r.access_token) {
-      log.error('typeform authorize: token exchange returned no access_token');
+      // A refused exchange carries no token, only Typeform's reason; the token
+      // fields are dropped anyway in case a partial response ever has one.
+      const { refresh_token: _r, access_token: _a, ...reason } = r || {};
+      log.error({ typeform_response: reason }, 'typeform authorize: token exchange returned no access_token');
       return res.status(502).json({
         error: { message: 'Typeform did not accept the authorization code.', code: 'typeform_refused' },
       });
