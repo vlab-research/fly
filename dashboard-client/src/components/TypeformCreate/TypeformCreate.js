@@ -5,7 +5,7 @@ import { Typeform } from '../../services';
 import { CreateBtn, Container } from '../UI';
 import TypeformCreateForm from './TypeformCreateForm';
 
-const { handleAuthorization } = Typeform;
+const { handleAuthorization, takeReturnTo } = Typeform;
 
 const TypeformCreate = ({ cb, children }) => {
   const match = useRouteMatch();
@@ -27,6 +27,11 @@ export const TypeformCreateAuth = ({ location, history }) => {
     if (code) {
       handleAuthorization(code)
         .then(() => {
+          const returnTo = takeReturnTo();
+          if (returnTo) {
+            history.push(returnTo);
+            return;
+          }
           // crazy hack to deal with all the "backs"
           // in other components...
           history.push('/surveys');

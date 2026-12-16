@@ -60,14 +60,15 @@ const SERVICE_CONFS = [
   },
 ];
 
-// Typeform is a connected service today's page never showed. Its connect
-// action is the OAuth redirect, not a route.
+// Typeform's connect action is the OAuth redirect, not a route. It always goes
+// through Typeform's consent screen, so reconnecting replaces a token that has
+// expired or predates a scope Fly now asks for.
 const TYPEFORM_CONF = {
   type: 'Typeform',
   entity: 'typeform_token',
   label: () => 'Typeform account',
   account: () => '—',
-  connect: () => Typeform.createOrAuthorize(),
+  connect: () => Typeform.typeformAuthorization('/'),
 };
 
 const confRow = (conf, credential) => ({
@@ -78,6 +79,7 @@ const confRow = (conf, credential) => ({
   connected: credential ? new Date(credential.created).toLocaleDateString() : '—',
   to: conf.to,
   connect: conf.connect,
+  isConnected: Boolean(credential),
 });
 
 const ServicesCard = () => {
@@ -126,7 +128,11 @@ const ServicesCard = () => {
 
   const renderConnect = (text, row) => (
     row.connect
-      ? <Button type="link" size="small" onClick={row.connect}>Connect</Button>
+      ? (
+        <Button type="link" size="small" onClick={row.connect}>
+          {row.isConnected ? 'Reconnect' : 'Connect'}
+        </Button>
+      )
       : (
         <Link to={row.to}>
           <Button type="link" size="small">Connect</Button>

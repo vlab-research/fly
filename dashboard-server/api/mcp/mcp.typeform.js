@@ -16,6 +16,7 @@
 const fetch = require('node-fetch');
 
 const { TYPEFORM: { typeformUrl } } = require('../../config');
+const { typeformAuthError, isAuthStatus } = require('../../utils/typeform/typeform.util');
 
 const FORM_URL = id => `https://form.typeform.com/to/${id}`;
 
@@ -35,6 +36,8 @@ async function createForm(token, payload) {
   });
 
   const text = await res.text();
+
+  if (isAuthStatus(res.status)) throw typeformAuthError(res.status, text);
 
   if (!res.ok) {
     const err = new Error(`Typeform rejected the form (HTTP ${res.status}): ${text}`);

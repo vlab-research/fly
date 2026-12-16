@@ -46,9 +46,17 @@ function load(overrides = {}) {
     Credential: {
       async getOne(args) {
         push('Credential.getOne', args);
+        const reads = calls.filter(c => c.name === 'Credential.getOne').length;
+        if (reads > 1 && overrides.credentialOnReread !== undefined) {
+          return overrides.credentialOnReread;
+        }
         return overrides.credential === undefined
           ? { details: { access_token: 'tf-token' } }
           : overrides.credential;
+      },
+      async update(args) {
+        push('Credential.update', args);
+        return args;
       },
     },
   };
@@ -66,6 +74,11 @@ function load(overrides = {}) {
     },
     TypeformUtil: {
       makeKey: email => `${email}:typeform`,
+      async TypeformRefresh(refreshToken) {
+        push('TypeformRefresh', refreshToken);
+        if (overrides.refreshError) throw new Error(overrides.refreshError);
+        return overrides.refresh;
+      },
       async TypeformForm(token, formid) {
         push('TypeformForm', { token, formid });
         return overrides.form === undefined ? VALID_FORM : overrides.form;
@@ -107,6 +120,69 @@ describe('survey.service: Typeform credential', () => {
   it('treats a credential row with no access_token as no credential', async () => {
     const { service } = load({ credential: { details: {} } });
     expect(await service.typeformToken({ email: EMAIL })).to.equal(null);
+  });
+});
+
+describe('survey.service: Typeform token refresh', () => {
+  const ISSUED = '2026-12-01T00:00:00.000Z';
+  const LATER = new Date('2026-12-10T00:00:00Z');
+  const EARLY = new Date('2026-12-02T00:00:00Z');
+  const stale = {
+    details: {
+      access_token: 'old', refresh_token: 'r1', expires_in: 7 * 24 * 3600, obtained_at: ISSUED,
+    },
+  };
+
+  it('uses a token that is not yet due without calling Typeform', async () => {
+    const { service, calls } = load({ credential: stale });
+    expect(await service.typeformToken({ email: EMAIL, now: EARLY })).to.equal('old');
+    expect(find(calls, 'TypeformRefresh')).to.equal(undefined);
+  });
+
+  it('refreshes an expired token and stores the rotated pair', async () => {
+    const { service, calls } = load({
+      credential: stale,
+      refresh: { access_token: 'new', refresh_token: 'r2', expires_in: 604800 },
+    });
+    expect(await service.typeformToken({ email: EMAIL, now: LATER })).to.equal('new');
+
+    expect(find(calls, 'TypeformRefresh').args).to.equal('r1');
+    expect(find(calls, 'Credential.update').args).to.eql({
+      email: EMAIL,
+      entity: 'typeform_token',
+      key: `${EMAIL}:typeform`,
+      details: {
+        access_token: 'new', refresh_token: 'r2', expires_in: 604800, obtained_at: LATER.toISOString(),
+      },
+    });
+  });
+
+  it('joins concurrent refreshes so the single-use refresh token is spent once', async () => {
+    const { service, calls } = load({
+      credential: stale,
+      refresh: { access_token: 'new', refresh_token: 'r2', expires_in: 604800 },
+    });
+    const both = await Promise.all([
+      service.typeformToken({ email: EMAIL, now: LATER }),
+      service.typeformToken({ email: EMAIL, now: LATER }),
+    ]);
+    expect(both).to.eql(['new', 'new']);
+    expect(calls.filter(c => c.name === 'TypeformRefresh')).to.have.lengthOf(1);
+  });
+
+  it('uses the token another replica stored when its own refresh is refused', async () => {
+    const { service, calls } = load({
+      credential: stale,
+      refresh: { error: 'invalid_grant' },
+      credentialOnReread: { details: { access_token: 'theirs', refresh_token: 'r2' } },
+    });
+    expect(await service.typeformToken({ email: EMAIL, now: LATER })).to.equal('theirs');
+    expect(find(calls, 'Credential.update')).to.equal(undefined);
+  });
+
+  it('falls back to the stale token when nothing fresher exists', async () => {
+    const { service } = load({ credential: stale, refreshError: 'network down' });
+    expect(await service.typeformToken({ email: EMAIL, now: LATER })).to.equal('old');
   });
 });
 
