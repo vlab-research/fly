@@ -54,9 +54,6 @@ function postToken(form) {
 const TypeformToken = code =>
   postToken({ grant_type: 'authorization_code', code, redirect_uri: redirectUri });
 
-const TypeformRefresh = refreshToken =>
-  postToken({ grant_type: 'refresh_token', refresh_token: refreshToken });
-
 async function TypeformFormList(token) {
   const PAGE_SIZE = 200;
   const headers = { Authorization: `Bearer ${token}` };
@@ -92,7 +89,6 @@ const makeKey = email => `${email}:typeform`;
 
 module.exports = {
   TypeformToken,
-  TypeformRefresh,
   TypeformFormList,
   TypeformForm,
   TypeformMessages,

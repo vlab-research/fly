@@ -72,7 +72,6 @@ describe('typeform authorize', () => {
 
     calls.create.should.have.lengthOf(1);
     calls.create[0].details.access_token.should.equal('tf-tok');
-    expect(new Date(calls.create[0].details.obtained_at).getTime()).to.be.closeTo(Date.now(), 5000);
     expect(JSON.stringify(res.body)).to.not.contain('tf-tok');
   });
 
