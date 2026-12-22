@@ -106,7 +106,7 @@ several lines.
 | hermes | Rust | `tracing-subscriber` fmt, **ANSI colour codes on**, plain text | yes | `key` on delivery failure. Tags `[ERR]`, `[DROP]`, `[NO_USER]`, `[NO_CONVERSATION*]`, `[INCOMPLETE_CONVERSATION]`, `[STANDBY]` | no | `[DROP]`/`[STANDBY]`/`[NO_CONVERSATION_*]` print the whole webhook body (WhatsApp sender number and profile name) |
 | dashboard-server | Node | morgan `tiny` and `console.error(err)` | none | none | **yes** (error stacks) | 47 `console.error` call sites. `/health` is most of its output |
 | exporter | Python | stdlib `logging.basicConfig(INFO)` → `INFO:exporter:msg` | yes | `export_id` and `survey` inside f-strings | yes, on tracebacks | |
-| botserver, facebot, moviehouse | Node | `console.*` | — | — | — | botserver runs nowhere (envelope doc). moviehouse logs in the browser (to Sentry), not the cluster |
+| botserver, facebot, moviehouse | Node | `console.*` | — | — | — | botserver runs nowhere (envelope doc). moviehouse logs to the browser console only, not the cluster |
 | CockroachDB | — | crdb log format | yes | — | no | about 1M INFO lines/day of storage-engine chatter |
 
 ### 1.4 Loki today
