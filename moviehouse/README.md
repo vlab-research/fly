@@ -381,6 +381,12 @@ Deploying is: merge to `staging` (or `main`), let Netlify build, and verify.
 See `../documentation/staging.md` for the site's branch/context mapping and the
 Facebook App domain whitelisting that Messenger Extensions mode needs.
 
+Always check the staging page after a push, even when production has the same
+change. A staging build can end in `error` without deploying when `moviehouse/` on
+`staging` is identical to the version `main` just built; the likely cause is
+Netlify's "no content change" check, which leaves the old staging page live. A
+commit that changes a file under `moviehouse/` on `staging` starts a new build.
+
 The repo has a **`netlify-check`** capability for polling deploy status. Note that
 it is written for the `vlab-research` site (the dashboard), so it will need the site
 name pointed at `virtuallab-videos` to be useful here.
