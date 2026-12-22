@@ -25,7 +25,7 @@ const HEARTBEAT_INTERVAL_MS = parseInt('{{{HEARTBEAT_INTERVAL_MS}}}', 10) || 300
 
 ### Step 2: Add State Variables
 
-**Location:** After line 11 (after `const userId = params['userId'];`), before `Sentry.init`
+**Location:** After line 11 (after `const userId = params['userId'];`)
 
 **Add:**
 ```js
