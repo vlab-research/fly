@@ -1,5 +1,5 @@
 'use strict';
-/* global Sentry, MessengerExtensions, Vimeo, MoviehouseIdentity */
+/* global MessengerExtensions, Vimeo, MoviehouseIdentity */
 
 const SERVER_URL = '{{{SERVER_URL}}}';
 const HEARTBEAT_INTERVAL_MS = parseInt('{{{HEARTBEAT_INTERVAL_MS}}}', 10) || 30000;
@@ -38,8 +38,6 @@ if (conversation.missing.length > 0) {
 let heartbeatInterval = null;
 let currentPlayer = null;
 let currentPsid = null;
-
-Sentry.init({ dsn: 'https://17c9ad73343d4a15b8e155a722224374@sentry.io/2581797' });
 
 // The query string carries the participant id (a phone number on WhatsApp), so
 // it is removed from the address bar and browser history once read. It is kept

@@ -314,8 +314,8 @@ Four source files, no bundler, no framework. `gulp replace` mustache-substitutes
 | File | Role |
 |---|---|
 | `src/identity.js` | **Pure core.** `resolveUser`, `resolveVideoId`, `resolveConversation` and `buildSyntheticBody`, plus the canonical param names. No DOM, no network, no globals; total. |
-| `src/script.js` | **Imperative shell.** Reads the query string, initialises Sentry and the Vimeo player, logs the two diagnostics once, POSTs. |
-| `src/index.html` | Loads Vimeo's player, Sentry, then `identity.js` **before** `script.js` — `script.js` reads `MoviehouseIdentity` at parse time. |
+| `src/script.js` | **Imperative shell.** Reads the query string, initialises the Vimeo player, logs the two diagnostics once, POSTs. |
+| `src/index.html` | Loads Vimeo's player, then `identity.js` **before** `script.js` — `script.js` reads `MoviehouseIdentity` at parse time. |
 | `src/style.css` | — |
 
 `identity.js` is loaded two ways from one file: as a browser global
@@ -327,7 +327,7 @@ so `identity.test.js` is never shipped to `dist/`.
 Mustache placeholders (`{{{SERVER_URL}}}`, `{{{HEARTBEAT_INTERVAL_MS}}}`,
 `{{{APP_ID}}}`) live only in `script.js`. That is the reason for the split beyond
 tidiness: an un-substituted `script.js` cannot be `require`d in Node (the
-placeholders are harmless, but `Sentry.init` and `new URL(window.location)` run at
+placeholders are harmless, but `new URL(window.location)` runs at
 load), so the logic under test has to live outside it.
 
 ## Testing
