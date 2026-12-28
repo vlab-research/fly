@@ -134,8 +134,10 @@ src/
   rows at today's fidelity (Typeform included) and links each row to its
   existing connect flow (Typeform's is the OAuth redirect, labelled Reconnect
   once connected, and returns to `/` through the `typeformReturnTo` session
-  key that `/surveys/auth` reads); per-provider management (replace-secret,
-  disconnect, last-updated) is Phase 2 of
+  key that `/surveys/auth` reads). Reloadly and Secrets rows link to their
+  form's update mode (`?key=<name>`), with an **Add another** row beneath;
+  `Access/serviceRows.js` is the pure logic. Disconnect and last-updated are
+  Phase 2 of
   `planning/credentials-and-api-keys.md`. `/connect/api-keys` redirects to
   `/#api-keys`
 - **Reloadly / Secrets / FacebookPages / WhatsAppEmbedded / WhatsApp360dialog**

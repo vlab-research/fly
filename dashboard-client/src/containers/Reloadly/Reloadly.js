@@ -69,13 +69,15 @@ const Reloadly = () => {
     return true;
   };
 
-  const description = `To connect to Reloadly provide your "API Client ID" and "API Client Secret". You can find these values in the developers section once you have logged into Reloadly.`
-
+  const whereToFind = 'You can find these values in the developers section once you have logged into Reloadly.';
+  const description = editing
+    ? `Enter the new "API Client ID" and "API Client Secret" for this connection. ${whereToFind}`
+    : `To connect to Reloadly provide your "API Client ID" and "API Client Secret". ${whereToFind} Surveys use a connection by its name, so to replace the keys of an existing one, update it instead of adding another.`;
 
   return (
     <KVLinkModal
       items={items}
-      title="Connect Reloadly"
+      title={editing ? 'Update Reloadly' : 'Connect Reloadly'}
       description={description}
       successText={!editing ? "Create" : "Update"}
       handleCreate={handleCreate}

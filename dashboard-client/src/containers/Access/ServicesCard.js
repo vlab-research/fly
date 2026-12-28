@@ -7,18 +7,18 @@ import api from '../../services/api';
 import Typeform from '../../services/typeform';
 import { accountProvider, isD360Account } from '../WhatsApp360dialog/d360Connect';
 import { parseApiError } from '../ApiKeys/format';
+import { serviceRows } from './serviceRows';
 
 const { Text } = Typography;
 
 /*
  * The connected-services card of the Access page (plan §1.5 / Option C), at
  * TODAY's fidelity by design: type, label, account id, connected date, and
- * the existing connect flows. The •••• hint, last-updated, Replace-secret and
- * Disconnect all wait for Phase 2's management API — this card states that
- * rather than implying it.
+ * the existing connect flows, which for Reloadly and Secrets also update an
+ * entry in place. The •••• hint, last-updated and Disconnect wait for Phase
+ * 2's management API — this card states that rather than implying it.
  *
- * Rows are today's Connected Accounts entries: one row per connected
- * credential, plus one placeholder row per service nothing is connected for.
+ * Which rows there are, and what each one's button does: serviceRows.js.
  */
 const SERVICE_CONFS = [
   {
@@ -48,6 +48,7 @@ const SERVICE_CONFS = [
     type: 'Reloadly',
     to: '/connect/reloadly',
     entity: 'reloadly',
+    editable: true,
     label: c => c.key,
     account: () => '—',
   },
@@ -55,6 +56,7 @@ const SERVICE_CONFS = [
     type: 'Secrets',
     to: '/connect/secrets',
     entity: 'secrets',
+    editable: true,
     label: c => c.key,
     account: () => '—',
   },
@@ -70,17 +72,6 @@ const TYPEFORM_CONF = {
   account: () => '—',
   connect: () => Typeform.typeformAuthorization('/'),
 };
-
-const confRow = (conf, credential) => ({
-  key: credential ? `${conf.type}:${credential.key}` : `${conf.type}:none`,
-  type: conf.type,
-  label: credential ? conf.label(credential) : '—',
-  account: credential ? conf.account(credential) : '—',
-  connected: credential ? new Date(credential.created).toLocaleDateString() : '—',
-  to: conf.to,
-  connect: conf.connect,
-  isConnected: Boolean(credential),
-});
 
 const ServicesCard = () => {
   const [credentials, setCredentials] = useState(null);
@@ -112,30 +103,18 @@ const ServicesCard = () => {
     );
   }
 
-  // One row per connected credential; services with nothing connected keep a
-  // placeholder row so their Connect flow stays reachable.
-  const rows = [];
-  [...SERVICE_CONFS, TYPEFORM_CONF].forEach((conf) => {
-    const connected = (credentials || [])
-      .filter(c => c.entity === conf.entity)
-      .filter(conf.includes || (() => true));
-    if (connected.length) {
-      connected.forEach(c => rows.push(confRow(conf, c)));
-    } else {
-      rows.push(confRow(conf, null));
-    }
-  });
+  const rows = serviceRows([...SERVICE_CONFS, TYPEFORM_CONF], credentials);
 
   const renderConnect = (text, row) => (
     row.connect
       ? (
         <Button type="link" size="small" onClick={row.connect}>
-          {row.isConnected ? 'Reconnect' : 'Connect'}
+          {row.action}
         </Button>
       )
       : (
         <Link to={row.to}>
-          <Button type="link" size="small">Connect</Button>
+          <Button type="link" size="small">{row.action}</Button>
         </Link>
       )
   );
@@ -174,7 +153,7 @@ const ServicesCard = () => {
         type="info"
         showIcon
         style={{ marginTop: 12 }}
-        message="Replacing secrets, disconnecting accounts and seeing last-updated arrive provider by provider."
+        message="Disconnecting accounts and seeing last-updated arrive provider by provider."
       />
     </Card>
   );

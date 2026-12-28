@@ -51,12 +51,14 @@ const Secrets = () => {
     return true;
   }
 
-  const description = `To add generic secrets provide the variable name and value here.`
+  const description = editing
+    ? 'Enter the new value for this secret.'
+    : 'To add generic secrets provide the variable name and value here.';
 
   return (
     <KVLinkModal
       items={items}
-      title="Add Generic Secrets"
+      title={editing ? 'Update Generic Secret' : 'Add Generic Secrets'}
       description={description}
       successText={ !editing ? "Create" : "Update" }
       handleCreate={ handleCreate }
