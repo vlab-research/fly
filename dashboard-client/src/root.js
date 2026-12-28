@@ -16,8 +16,6 @@ import { Auth, History } from './services';
 import FacebookPages from './containers/FacebookPages';
 import WhatsAppEmbedded from './containers/WhatsAppEmbedded';
 import WhatsApp360dialog from './containers/WhatsApp360dialog';
-import Reloadly from './containers/Reloadly';
-import Secrets from './containers/Secrets';
 import Media from './containers/Media';
 import MessageTemplates, { NewMessageTemplate, TemplateDetail } from './containers/MessageTemplates';
 import Tickets, { NewTicket } from './containers/Tickets';
@@ -36,14 +34,12 @@ const Root = () => (
   <Layout style={{ minHeight: '100vh' }}>
     <Router history={History}>
       <Switch>
-        <PrivateRoute exact path="/" component={App} auth={Auth} />
+        <PrivateRoute exact path={['/', '/connect/reloadly', '/connect/secrets']} component={App} auth={Auth} />
         <PrivateRoute exact path="/surveys/auth" component={TypeformCreateAuth} auth={Auth} />
         <PrivateRoute exact path="/connect/facebook-messenger" component={FacebookPages} auth={Auth} />
         <PrivateRoute exact path="/connect/facebook-ads" component={NotFound} auth={Auth} />
         <PrivateRoute exact path="/connect/whatsapp" component={WhatsAppEmbedded} auth={Auth} />
         <PrivateRoute exact path="/connect/whatsapp-360dialog" component={WhatsApp360dialog} auth={Auth} />
-        <PrivateRoute exact path="/connect/reloadly" component={Reloadly} auth={Auth} />
-        <PrivateRoute exact path="/connect/secrets" component={Secrets} auth={Auth} />
         <Route exact path="/connect/api-keys" render={() => <Redirect to={{ pathname: '/', hash: '#api-keys' }} />} />
         <PrivateRoute path="/surveys/:survey?" component={Surveys} auth={Auth} />
         <PrivateRoute exact path="/bails/:bailId/events/:eventId" component={BailEventDetail} auth={Auth} />

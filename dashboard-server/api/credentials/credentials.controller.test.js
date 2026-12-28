@@ -185,4 +185,68 @@ describe('generic /credentials writer', () => {
     res.text.should.not.contain('SQLSTATE');
     res.text.should.not.contain('Key (');
   });
+
+  describe('DELETE', () => {
+    const other = 'credentials-test-other@vlab.com';
+    const remove = (body, token = unscoped) => request(app)
+      .delete('/api/v1/credentials').set(bearer(token)).send(body);
+
+    before(() => User.create({ email: other }));
+    afterEach(() => pool.query(
+      'DELETE FROM credentials WHERE userid IN (SELECT id FROM users WHERE email = $1)', [other],
+    ));
+
+    it('deletes only the named credential, and records who did', async () => {
+      const details = { id: 'i', secret: 's' };
+      await Credential.create({ entity: 'reloadly', key: 'default', details, email });
+      await Credential.create({ entity: 'reloadly', key: 'extra & more', details, email });
+      await Credential.create({ entity: 'secrets', key: 'extra & more', details: { value: 'v' }, email });
+
+      await remove({ entity: 'reloadly', key: 'extra & more' }).expect(204);
+
+      const left = (await Credential.get({ email })).map(c => `${c.entity}:${c.key}`).sort();
+      left.should.deep.equal(['reloadly:default', 'secrets:extra & more']);
+
+      const { rows } = await pool.query(
+        `SELECT entity, object_key, action, actor FROM credential_events
+         WHERE userid = (SELECT id FROM users WHERE email = $1)`, [email],
+      );
+      rows.should.deep.equal([{
+        entity: 'reloadly', object_key: 'extra & more', action: 'deleted', actor: 'dashboard',
+      }]);
+    });
+
+    it('answers 404 for another account\'s credential, and leaves it alone', async () => {
+      await Credential.create({ entity: 'reloadly', key: 'default', details: { id: 'i', secret: 's' }, email: other });
+
+      const res = await remove({ entity: 'reloadly', key: 'default' }).expect(404);
+      res.body.error.code.should.equal('not_found');
+
+      expect(await Credential.getOne({ email: other, entity: 'reloadly', key: 'default' })).to.be.an('object');
+    });
+
+    it('refuses protected entities and incomplete requests', async () => {
+      for (const entity of ['api_token', 'whatsapp_registration_pin']) {
+        const res = await remove({ entity, key: 'x' }).expect(400);
+        res.body.error.code.should.equal('forbidden_entity');
+      }
+      await remove({ entity: 'reloadly' }).expect(400);
+      await remove({}).expect(400);
+    });
+
+    it('answers 409 when an ad campaign still references the credential', async () => {
+      await Credential.create({ entity: 'facebook_ad_user', key: 'ads', details: { a: 1 }, email });
+      await pool.query(
+        `INSERT INTO campaigns (userid, name, credentials_key, credentials_entity)
+         VALUES ((SELECT id FROM users WHERE email = $1), 'c', 'ads', 'facebook_ad_user')`, [email],
+      );
+      try {
+        const res = await remove({ entity: 'facebook_ad_user', key: 'ads' }).expect(409);
+        res.body.error.code.should.equal('in_use');
+        res.text.should.not.contain('campaigns');
+      } finally {
+        await pool.query('DELETE FROM campaigns WHERE userid = (SELECT id FROM users WHERE email = $1)', [email]);
+      }
+    });
+  });
 });

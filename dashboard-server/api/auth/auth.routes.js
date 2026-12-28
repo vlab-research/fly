@@ -4,6 +4,7 @@ const { ApiKey } = require('../../queries');
 const { log } = require('../../lib/log');
 const { generateApiKey } = require('../../utils').AuthUtil;
 const {
+  actorFor,
   API_KEY_TTL_MS,
   apiKeyCacheKey,
   apiKeyToken,
@@ -27,14 +28,6 @@ async function recordEvent({ email, objectKey, action, actor }) {
   } catch (e) {
     log.error({ err: e }, 'credential_events insert failed');
   }
-}
-
-/*
- * Actor attribution (plan §1.6 invariant 4): a human in the browser is
- * 'dashboard', a key acting for its owner is 'api:<public_id>'.
- */
-function actorFor(req) {
-  return req.apiKey ? `api:${req.apiKey.publicId}` : 'dashboard';
 }
 
 function invalid(res, message, code) {

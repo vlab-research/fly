@@ -460,6 +460,11 @@ continuing agent needs:
 Everything from §1.2/§1.5 that isn't key-shaped. Still no usage-plane
 change.
 
+**Shipped ahead of the rest:** `DELETE /credentials` (named by `{entity, key}`
+in the body, since rows have no `id` yet) with its `credential_events` row, and
+the per-type sections UI. The UI requires the secret on every Reloadly or
+Secrets update, which replaces §1.5's "leave blank to keep".
+
 **Migration `NN-credentials-metadata.sql`** (additive, on `credentials`):
 - `id UUID NOT NULL DEFAULT gen_random_uuid()` + unique index — the stable
   handle for routes, replacing `(entity, key)` in paths.

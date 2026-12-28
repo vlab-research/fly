@@ -441,7 +441,10 @@ at all.
 
 `POST /api/v1/credentials` takes `{entity, key, details}` and always inserts —
 it never updates. `PUT` updates in place and returns `404` if no `(entity,
-key)` row matches. Both verbs **reject `api_token` and
+key)` row matches. `DELETE` takes `{entity, key}` in the body, removes that one
+credential for good and answers `204`, `404` if there is no such row, or `409
+in_use` if an ad campaign still references it. It does not check whether
+surveys use the credential. All three verbs **reject `api_token` and
 `whatsapp_registration_pin`** (`400 forbidden_entity`) — `api_token` rows no
 longer exist (v2 keys live in their own `api_keys` table, and the guard stays
 so nothing can ever write one again), and the PIN is written only by

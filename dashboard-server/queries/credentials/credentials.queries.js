@@ -101,6 +101,24 @@ async function create ({entity, key, details, email}) {
 }
 
 /*
+ * Hard delete, scoped to the owner. Named `remove` because `delete` is reserved.
+ * Returns undefined when the user has no such credential. Throws a foreign-key
+ * violation for a facebook_ad_user that a campaign still references.
+ */
+async function remove ({entity, key, email}) {
+  const q = `
+    DELETE FROM credentials
+    WHERE entity = $1
+    AND key = $2
+    AND userid = (SELECT id FROM users WHERE email = $3)
+    RETURNING entity, key
+  `
+
+  const {rows} = await this.query(q, [entity, key, email])
+  return rows[0]
+}
+
+/*
  * Insert unless this user already has a row for (entity, key), and leave that
  * row untouched. For values that must be written once and never replaced, such
  * as a WhatsApp number's registration PIN. Returns the new row, or undefined if
@@ -125,6 +143,7 @@ module.exports = {
     create: create.bind(pool),
     createIfAbsent: createIfAbsent.bind(pool),
     update: update.bind(pool),
+    remove: remove.bind(pool),
     get: get.bind(pool),
     getOne: getOne.bind(pool),
     getMessagingAccounts: getMessagingAccounts.bind(pool),
