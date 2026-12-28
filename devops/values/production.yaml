@@ -71,7 +71,9 @@ mediaProviders: &mediaproviders '{"meta":{"modes":["handle","link"]},"turn":{"mo
 # v0.0.98 -> v0.0.99: Typeform token refresh, and a 401/403 from Typeform
 #   says to reconnect. Needs the client's forms:write + offline scopes.
 # v0.0.99 -> v0.0.100: logs why Typeform refuses an OAuth code exchange.
-versionDashboard: &vdashboard v0.0.100
+# v0.0.100 -> v0.0.101: DELETE /credentials. Must be live before the client
+#   whose connected-services sections call it.
+versionDashboard: &vdashboard v0.0.101
 versionBotserver: &vbotserver v0.0.12
 # v0.0.3-wa -> v0.0.5: carries 36808aa5 "feat(envelope): every event carries
 # platform and account_id" -- the PRODUCER side of the conversation-identity

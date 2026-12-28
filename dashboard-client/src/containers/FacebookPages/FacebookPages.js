@@ -42,7 +42,7 @@ const loadSDK = () => {
 
 
 const getPages = (access_token, cursor) => new Promise((resolve, reject) => {
-  const params = { access_token, cursor };
+  const params = { access_token, cursor, limit: 100 };
 
   window.FB.api('/me/accounts', params, (res) => {
     if (res.error) return reject(new Error(JSON.stringify(res.error)));
@@ -99,11 +99,9 @@ const FacebookPages = () => {
   const handle = async (res) => {
     const e = await res.json();
 
-    if (res.status === 400) {
-      if (e.code === '23505') {
-        alert('You (or someone else in a different account) already connected this Page. You can use the "update" link to update the credentials.');
-        return;
-      }
+    if (e.error && e.error.code === 'duplicate') {
+      alert('This page is already connected. If it\'s in your list, use Reconnect there. If not, another Fly account has it.');
+      return;
     }
 
     throw new Error(JSON.stringify(e));
@@ -148,9 +146,10 @@ const FacebookPages = () => {
         await handle(response);
         return;
       }
-      const cred = await response.json();
-      await addWebhook(cred);
-      await addGetStarted(cred);
+      // From here on the page token comes from Facebook's answer: the saved
+      // credential comes back without it.
+      await addWebhook(body);
+      await addGetStarted(body);
     } catch (e) {
       console.error(e); //eslint-disable-line
       alert(e);
@@ -160,8 +159,8 @@ const FacebookPages = () => {
 
   const update = async (page) => {
     try {
-      const res = await api.fetcher({ path: '/credentials', method: 'PUT', body: formatPage(page) });
-      const cred = await res.json();
+      const cred = formatPage(page);
+      await api.fetcher({ path: '/credentials', method: 'PUT', body: cred });
       await addWebhook(cred);
       await addGetStarted(cred);
       alert(`Page ID ${cred.key} credentials have been updated succesfully.`);
@@ -178,7 +177,13 @@ const FacebookPages = () => {
     initFB(() => {
       fb()
         .then((res) => {
-          setPages(res.result.data);
+          const found = res.result.data;
+          if (key && !found.some(p => p.id === key)) {
+            alert('Facebook didn\'t offer this page. Sign in with an account that manages it, and allow access to it.');
+            back();
+            return;
+          }
+          setPages(found);
           // TODO: build UI to page though pages.
 
         })

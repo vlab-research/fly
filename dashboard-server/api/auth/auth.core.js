@@ -397,7 +397,16 @@ function makeTtlCache({ ttlMs, maxEntries = 5000 }) {
   };
 }
 
+/*
+ * Actor attribution (plan §1.6 invariant 4): a human in the browser is
+ * 'dashboard', a key acting for its owner is 'api:<public_id>'.
+ */
+function actorFor(req) {
+  return req.apiKey ? `api:${req.apiKey.publicId}` : 'dashboard';
+}
+
 module.exports = {
+  actorFor,
   NAME_CLAIM,
   SCOPES_CLAIM,
   API_KEY_PREFIX,

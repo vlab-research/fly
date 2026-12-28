@@ -12,3 +12,6 @@ window.matchMedia = window.matchMedia || (query => ({
   removeEventListener: () => {},
   dispatchEvent: () => false,
 }));
+
+window.HTMLElement.prototype.scrollIntoView = window.HTMLElement.prototype.scrollIntoView
+  || (() => {});

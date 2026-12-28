@@ -30,7 +30,7 @@ const CREDENTIAL_REGISTRY = {
 };
 
 /*
- * Entities the generic POST/PUT /credentials must refuse. `api_token` rows
+ * Entities the generic POST/PUT/DELETE /credentials must refuse. `api_token` rows
  * carry the scopes the verifier honours, so a writer that could rewrite them
  * would let a credentials:write key unscope itself; `whatsapp_registration_pin`
  * is write-once by design. Both are written by their own dedicated routes.
@@ -81,17 +81,15 @@ function mergeSecrets(entity, existingDetails, incomingDetails) {
  * What the generic credentials writer accepts. The schema stays loose on
  * purpose — typed writes arrive with the credentials management plane — but
  * the forbidden entities and the basics every downstream reader relies on
- * are checked here.
+ * are checked here. A delete names a credential without details, so it is held
+ * to validateCredentialName alone.
  */
-function validateCredentialWrite({ entity, key, details } = {}) {
+function validateCredentialName({ entity, key } = {}) {
   if (typeof entity !== 'string' || !entity.trim()) {
     return { ok: false, code: 'invalid_request', message: 'A credential needs an entity.' };
   }
   if (typeof key !== 'string' || !key.trim()) {
     return { ok: false, code: 'invalid_request', message: 'A credential needs a key.' };
-  }
-  if (!details || typeof details !== 'object' || Array.isArray(details)) {
-    return { ok: false, code: 'invalid_request', message: 'A credential needs a details object.' };
   }
   if (WRITE_FORBIDDEN_ENTITIES.includes(entity)) {
     return {
@@ -103,10 +101,20 @@ function validateCredentialWrite({ entity, key, details } = {}) {
   return { ok: true };
 }
 
+function validateCredentialWrite({ entity, key, details } = {}) {
+  const named = validateCredentialName({ entity, key });
+  if (!named.ok) return named;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    return { ok: false, code: 'invalid_request', message: 'A credential needs a details object.' };
+  }
+  return { ok: true };
+}
+
 module.exports = {
   CREDENTIAL_REGISTRY,
   WRITE_FORBIDDEN_ENTITIES,
   withoutSecrets,
   mergeSecrets,
+  validateCredentialName,
   validateCredentialWrite,
 };

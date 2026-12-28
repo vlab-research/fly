@@ -125,28 +125,29 @@ src/
   (`documentation/360dialog-dashboard.md`). Connected Accounts lists the two
   kinds of `whatsapp_business` row under separate entries by `details.provider`
 - **Access** — the page at `/` (Navbar's first item): everything that grants
-  access, in two cards. The **API-keys card** (`containers/ApiKeys/`) is the v2
+  access. The **API-keys card** (`containers/ApiKeys/`) is the v2
   key surface — problem-first table, role presets at mint (Full study
   management / Read-only / Custom / Full access), one-time reveal, rotate,
   soft revoke, Show-revoked toggle; `ApiKeys/format.js` is the pure logic and
-  `format.test.js` pins it. The **connected-services card**
-  (`containers/Access/ServicesCard.js`) renders today's Connected Accounts
-  rows at today's fidelity (Typeform included) and links each row to its
-  existing connect flow (Typeform's is the OAuth redirect, labelled Reconnect
-  once connected, and returns to `/` through the `typeformReturnTo` session
-  key that `/surveys/auth` reads). Reloadly and Secrets rows link to their
-  form's update mode (`?key=<name>`), with an **Add another** row beneath;
-  `Access/serviceRows.js` is the pure logic. Disconnect and last-updated are
-  Phase 2 of
-  `planning/credentials-and-api-keys.md`. `/connect/api-keys` redirects to
+  `format.test.js` pins it. Below it, **Connected
+  services** (`Access/ConnectedServices.js`) has one section per type:
+  Messenger, WhatsApp, Typeform, Reloadly, Secrets. Each has an add button and,
+  per row, Update (type a new key) or Reconnect (sign in again) and Delete.
+  `Access/services.js` is the pure logic. `/connect/api-keys` redirects to
   `/#api-keys`
-- **Reloadly / Secrets / FacebookPages / WhatsAppEmbedded / WhatsApp360dialog**
-  — the connect flows the services card links into, routed under `/connect/*`
-  in `root.js`. Every credential read is redacted server-side to the
-  `CREDENTIAL_REGISTRY` allowlist (dashboard-server
-  `api/credentials/credentials.core.js`), so the Reloadly and Secrets edit
-  forms are **replace-style**: a secret input left blank keeps the stored value
-  on save
+  - Surveys find Reloadly connections and secrets **by name**, so replacing a
+    key means updating its row. The add form steers people there.
+  - Their forms are modals over this page, driven by the URL:
+    `/connect/reloadly` adds, `/connect/reloadly?key=default` updates
+    `default` (same for `/connect/secrets`). An update always asks for the
+    secret again, because the server never returns it and a new client ID
+    beside an old secret would fail only at payout.
+  - Meta WhatsApp numbers have no Reconnect: that flow can only create one.
+- **FacebookPages / WhatsAppEmbedded / WhatsApp360dialog** — the connect flows
+  with their own page, under `/connect/*` in `root.js`. Every credential read is
+  redacted server-side to the `CREDENTIAL_REGISTRY` allowlist (dashboard-server
+  `api/credentials/credentials.core.js`), so a token is never in the response
+  to a save
 - **Media** — the media library: upload a file, get a permanent URL to paste into a survey. See "Media library" below
 - **MessageTemplates** — creates/manages utility message templates per `(account_id, name, language)` for out-of-window sends, on **both** Messenger pages and WhatsApp numbers (`accounts.js` merges the two). Listed name-first, since a survey field names a template but not a platform, so one name is normally registered once per account with independent statuses. **Duplicate** (`/message-templates/new?duplicate=<id>`) pre-fills body and buttons from an existing registration so placeholder and button shape stays in agreement across accounts. See `documentation/utility-messages.md` (Messenger) and `documentation/whatsapp-templates.md` (WhatsApp, and the cross-platform model)
 - **Tickets** — support inbox UI (split list/detail layout with open/closed tabs, Markdown-rendered conversations via the shared `src/components/Markdown` component) backed entirely by Linear (no local storage); see `documentation/tickets.md`
